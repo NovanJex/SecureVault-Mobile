@@ -12,17 +12,18 @@ private final class PrivacyOverlayWindowManager {
                 overlayWindow = nil
             }
             if overlayWindow == nil {
-                guard let scene = UIApplication.shared.connectedScenes
-                    .compactMap({ $0 as? UIWindowScene })
-                    .first(where: { $0.activationState == .foregroundActive || $0.activationState == .foregroundInactive })
-                    ?? UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first else {
+                let windowScenes: [UIWindowScene] = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+                let activeScene = windowScenes.first {
+                    $0.activationState == .foregroundActive || $0.activationState == .foregroundInactive
+                }
+                guard let scene = activeScene ?? windowScenes.first else {
                     return
                 }
                 let win = UIWindow(windowScene: scene)
-                win.windowLevel = .alert + 10
-                win.backgroundColor = .clear
+                win.windowLevel = UIWindow.Level(rawValue: UIWindow.Level.alert.rawValue + 10)
+                win.backgroundColor = UIColor.clear
                 let host = UIHostingController(rootView: PrivacyBlurOverlayView())
-                host.view.backgroundColor = .clear
+                host.view.backgroundColor = UIColor.clear
                 win.rootViewController = host
                 overlayWindow = win
             }
