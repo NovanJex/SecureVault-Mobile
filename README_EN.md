@@ -18,7 +18,7 @@
 </p>
 
 <p align="center">
-  Built with <b>HarmonyOS ArkUI, Android Jetpack Compose, and iOS SwiftUI</b> on top of a shared <b>Rust core (<code>securevault_core</code>)</b>:<br />
+  Built with <b>HarmonyOS ArkUI, Android Jetpack Compose, and iOS SwiftUI</b> on top of a shared <b>Rust core</b>:<br />
   <b>AES-256-GCM</b> encryption, <b>Argon2id / PBKDF2</b>, <b>KeePass (.kdbx)</b> interoperability, <b>TOTP 2FA</b>, and zero-knowledge <b>WebDAV</b> sync.<br />
   100% offline by default and fully compatible with SecureVault Desktop.
 </p>

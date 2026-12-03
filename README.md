@@ -18,7 +18,7 @@
 </p>
 
 <p align="center">
-  采用 <b>HarmonyOS ArkUI / Android Jetpack Compose / iOS SwiftUI</b> 三端纯原生界面，共用一套 <b>Rust 加密核心（<code>securevault_core</code>）</b>：<br />
+  采用 <b>HarmonyOS ArkUI / Android Jetpack Compose / iOS SwiftUI</b> 三端纯原生界面，共用一套 <b>Rust 加密核心</b>：<br />
   <b>AES-256-GCM</b> 认证加密、<b>Argon2id / PBKDF2</b>、<b>KeePass（.kdbx）</b>双向互通、<b>TOTP 两步验证</b>与 <b>WebDAV</b> 零知识同步。<br />
   数据默认 100% 存储在设备本地私有沙盒，仅在你主动配置同步或手动检查更新时联网，与 SecureVault 桌面端数据格式 100% 互通。
 </p>
@@ -125,11 +125,7 @@
 
 ```text
 securevault_app/
-├── .github/workflows/                 # Rust / Android / iOS / HarmonyOS CI 与 Release 流水线
-│   ├── ci-rust-core.yml
-│   ├── ci-android.yml
-│   ├── ci-ios.yml
-│   ├── ci-harmonyos.yml
+├── .github/workflows/                 # 三端统一构建与 Release 流水线
 │   └── release.yml
 ├── core/rust/                         # 共享 Rust 核心库 (securevault_core)
 │   ├── src/lib.rs                     # 加密、KDBX4、TOTP、WebDAV 与 C-ABI 导出

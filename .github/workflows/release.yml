@@ -15,7 +15,7 @@ jobs:
     name: Rust Core Tests
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - run: cargo test --manifest-path core/rust/Cargo.toml
 
@@ -24,12 +24,12 @@ jobs:
     needs: rust-core-test
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: '17'
-      - uses: android-actions/setup-android@v3
+      - uses: android-actions/setup-android@v4
         with:
           packages: 'platforms;android-35 build-tools;35.0.0 ndk;27.1.12297006 cmake;3.22.1'
       - uses: dtolnay/rust-toolchain@stable
@@ -45,7 +45,7 @@ jobs:
           cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 \
             -o ../../apps/android/app/src/main/jniLibs \
             build --release
-      - uses: gradle/actions/setup-gradle@v4
+      - uses: gradle/actions/setup-gradle@v6
         with:
           gradle-version: '8.9'
       - name: Build Android APK
@@ -57,7 +57,7 @@ jobs:
           VER="${GITHUB_REF_NAME#refs/tags/}"
           mkdir -p apps/android/dist
           cp apps/android/app/build/outputs/apk/debug/*.apk "apps/android/dist/SecureVault_${VER}_Android.apk"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: release-android-apk
           path: apps/android/dist/SecureVault_*_Android.apk
@@ -67,7 +67,7 @@ jobs:
     needs: rust-core-test
     runs-on: macos-15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-apple-ios
@@ -99,7 +99,7 @@ jobs:
           cd apps/ios/dist
           VER="${GITHUB_REF_NAME#refs/tags/}"
           zip -qry "SecureVault_${VER}_iOS_Unsigned.ipa" Payload
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: release-ios-ipa
           path: apps/ios/dist/SecureVault_*_iOS_Unsigned.ipa
@@ -109,7 +109,7 @@ jobs:
     needs: rust-core-test
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: ErBWs/setup-ohos@v2
         with:
           cache: true
@@ -148,7 +148,7 @@ jobs:
           VER="${GITHUB_REF_NAME#refs/tags/}"
           mkdir -p dist
           cp entry/build/default/outputs/default/*.hap "dist/SecureVault_${VER}_HarmonyOS_Unsigned.hap"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: release-harmonyos-hap
           path: apps/harmonyos/dist/SecureVault_*_HarmonyOS_Unsigned.hap
@@ -159,14 +159,62 @@ jobs:
     if: startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-24.04
     steps:
+      - uses: actions/checkout@v7
       - name: Download All Build Artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           path: release-assets
           merge-multiple: true
+      - name: Build Bilingual Release Notes
+        run: |
+          VER="${GITHUB_REF_NAME#v}"
+          extract_section() {
+            awk -v ver="$VER" '
+              $1 == "##" && $2 == "v" ver {found=1; next}
+              found && $0 == "---" {exit}
+              found {print}
+            ' "$1"
+          }
+
+          : > notes.md
+          if [ -f CHANGELOG.md ]; then
+            extract_section CHANGELOG.md > notes_zh.md || true
+            if [ -s notes_zh.md ]; then
+              cat notes_zh.md >> notes.md
+            fi
+          fi
+          if [ -f CHANGELOG_EN.md ]; then
+            extract_section CHANGELOG_EN.md > notes_en.md || true
+            if [ -s notes_en.md ]; then
+              if [ -s notes.md ]; then
+                printf '\n---\n\n' >> notes.md
+              fi
+              cat notes_en.md >> notes.md
+            fi
+          fi
+
+          cat >> notes.md <<'EOF'
+
+          > 📱 HarmonyOS NEXT 提示：发布包为未签名 `.hap`，支持通过鸿蒙侧载工具自签安装，或使用 DevEco Studio 签名部署。
+          >
+          > 🤖 Android 提示：下载 `.apk` 后直接安装即可。
+          >
+          > 🍎 iOS 提示：发布包为未签名 `.ipa`，请通过 AltStore / SideStore / TrollStore 等侧载工具自签安装。
+          >
+          > ---
+          >
+          > 📱 **HarmonyOS NEXT**: Unsigned `.hap` package. Sideload with a signing tool or deploy via DevEco Studio.
+          >
+          > 🤖 **Android**: Download and install the `.apk` directly.
+          >
+          > 🍎 **iOS**: Unsigned `.ipa` package. Sideload via AltStore, SideStore, or TrollStore.
+          EOF
+          sed -i 's/^          //' notes.md
+          cat notes.md
       - name: Create GitHub Release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
+          name: SecureVault Mobile ${{ github.ref_name }}
           draft: true
-          generate_release_notes: true
+          body_path: notes.md
           files: release-assets/*

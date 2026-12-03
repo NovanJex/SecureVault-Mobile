@@ -1,24 +1,27 @@
-# Changelog
+# 更新日志
 
-All notable changes to **SecureVault Mobile (锁匣)** are documented in this file.
+本文件记录 **SecureVault Mobile（锁匣）** 的所有重要版本变更。
 
-## [1.0.0] - 2026-12-03
+## v1.0.0 - 2026-12-03
 
-### Added
-- **Shared Rust Core (`core/rust` · `securevault_core`)**:
-  - Argon2id / PBKDF2-SHA256 key derivation and AES-256-GCM authenticated encryption, 100% format-compatible with SecureVault Desktop.
-  - RFC 6238 TOTP generation & `otpauth://` URI parsing.
-  - KeePass KDBX4 import/export preserving card/identity/note types, custom fields, and 2FA secrets.
-  - HTTPS WebDAV sync client (`reqwest` + `rustls`, 15s connect timeout / 45s read timeout, auto `MKCOL` parent directory creation).
-- **Native Three-Platform Apps (`com.novanjex.securevault`)**:
-  - **HarmonyOS NEXT** (`apps/harmonyos` · ArkTS / ArkUI + N-API): full 4-tab native experience, HUKS key wrapping, `setWindowPrivacyMode` + `windowStageEvent` native `foregroundBlurStyle` privacy blur, classic & floating bottom bar styles, tuned linear-motor haptics.
-  - **Android** (`apps/android` · Kotlin / Jetpack Compose + JNI): Material 3 native UI, `BiometricPrompt` + Keystore custody, `FLAG_SECURE`, SAF import/export.
-  - **iOS** (`apps/ios` · Swift / SwiftUI + C-ABI): Face ID / Touch ID + Keychain custody, `.ultraThinMaterial` background privacy shield, bilingual `InfoPlist.strings`.
-- **Security, Sync & Backup**:
-  - App Lock with Face, Fingerprint, and Pattern lock (3-step gesture modification with master-password fallback) and unified close feedback.
-  - Auto-Lock supporting both background timeout and foreground idle timeout, with quiet lock (no auto-biometric loop).
-  - WebDAV bidirectional sync with silent auto-sync offline tolerance, snapshot reset on URL change, unsaved-change guard, and friendly error localization.
-  - Encrypted JSON (with standalone 2FA), KDBX4, and RFC 4180 CSV / Bitwarden JSON import & export with deduplication, trash exclusion, and automatic temporary file cleanup.
-  - Appearance `Auto (System) / Light / Dark` with real-time OS dark-mode tracking, and manual GitHub Releases update checking.
-- **CI/CD**:
-  - Dedicated GitHub Actions workflows for Rust core (`ci-rust-core.yml`), Android (`ci-android.yml`), iOS (`ci-ios.yml`), HarmonyOS (`ci-harmonyos.yml`), and automated releases (`release.yml`).
+### 🆕 新增
+
+**三端纯原生应用（HarmonyOS NEXT / Android / iOS）**
+- 基于共享 Rust 加密核心（Argon2id / PBKDF2-SHA256 + AES-256-GCM），离线优先、零知识存储，与桌面端 100% 数据互通
+- 四大原生标签页：保险箱、验证器（2FA）、密码生成器、首选项
+- 统一应用包名 `com.novanjex.securevault`，支持中英双语自适应
+
+**安全与隐私保护**
+- 支持应用锁（面容识别 / 指纹识别 / 手势密码），手势支持 3 步修改与主密码兜底验证
+- 支持前后台自动锁定（静默锁定，不循环弹窗打扰）
+- 支持防截屏录屏与后台原生毛玻璃隐私保护
+
+**WebDAV 双向同步与多格式备份**
+- 支持坚果云 / Nextcloud / NAS 等标准 HTTPS WebDAV 双向同步与自动同步
+- 支持加密 JSON（含独立验证器）、KeePass（`.kdbx`）导入导出，以及 CSV / Bitwarden JSON 导入与智能去重
+
+**通用体验**
+- 外观模式支持「自动跟随系统 / 浅色 / 深色」实时切换
+- 支持经典与悬浮双导航栏样式、内置应用内手动检查更新与关于页
+
+---

@@ -30,7 +30,7 @@ cargo test
 
 ### HarmonyOS NEXT (`apps/harmonyos`)
 
-1. **Cross-compile `libsecurevault_core.so`** (required only when `core/rust` changes; see `.github/workflows/ci-harmonyos.yml` for the exact OpenHarmony NDK environment variables):
+1. **Cross-compile `libsecurevault_core.so`** (required only when `core/rust` changes; see `.github/workflows/release.yml` for the exact OpenHarmony NDK environment variables):
    ```bash
    cd core/rust
    # Set CC/CXX/AR/SYSROOT/RUSTFLAGS pointing to your OpenHarmony NDK clang, then:
