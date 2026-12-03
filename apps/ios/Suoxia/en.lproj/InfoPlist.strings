@@ -1,2 +1,4 @@
 "CFBundleDisplayName" = "SecureVault";
 "CFBundleName" = "SecureVault";
+"NSCameraUsageDescription" = "SecureVault needs camera access to scan 2FA QR codes";
+"NSFaceIDUsageDescription" = "SecureVault uses Face ID to unlock your encrypted vault";

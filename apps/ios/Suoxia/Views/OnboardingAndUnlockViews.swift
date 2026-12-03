@@ -17,6 +17,7 @@ struct OnboardingView: View {
     @ObservedObject var store: VaultStore
     @State private var activeSheet: ActiveOnboardingSheet? = nil
     @State private var showRestoreChoices = false
+    @State private var pulseOn = false
 
     var body: some View {
         ScrollView(showsIndicators: false) {
@@ -26,7 +27,10 @@ struct OnboardingView: View {
                     ZStack {
                         Circle()
                             .fill(AppTheme.brand.opacity(0.12))
-                            .frame(width: 92, height: 92)
+                            .frame(width: 96, height: 96)
+                            .scaleEffect(pulseOn ? 1.08 : 0.96)
+                            .opacity(pulseOn ? 0.42 : 1.0)
+                            .animation(.easeInOut(duration: 1.6).repeatForever(autoreverses: true), value: pulseOn)
                         Circle()
                             .fill(AppTheme.brand.opacity(0.18))
                             .frame(width: 72, height: 72)
@@ -35,11 +39,11 @@ struct OnboardingView: View {
                             .frame(width: 56, height: 56)
                             .shadow(color: AppTheme.brand.opacity(0.32), radius: 12, y: 6)
                             .overlay(
-                                Image(systemName: "shield")
-                                    .font(.system(size: 26, weight: .semibold))
-                                    .foregroundColor(.white)
+                                SuoxiaBrandShieldLockIcon(color: .white)
+                                    .frame(width: 30, height: 30)
                             )
                     }
+                    .onAppear { pulseOn = true }
                     VStack(spacing: 6) {
                         Text(t("锁匣 · SecureVault"))
                             .font(.system(size: 22, weight: .bold))
@@ -68,7 +72,7 @@ struct OnboardingView: View {
                         isDark: store.isDark
                     )
                     OnboardingFeatureCard(
-                        icon: "faceid",
+                        icon: "checkmark.shield",
                         tint: AppTheme.emerald,
                         title: t("灵活应用锁"),
                         desc: t("支持面容、指纹与手势密码，按需自由开启"),
@@ -188,24 +192,18 @@ struct CreateVaultSheet: View {
 
     private var strengthLabel: (text: String, color: Color) {
         guard !pwd1.isEmpty else { return ("", .clear) }
-        var score = 0
-        if pwd1.count >= 8 { score += 1 }
-        if pwd1.count >= 12 { score += 1 }
+        if pwd1.count < 10 {
+            return (t("强度：偏弱"), AppTheme.danger)
+        }
         var kinds = 0
         if pwd1.rangeOfCharacter(from: .lowercaseLetters) != nil { kinds += 1 }
         if pwd1.rangeOfCharacter(from: .uppercaseLetters) != nil { kinds += 1 }
         if pwd1.rangeOfCharacter(from: .decimalDigits) != nil { kinds += 1 }
         if pwd1.rangeOfCharacter(from: CharacterSet.alphanumerics.inverted) != nil { kinds += 1 }
-        if kinds >= 2 { score += 1 }
-        if kinds >= 3 { score += 1 }
-
-        if pwd1.count < 8 || score <= 1 {
-            return (t("强度：偏弱"), AppTheme.danger)
-        } else if score <= 2 {
-            return (t("强度：中等"), AppTheme.amber)
-        } else {
+        if pwd1.count >= 14 && kinds >= 3 {
             return (t("强度：高"), AppTheme.emerald)
         }
+        return (t("强度：中等"), AppTheme.amber)
     }
 
     private var matchStatus: (text: String, color: Color, mismatch: Bool) {
@@ -484,9 +482,10 @@ struct UnlockView: View {
                         VStack(spacing: 0) {
                             if unlockMode == .biometric, bioButtonLabel != nil {
                                 Button {
-                                    store.unlockWithBiometrics {
-                                        unlockMode = .password
-                                    }
+                                    store.unlockWithBiometrics(
+                                        onFallback: { unlockMode = hasGesture ? .gesture : .password },
+                                        onKeyUnavailable: { unlockMode = .password }
+                                    )
                                 } label: {
                                     VStack(spacing: 14) {
                                         ZStack {
@@ -511,7 +510,7 @@ struct UnlockView: View {
                                                 )
                                         }
                                         VStack(spacing: 5) {
-                                            Text(bioPrimaryLabel)
+                                            Text(store.bioAuthenticating ? t("正在验证...") : bioPrimaryLabel)
                                                 .font(.system(size: 15, weight: .semibold))
                                                 .foregroundColor(AppTheme.brand)
                                             Text(bioSubLabel)
@@ -523,6 +522,7 @@ struct UnlockView: View {
                                     .padding(.vertical, 12)
                                 }
                                 .buttonStyle(.plain)
+                                .disabled(store.bioAuthenticating)
 
                                 HStack(spacing: 10) {
                                     if hasGesture {
@@ -548,6 +548,7 @@ struct UnlockView: View {
                                         if gestureFails >= 5 {
                                             unlockMode = .password
                                             gestureFails = 0
+                                            store.showToast(t("手势连续错误过多，请使用主密码解锁"), warn: true)
                                         }
                                     }
                                 }
@@ -556,9 +557,10 @@ struct UnlockView: View {
                                     if let bioLabel = bioButtonLabel {
                                         switchPill(bioLabel) {
                                             unlockMode = .biometric
-                                            store.unlockWithBiometrics {
-                                                unlockMode = .password
-                                            }
+                                            store.unlockWithBiometrics(
+                                                onFallback: { unlockMode = hasGesture ? .gesture : .password },
+                                                onKeyUnavailable: { unlockMode = .password }
+                                            )
                                         }
                                     }
                                     switchPill(t("主密码")) {
@@ -675,7 +677,10 @@ struct UnlockView: View {
                                             if let bioLabel = bioButtonLabel {
                                                 switchPill(bioLabel) {
                                                     unlockMode = .biometric
-                                                    store.unlockWithBiometrics()
+                                                    store.unlockWithBiometrics(
+                                                        onFallback: { unlockMode = hasGesture ? .gesture : .password },
+                                                        onKeyUnavailable: { unlockMode = .password }
+                                                    )
                                                 }
                                             }
                                             if hasGesture {
@@ -739,9 +744,10 @@ struct UnlockView: View {
                 if shouldAutoBio {
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.22) {
                         if store.screen == .unlock && unlockMode == .biometric {
-                            store.unlockWithBiometrics {
-                                unlockMode = .password
-                            }
+                            store.unlockWithBiometrics(
+                                onFallback: { unlockMode = hasGesture ? .gesture : .password },
+                                onKeyUnavailable: { unlockMode = .password }
+                            )
                         }
                     }
                 }
@@ -913,6 +919,7 @@ struct GestureSetupSheet: View {
         }
         .background(AppTheme.pageBackground(store.isDark).ignoresSafeArea())
         .svToastOverlay(store: store)
+        .interactiveDismissDisabled(true)
     }
 }
 

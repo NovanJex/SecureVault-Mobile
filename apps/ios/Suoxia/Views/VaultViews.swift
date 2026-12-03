@@ -134,6 +134,20 @@ struct VaultListView: View {
                                     }
                                 }
                                 .accessibilityLabel(t("回收站"))
+
+                                Button {
+                                    activeSheet = .newCred
+                                } label: {
+                                    Circle()
+                                        .fill(AppTheme.brand.opacity(0.12))
+                                        .frame(width: 36, height: 36)
+                                        .overlay(
+                                            Image(systemName: "plus")
+                                                .font(.system(size: 16, weight: .semibold))
+                                                .foregroundColor(AppTheme.brand)
+                                        )
+                                }
+                                .accessibilityLabel(t("新建凭证"))
                             }
                         }
 
@@ -175,7 +189,7 @@ struct VaultListView: View {
                             VStack(spacing: 8) {
                                 Text(t("保险箱当前为空"))
                                     .font(.system(size: 14, weight: .semibold))
-                                Text(t("点击右下角 + 添加第一条加密凭证，或在「首选项」中导入备份。"))
+                                Text(t("点击右上角 + 添加第一条凭证"))
                                     .font(.system(size: 12))
                                     .foregroundColor(.primary.opacity(0.55))
                                     .multilineTextAlignment(.center)
@@ -192,10 +206,9 @@ struct VaultListView: View {
                                 ForEach(filteredItems) { item in
                                     NavigationLink(destination: CredentialDetailView(store: store, itemId: item.id)) {
                                         VaultItemRowCard(item: item, isDark: store.isDark) {
-                                            let val = item.quickCopyValue
-                                            if !val.isEmpty {
-                                                KeychainAndBiometrics.copySensitive(val)
-                                                store.showToast(t("已复制"))
+                                            if let info = item.quickCopyInfo {
+                                                KeychainAndBiometrics.copySensitive(info.value)
+                                                store.showToast(info.toastMessage)
                                             }
                                         }
                                     }
@@ -203,27 +216,11 @@ struct VaultListView: View {
                                 }
                             }
                             .padding(.horizontal, 16)
-                            .padding(.bottom, store.navStyle == "floating" ? 148 : 84)
+                            .padding(.bottom, store.navStyle == "floating" ? 96 : 24)
                         }
                     }
                 }
                 .background(AppTheme.pageBackground(store.isDark).ignoresSafeArea())
-
-                // Floating Action Button (+)
-                Button {
-                    activeSheet = .newCred
-                } label: {
-                    Image(systemName: "plus")
-                        .font(.system(size: 20, weight: .semibold))
-                        .foregroundColor(.white)
-                        .frame(width: 48, height: 48)
-                        .background(AppTheme.brand)
-                        .clipShape(Circle())
-                        .shadow(color: AppTheme.brand.opacity(0.32), radius: 10, y: 4)
-                }
-                .padding(.trailing, 16)
-                .padding(.bottom, store.navStyle == "floating" ? 84 : 16)
-                .accessibilityLabel(t("新建凭证"))
             }
             .navigationBarHidden(true)
             .onAppear {
@@ -297,17 +294,21 @@ private struct VaultItemRowCard: View {
                     .lineLimit(1)
             }
             Spacer(minLength: 8)
-            if !item.quickCopyValue.isEmpty {
+            if let info = item.quickCopyInfo {
                 Button(action: onQuickCopy) {
-                    Text(t("复制"))
+                    Text(info.buttonLabel)
                         .font(.system(size: 12, weight: .semibold))
                         .foregroundColor(AppTheme.brand)
                         .padding(.horizontal, 10)
                         .padding(.vertical, 6)
                         .background(AppTheme.brand.opacity(0.08))
-                        .cornerRadius(8)
+                        .clipShape(Capsule())
                 }
                 .buttonStyle(.plain)
+            } else {
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundColor(.primary.opacity(0.3))
             }
         }
         .padding(14)
@@ -562,22 +563,45 @@ struct TrashSheet: View {
 
             ScrollView(showsIndicators: false) {
                 if store.trashedItems.isEmpty {
-                    Text(t("回收站为空"))
-                        .font(.system(size: 12))
-                        .foregroundColor(.primary.opacity(0.5))
-                        .frame(maxWidth: .infinity)
-                        .padding(.top, 64)
+                    VStack(spacing: 10) {
+                        Circle()
+                            .fill(AppTheme.subtleBackground(store.isDark))
+                            .frame(width: 56, height: 56)
+                            .overlay(
+                                Image(systemName: "trash")
+                                    .font(.system(size: 22))
+                                    .foregroundColor(.primary.opacity(0.35))
+                            )
+                        Text(t("回收站为空"))
+                            .font(.system(size: 15, weight: .semibold))
+                        Text(t("移入回收站的凭证会保留 30 天，期间可随时恢复"))
+                            .font(.system(size: 12))
+                            .foregroundColor(.primary.opacity(0.5))
+                            .multilineTextAlignment(.center)
+                            .padding(.horizontal, 28)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.top, 64)
                 } else {
-                    LazyVStack(spacing: 8) {
-                        ForEach(store.trashedItems) { item in
-                            HStack(spacing: 12) {
-                                VStack(alignment: .leading, spacing: 3) {
-                                    Text(item.title)
-                                        .font(.system(size: 14, weight: .semibold))
-                                    Text(t("30 天后自动彻底清理"))
-                                        .font(.system(size: 12))
-                                        .foregroundColor(.primary.opacity(0.55))
-                                }
+                    VStack(spacing: 10) {
+                        Text(t("移入回收站的凭证将在 30 天后自动彻底清理"))
+                            .font(.system(size: 12))
+                            .foregroundColor(.primary.opacity(0.55))
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.horizontal, 4)
+
+                        LazyVStack(spacing: 8) {
+                            ForEach(store.trashedItems) { item in
+                                HStack(spacing: 12) {
+                                    VStack(alignment: .leading, spacing: 3) {
+                                        Text(item.title)
+                                            .font(.system(size: 14, weight: .semibold))
+                                            .lineLimit(1)
+                                        Text(item.subtitleText)
+                                            .font(.system(size: 12))
+                                            .foregroundColor(.primary.opacity(0.55))
+                                            .lineLimit(1)
+                                    }
                                 Spacer()
                                 HStack(spacing: 8) {
                                     Button {
@@ -612,6 +636,7 @@ struct TrashSheet: View {
                                 RoundedRectangle(cornerRadius: 16)
                                     .stroke(AppTheme.borderColor(store.isDark), lineWidth: 0.8)
                             )
+                            }
                         }
                     }
                     .padding(16)

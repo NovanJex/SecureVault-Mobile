@@ -1,8 +1,11 @@
 package app.suoxia.vault.ui
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -22,6 +25,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
@@ -32,6 +36,8 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
@@ -55,7 +61,8 @@ val SvSky = Color(0xFF0284C7)
 
 data class SvToastState(
     val message: String? = null,
-    val isWarn: Boolean = false
+    val isWarn: Boolean = false,
+    val isError: Boolean = false
 )
 
 val LocalSvToastState = compositionLocalOf { SvToastState() }
@@ -63,29 +70,59 @@ val LocalSvToastState = compositionLocalOf { SvToastState() }
 @Composable
 fun BoxScope.SvToastOverlay(bottomPadding: Dp = 24.dp) {
     val toast = LocalSvToastState.current
-    toast.message?.let { msg ->
+    var lastMsg by remember { mutableStateOf("") }
+    var lastWarn by remember { mutableStateOf(false) }
+    var lastError by remember { mutableStateOf(false) }
+    if (toast.message != null) {
+        lastMsg = toast.message
+        lastWarn = toast.isWarn
+        lastError = toast.isError
+    }
+    AnimatedVisibility(
+        visible = toast.message != null,
+        enter = fadeIn(tween(160)),
+        exit = fadeOut(tween(160)),
+        modifier = Modifier
+            .align(Alignment.BottomCenter)
+            .navigationBarsPadding()
+            .imePadding()
+            .padding(bottom = bottomPadding, start = 24.dp, end = 24.dp)
+    ) {
+        val icon = when {
+            lastError -> Icons.Filled.Cancel
+            lastWarn -> Icons.Filled.ErrorOutline
+            else -> Icons.Filled.CheckCircle
+        }
+        val iconColor = when {
+            lastError -> Color(0xFFFB7185)
+            lastWarn -> Color(0xFFFBBF24)
+            else -> Color(0xFF34D399)
+        }
         Surface(
             shape = RoundedCornerShape(24.dp),
-            color = Color(0xF20F172A),
-            shadowElevation = 8.dp,
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .navigationBarsPadding()
-                .imePadding()
-                .padding(bottom = bottomPadding, start = 24.dp, end = 24.dp)
+            color = Color(0xEB111827),
+            border = BorderStroke(0.8.dp, Color(0x24FFFFFF)),
+            shadowElevation = 8.dp
         ) {
             Row(
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Text(
-                    text = if (toast.isWarn) "!" else "✓",
-                    color = if (toast.isWarn) Color(0xFFFBBF24) else Color(0xFF34D399),
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 13.sp
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = iconColor,
+                    modifier = Modifier.size(16.dp)
                 )
-                Text(msg, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                Text(
+                    lastMsg,
+                    color = Color.White,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
         }
     }
@@ -98,8 +135,16 @@ data class SvPalette(
     val sub: Color,
     val fg: Color,
     val border: Color,
-    val hairline: Color
-)
+    val hairline: Color,
+    // HarmonyOS parity: brand shifts to a lighter indigo in dark mode
+    val brand: Color = SvIndigo,
+    // Segmented-control tokens (HarmonyOS segTrack / segThumb / segThumbText)
+    val segTrack: Color = Color(0x1864748B),
+    val segThumb: Color = Color.White,
+    val segThumbText: Color = SvIndigo
+) {
+    val brandSoft: Color get() = brand.copy(alpha = if (isDark) 0.15f else 0.10f)
+}
 
 fun svPalette(isDark: Boolean): SvPalette = if (isDark) {
     SvPalette(
@@ -109,7 +154,11 @@ fun svPalette(isDark: Boolean): SvPalette = if (isDark) {
         sub = Color(0xFF1E293B),
         fg = Color(0xFFF1F5F9),
         border = Color(0xFF1E293B),
-        hairline = Color(0x12FFFFFF)
+        hairline = Color(0x12FFFFFF),
+        brand = Color(0xFF6366F1),
+        segTrack = Color(0x2694A3B8),
+        segThumb = Color(0xFF334155),
+        segThumbText = Color.White
     )
 } else {
     SvPalette(
@@ -153,10 +202,11 @@ fun SvGroupedCard(
 fun SvSwitch(
     checked: Boolean,
     onCheckedChange: (Boolean) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    checkedColor: Color = SvIndigo
 ) {
     val bgColor by animateColorAsState(
-        targetValue = if (checked) SvIndigo else Color(0x5994A3B8),
+        targetValue = if (checked) checkedColor else Color(0x5994A3B8),
         animationSpec = tween(200),
         label = "swBg"
     )
@@ -200,10 +250,23 @@ fun SvInputField(
     monospace: Boolean = false,
     height: Dp = 40.dp,
     borderColorOverride: Color? = null,
+    containerColor: Color = p.card,
     keyboardOptions: KeyboardOptions = KeyboardOptions.Default,
     keyboardActions: KeyboardActions = KeyboardActions.Default
 ) {
     var visible by remember(initiallyVisible) { mutableStateOf(initiallyVisible) }
+    val effectiveKeyboardOptions = if (isPassword) {
+        keyboardOptions.copy(
+            autoCorrectEnabled = false,
+            keyboardType = if (keyboardOptions.keyboardType == KeyboardType.Text || keyboardOptions.keyboardType == KeyboardType.Unspecified) {
+                KeyboardType.Password
+            } else {
+                keyboardOptions.keyboardType
+            }
+        )
+    } else {
+        keyboardOptions
+    }
     Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         if (label != null || labelEnd != null) {
             Row(
@@ -230,7 +293,7 @@ fun SvInputField(
                 .fillMaxWidth()
                 .height(height)
                 .clip(RoundedCornerShape(12.dp))
-                .background(p.card)
+                .background(containerColor)
                 .border(1.dp, borderColorOverride ?: p.border, RoundedCornerShape(12.dp))
                 .padding(horizontal = 14.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -256,9 +319,9 @@ fun SvInputField(
                         color = p.fg,
                         fontFamily = if (monospace) FontFamily.Monospace else FontFamily.Default
                     ),
-                    cursorBrush = SolidColor(SvIndigo),
+                    cursorBrush = SolidColor(p.brand),
                     visualTransformation = if (isPassword && !visible) PasswordVisualTransformation() else VisualTransformation.None,
-                    keyboardOptions = keyboardOptions,
+                    keyboardOptions = effectiveKeyboardOptions,
                     keyboardActions = keyboardActions,
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -319,8 +382,8 @@ fun SvTextAreaField(
                 value = value,
                 onValueChange = onValueChange,
                 textStyle = TextStyle(fontSize = 12.sp, color = p.fg, lineHeight = 18.sp),
-                cursorBrush = SolidColor(SvIndigo),
-                modifier = Modifier.fillMaxWidth()
+                cursorBrush = SolidColor(p.brand),
+                modifier = Modifier.fillMaxWidth().heightIn(min = (minHeight - 20.dp).coerceAtLeast(44.dp))
             )
         }
     }
@@ -337,11 +400,11 @@ fun SvSearchBar(
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .height(36.dp)
+            .height(42.dp)
             .clip(RoundedCornerShape(12.dp))
             .background(p.card)
             .border(1.dp, p.border, RoundedCornerShape(12.dp))
-            .padding(horizontal = 12.dp),
+            .padding(horizontal = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
@@ -355,7 +418,7 @@ fun SvSearchBar(
             if (value.isEmpty()) {
                 Text(
                     text = placeholder,
-                    fontSize = 12.sp,
+                    fontSize = 14.sp,
                     color = p.fg.copy(alpha = 0.45f),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
@@ -365,8 +428,9 @@ fun SvSearchBar(
                 value = value,
                 onValueChange = onValueChange,
                 singleLine = true,
-                textStyle = TextStyle(fontSize = 12.sp, color = p.fg),
-                cursorBrush = SolidColor(SvIndigo),
+                textStyle = TextStyle(fontSize = 14.sp, color = p.fg),
+                cursorBrush = SolidColor(p.brand),
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                 modifier = Modifier.fillMaxWidth()
             )
         }
@@ -385,6 +449,62 @@ fun SvSearchBar(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
+fun SvSlider(
+    p: SvPalette,
+    value: Float,
+    onValueChange: (Float) -> Unit,
+    valueRange: ClosedFloatingPointRange<Float>,
+    steps: Int = 0,
+    modifier: Modifier = Modifier
+) {
+    val interactionSource = remember { MutableInteractionSource() }
+    Slider(
+        value = value,
+        onValueChange = onValueChange,
+        valueRange = valueRange,
+        steps = steps,
+        interactionSource = interactionSource,
+        modifier = modifier.fillMaxWidth().height(32.dp),
+        thumb = {
+            Box(
+                modifier = Modifier
+                    .size(20.dp)
+                    .shadow(3.dp, CircleShape, ambientColor = Color(0x33000000), spotColor = Color(0x33000000))
+                    .clip(CircleShape)
+                    .background(Color.White)
+                    .border(
+                        width = 0.8.dp,
+                        color = if (p.isDark) Color(0x33FFFFFF) else Color(0x1F0F172A),
+                        shape = CircleShape
+                    )
+            )
+        },
+        track = { sliderState ->
+            val span = sliderState.valueRange.endInclusive - sliderState.valueRange.start
+            val fraction = if (span > 0f) {
+                ((sliderState.value - sliderState.valueRange.start) / span).coerceIn(0f, 1f)
+            } else 0f
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(4.dp)
+                    .clip(CircleShape)
+                    .background(if (p.isDark) Color(0x3394A3B8) else Color(0x2664748B))
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth(fraction)
+                        .fillMaxHeight()
+                        .clip(CircleShape)
+                        .background(p.brand)
+                )
+            }
+        }
+    )
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
 fun SvPageSheet(
     p: SvPalette,
     title: String,
@@ -392,9 +512,13 @@ fun SvPageSheet(
     leftLabel: String = t("取消"),
     onLeftClick: () -> Unit = onDismiss,
     rightAction: (@Composable () -> Unit)? = null,
+    disableDragDismiss: Boolean = false,
     content: @Composable ColumnScope.() -> Unit
 ) {
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val sheetState = rememberModalBottomSheetState(
+        skipPartiallyExpanded = true,
+        confirmValueChange = { if (disableDragDismiss) it != SheetValue.Hidden else true }
+    )
     val maxHeight = (LocalConfiguration.current.screenHeightDp * 0.89f).dp
 
     ModalBottomSheet(
@@ -403,15 +527,18 @@ fun SvPageSheet(
         shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
         containerColor = p.bg,
         contentColor = p.fg,
-        dragHandle = {
-            Box(
-                modifier = Modifier
-                    .padding(top = 10.dp, bottom = 4.dp)
-                    .width(40.dp)
-                    .height(4.dp)
-                    .clip(CircleShape)
-                    .background(Color(0x4D64748B))
-            )
+        contentWindowInsets = { WindowInsets(0, 0, 0, 0) },
+        dragHandle = if (disableDragDismiss) null else {
+            {
+                Box(
+                    modifier = Modifier
+                        .padding(top = 10.dp, bottom = 4.dp)
+                        .width(40.dp)
+                        .height(4.dp)
+                        .clip(CircleShape)
+                        .background(Color(0x4D64748B))
+                )
+            }
         }
     ) {
         Box(modifier = Modifier.fillMaxWidth()) {
@@ -462,7 +589,9 @@ fun SvPageSheet(
                         fontWeight = FontWeight.Bold,
                         color = p.fg,
                         maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                        overflow = TextOverflow.Ellipsis,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.weight(1f).padding(horizontal = 8.dp)
                     )
                     Box(modifier = Modifier.defaultMinSize(minWidth = 40.dp), contentAlignment = Alignment.CenterEnd) {
                         rightAction?.invoke()
@@ -481,24 +610,31 @@ fun SvPageSheet(
 fun SvActionSheet(
     p: SvPalette,
     onDismiss: () -> Unit,
+    disableDragDismiss: Boolean = false,
     content: @Composable ColumnScope.() -> Unit
 ) {
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val sheetState = rememberModalBottomSheetState(
+        skipPartiallyExpanded = true,
+        confirmValueChange = { if (disableDragDismiss) it != SheetValue.Hidden else true }
+    )
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
         shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
         containerColor = p.card,
         contentColor = p.fg,
-        dragHandle = {
-            Box(
-                modifier = Modifier
-                    .padding(top = 10.dp, bottom = 4.dp)
-                    .width(40.dp)
-                    .height(4.dp)
-                    .clip(CircleShape)
-                    .background(Color(0x4D64748B))
-            )
+        contentWindowInsets = { WindowInsets(0, 0, 0, 0) },
+        dragHandle = if (disableDragDismiss) null else {
+            {
+                Box(
+                    modifier = Modifier
+                        .padding(top = 10.dp, bottom = 4.dp)
+                        .width(40.dp)
+                        .height(4.dp)
+                        .clip(CircleShape)
+                        .background(Color(0x4D64748B))
+                )
+            }
         }
     ) {
         Box(modifier = Modifier.fillMaxWidth()) {
@@ -576,7 +712,7 @@ fun SvConfirmDialog(
                     }
                     Surface(
                         shape = RoundedCornerShape(12.dp),
-                        color = if (isDestructive) SvRose else SvIndigo,
+                        color = if (isDestructive) SvRose else p.brand,
                         modifier = Modifier
                             .weight(1f)
                             .height(40.dp)

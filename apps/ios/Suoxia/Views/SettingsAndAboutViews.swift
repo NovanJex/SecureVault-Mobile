@@ -54,11 +54,11 @@ struct PreferencesView: View {
         if kind == "face" {
             store.bioFaceOn = true
             store.saveMeta()
-            store.showToast("\(t("面容识别")) \(t("已开启"))")
+            store.showToast(AppI18n.isChinese ? "已开启面容识别" : "Face ID enabled")
         } else if kind == "finger" {
             store.bioFingerOn = true
             store.saveMeta()
-            store.showToast("\(t("指纹识别")) \(t("已开启"))")
+            store.showToast(AppI18n.isChinese ? "已开启指纹识别" : "Touch ID enabled")
         } else if kind == "disable_lock" {
             store.requireUnlock = false
             store.bioFaceOn = false
@@ -79,11 +79,14 @@ struct PreferencesView: View {
     private func requestAppLockEnable(_ kind: String) {
         if kind == "face" || kind == "finger" {
             let reason = kind == "face" ? t("验证面容以开启面容识别") : t("验证指纹以开启指纹识别")
-            KeychainAndBiometrics.authenticate(reason: reason) { ok in
+            KeychainAndBiometrics.authenticateDetailed(reason: reason) { outcome in
                 Task { @MainActor in
-                    if ok {
+                    switch outcome {
+                    case .success:
                         applyAppLockTarget(kind, fromSheet: false)
-                    } else {
+                    case .cancelled:
+                        break
+                    case .fallback, .lockedOut, .unavailable, .failed:
                         store.showToast(
                             kind == "face" ? t("面容识别暂不可用或未通过验证") : t("指纹识别暂不可用或未通过验证"),
                             warn: true
@@ -95,11 +98,14 @@ struct PreferencesView: View {
         }
         if hasEnabledBiometric {
             let reason = kind == "disable_lock" ? t("验证身份以关闭应用锁") : t("验证身份以管理手势密码")
-            KeychainAndBiometrics.authenticate(reason: reason) { ok in
+            KeychainAndBiometrics.authenticateDetailed(reason: reason) { outcome in
                 Task { @MainActor in
-                    if ok {
+                    switch outcome {
+                    case .success:
                         applyAppLockTarget(kind, fromSheet: false)
-                    } else {
+                    case .cancelled:
+                        break
+                    case .fallback, .lockedOut, .unavailable, .failed:
                         activeSheet = .verifyBio(kind)
                     }
                 }
@@ -195,7 +201,7 @@ struct PreferencesView: View {
                                 InsetDivider(isDark: store.isDark)
                                 toggleRow(
                                     title: t("指纹识别"),
-                                    subtitle: t("面容不可用或失败时快速切换指纹"),
+                                    subtitle: t("使用触控 ID 快速解锁您的加密保险箱"),
                                     isOn: Binding(
                                         get: { store.bioFingerOn },
                                         set: { newVal in
@@ -339,18 +345,20 @@ struct PreferencesView: View {
                             Text(t("外观模式"))
                                 .font(.system(size: 14, weight: .medium))
                             Spacer()
-                            HStack(spacing: 2) {
-                                themeChip(pref: "system", label: t("自动"))
-                                themeChip(pref: "light", label: t("浅色"))
-                                themeChip(pref: "dark", label: t("深色"))
+                            Picker("", selection: Binding(
+                                get: { store.themePref },
+                                set: { store.setThemePreference($0) }
+                            )) {
+                                Text(t("自动")).tag("system")
+                                Text(t("浅色")).tag("light")
+                                Text(t("深色")).tag("dark")
                             }
-                            .padding(2)
-                            .background(AppTheme.subtleBackground(store.isDark))
-                            .cornerRadius(10)
-                            .overlay(RoundedRectangle(cornerRadius: 10).stroke(AppTheme.borderColor(store.isDark), lineWidth: 0.8))
+                            .pickerStyle(.segmented)
+                            .labelsHidden()
+                            .frame(width: 176)
                         }
                         .padding(.horizontal, 16)
-                        .padding(.vertical, 11)
+                        .padding(.vertical, 10)
 
                         InsetDivider(isDark: store.isDark)
 
@@ -358,17 +366,19 @@ struct PreferencesView: View {
                             Text(t("导航栏样式"))
                                 .font(.system(size: 14, weight: .medium))
                             Spacer()
-                            HStack(spacing: 2) {
-                                navStyleChip(style: "classic", label: t("经典"))
-                                navStyleChip(style: "floating", label: t("悬浮"))
+                            Picker("", selection: Binding(
+                                get: { store.navStyle },
+                                set: { store.setNavStylePreference($0) }
+                            )) {
+                                Text(t("经典")).tag("classic")
+                                Text(t("悬浮")).tag("floating")
                             }
-                            .padding(2)
-                            .background(AppTheme.subtleBackground(store.isDark))
-                            .cornerRadius(10)
-                            .overlay(RoundedRectangle(cornerRadius: 10).stroke(AppTheme.borderColor(store.isDark), lineWidth: 0.8))
+                            .pickerStyle(.segmented)
+                            .labelsHidden()
+                            .frame(width: 132)
                         }
                         .padding(.horizontal, 16)
-                        .padding(.vertical, 11)
+                        .padding(.vertical, 10)
 
                         InsetDivider(isDark: store.isDark)
 
@@ -562,38 +572,6 @@ struct PreferencesView: View {
         .padding(.horizontal, 16)
         .padding(.vertical, 11)
     }
-
-    private func themeChip(pref: String, label: String) -> some View {
-        let on = store.themePref == pref
-        return Button {
-            store.setThemePreference(pref)
-        } label: {
-            Text(label)
-                .font(.system(size: 12, weight: on ? .medium : .regular))
-                .foregroundColor(on ? .white : .primary.opacity(0.65))
-                .padding(.horizontal, 10)
-                .padding(.vertical, 5)
-                .background(on ? AppTheme.brand : Color.clear)
-                .cornerRadius(8)
-        }
-        .buttonStyle(.plain)
-    }
-
-    private func navStyleChip(style: String, label: String) -> some View {
-        let on = store.navStyle == style
-        return Button {
-            store.setNavStylePreference(style)
-        } label: {
-            Text(label)
-                .font(.system(size: 12, weight: on ? .medium : .regular))
-                .foregroundColor(on ? .white : .primary.opacity(0.65))
-                .padding(.horizontal, 12)
-                .padding(.vertical, 5)
-                .background(on ? AppTheme.brand : Color.clear)
-                .cornerRadius(8)
-        }
-        .buttonStyle(.plain)
-    }
 }
 
 // MARK: - Change Master Password Sheet
@@ -626,22 +604,13 @@ struct ChangeMasterPasswordSheet: View {
         if newPwdTooShort {
             return (t("至少 8 位"), AppTheme.danger)
         }
-        var score = 0
-        if newPwd.count >= 8 { score += 1 }
-        if newPwd.count >= 12 { score += 1 }
-        var kinds = 0
-        if newPwd.rangeOfCharacter(from: .lowercaseLetters) != nil { kinds += 1 }
-        if newPwd.rangeOfCharacter(from: .uppercaseLetters) != nil { kinds += 1 }
-        if newPwd.rangeOfCharacter(from: .decimalDigits) != nil { kinds += 1 }
-        if newPwd.rangeOfCharacter(from: CharacterSet.alphanumerics.inverted) != nil { kinds += 1 }
-        if kinds >= 2 { score += 1 }
-        if kinds >= 3 { score += 1 }
-        if score <= 1 {
+        switch VaultHelpers.computePasswordStrength(newPwd) {
+        case "weak":
             return (t("强度：偏弱"), AppTheme.danger)
-        } else if score <= 2 {
-            return (t("强度：中等"), AppTheme.amber)
-        } else {
+        case "strong":
             return (t("强度：高"), AppTheme.emerald)
+        default:
+            return (t("强度：中等"), AppTheme.amber)
         }
     }
 
@@ -898,9 +867,8 @@ struct AboutSheet: View {
                     .frame(width: 56, height: 56)
                     .shadow(color: AppTheme.brand.opacity(0.25), radius: 10, y: 4)
                     .overlay(
-                        Image(systemName: "shield")
-                            .font(.system(size: 26, weight: .semibold))
-                            .foregroundColor(.white)
+                        SuoxiaBrandShieldLockIcon(color: .white)
+                            .frame(width: 30, height: 30)
                     )
                 Text(t("锁匣 · SecureVault"))
                     .font(.system(size: 16, weight: .bold))

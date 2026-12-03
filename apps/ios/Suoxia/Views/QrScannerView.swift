@@ -1,8 +1,11 @@
 import AVFoundation
+import CoreImage
+import PhotosUI
 import SwiftUI
 import UIKit
 
 struct QrScannerView: UIViewControllerRepresentable {
+    @Binding var torchOn: Bool
     let onScanned: (String) -> Void
     let onCancel: () -> Void
 
@@ -16,9 +19,12 @@ struct QrScannerView: UIViewControllerRepresentable {
         return vc
     }
 
-    func updateUIViewController(_ uiViewController: QrScannerViewController, context: Context) {}
+    func updateUIViewController(_ uiViewController: QrScannerViewController, context: Context) {
+        uiViewController.setTorch(torchOn)
+    }
 
     static func dismantleUIViewController(_ uiViewController: QrScannerViewController, coordinator: Coordinator) {
+        uiViewController.setTorch(false)
         uiViewController.stopSession()
     }
 
@@ -35,7 +41,65 @@ struct QrScannerView: UIViewControllerRepresentable {
                   let obj = metadataObjects.first as? AVMetadataMachineReadableCodeObject,
                   let val = obj.stringValue, !val.isEmpty else { return }
             done = true
+            KeychainAndBiometrics.hapticSuccess()
             onScanned(val)
+        }
+    }
+}
+
+struct QrPhotoPicker: UIViewControllerRepresentable {
+    let onDetected: (String?) -> Void
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(onDetected: onDetected)
+    }
+
+    func makeUIViewController(context: Context) -> PHPickerViewController {
+        var config = PHPickerConfiguration(photoLibrary: .shared())
+        config.filter = .images
+        config.selectionLimit = 1
+        let picker = PHPickerViewController(configuration: config)
+        picker.delegate = context.coordinator
+        return picker
+    }
+
+    func updateUIViewController(_ uiViewController: PHPickerViewController, context: Context) {}
+
+    final class Coordinator: NSObject, PHPickerViewControllerDelegate {
+        let onDetected: (String?) -> Void
+
+        init(onDetected: @escaping (String?) -> Void) {
+            self.onDetected = onDetected
+        }
+
+        func picker(_ picker: PHPickerViewController, didFinishPicking results: [PHPickerResult]) {
+            picker.dismiss(animated: true)
+            guard let provider = results.first?.itemProvider,
+                  provider.canLoadObject(ofClass: UIImage.self) else { return }
+            provider.loadObject(ofClass: UIImage.self) { [weak self] obj, _ in
+                guard let self, let image = obj as? UIImage else {
+                    DispatchQueue.main.async { self?.onDetected(nil) }
+                    return
+                }
+                let decoded = Self.detectQRCode(in: image)
+                DispatchQueue.main.async {
+                    if decoded != nil {
+                        KeychainAndBiometrics.hapticSuccess()
+                    }
+                    self.onDetected(decoded)
+                }
+            }
+        }
+
+        private static func detectQRCode(in image: UIImage) -> String? {
+            guard let ciImage = CIImage(image: image) else { return nil }
+            let detector = CIDetector(
+                ofType: CIDetectorTypeQRCode,
+                context: nil,
+                options: [CIDetectorAccuracy: CIDetectorAccuracyHigh]
+            )
+            let features = detector?.features(in: ciImage) as? [CIQRCodeFeature]
+            return features?.compactMap { $0.messageString }.first(where: { !$0.isEmpty })
         }
     }
 }
@@ -67,7 +131,18 @@ final class QrScannerViewController: UIViewController {
         stopSession()
     }
 
+    func setTorch(_ on: Bool) {
+        let targetMode: AVCaptureDevice.TorchMode = on ? .on : .off
+        guard let device = AVCaptureDevice.default(for: .video),
+              device.hasTorch,
+              device.isTorchModeSupported(targetMode),
+              (try? device.lockForConfiguration()) != nil else { return }
+        defer { device.unlockForConfiguration() }
+        device.torchMode = targetMode
+    }
+
     func stopSession() {
+        setTorch(false)
         guard let session = captureSession else { return }
         if session.isRunning {
             DispatchQueue.global(qos: .userInitiated).async {

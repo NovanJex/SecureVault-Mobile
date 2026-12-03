@@ -3,12 +3,22 @@ import UIKit
 import UniformTypeIdentifiers
 
 enum AppTheme {
-    static let brand = Color(red: 79 / 255, green: 70 / 255, blue: 229 / 255) // #4F46E5 indigo-600
-    static let brandViolet = Color(red: 124 / 255, green: 58 / 255, blue: 237 / 255) // #7C3AED violet-600
+    private static func dynamicColor(
+        light: (CGFloat, CGFloat, CGFloat),
+        dark: (CGFloat, CGFloat, CGFloat)
+    ) -> Color {
+        Color(UIColor { traits in
+            let c = traits.userInterfaceStyle == .dark ? dark : light
+            return UIColor(red: c.0 / 255, green: c.1 / 255, blue: c.2 / 255, alpha: 1)
+        })
+    }
+
+    static let brand = dynamicColor(light: (79, 70, 229), dark: (99, 102, 241)) // #4F46E5 / #6366F1
+    static let brandViolet = dynamicColor(light: (124, 58, 237), dark: (139, 92, 246)) // #7C3AED / #8B5CF6
     static let brandGradient = LinearGradient(colors: [brand, brandViolet], startPoint: .leading, endPoint: .trailing)
-    static let danger = Color(red: 225 / 255, green: 29 / 255, blue: 72 / 255) // #E11D48 rose-600
-    static let emerald = Color(red: 5 / 255, green: 150 / 255, blue: 105 / 255) // #059669 emerald-600
-    static let amber = Color(red: 217 / 255, green: 119 / 255, blue: 6 / 255) // #D97706 amber-600
+    static let danger = dynamicColor(light: (225, 29, 72), dark: (251, 113, 133)) // #E11D48 / #FB7185
+    static let emerald = dynamicColor(light: (5, 150, 105), dark: (52, 211, 153)) // #059669 / #34D399
+    static let amber = dynamicColor(light: (217, 119, 6), dark: (251, 191, 36)) // #D97706 / #FBBF24
 
     static func pageBackground(_ isDark: Bool) -> Color {
         isDark ? Color(red: 11 / 255, green: 15 / 255, blue: 25 / 255) : Color(red: 242 / 255, green: 242 / 255, blue: 247 / 255)
@@ -137,19 +147,19 @@ struct FormTextFieldBox: View {
         VStack(alignment: .leading, spacing: 6) {
             HStack {
                 Text(label)
-                    .font(.system(size: 11))
+                    .font(.system(size: 12))
                     .foregroundColor(.primary.opacity(0.6))
                 Spacer()
                 if let trailingText = trailingLabelText, !trailingText.isEmpty {
                     if let action = trailingAction {
                         Button(action: action) {
                             Text(trailingText)
-                                .font(.system(size: 11, weight: .semibold))
+                                .font(.system(size: 12, weight: .semibold))
                                 .foregroundColor(trailingLabelColor)
                         }
                     } else {
                         Text(trailingText)
-                            .font(.system(size: 11, weight: .medium))
+                            .font(.system(size: 12, weight: .medium))
                             .foregroundColor(trailingLabelColor)
                     }
                 }
@@ -160,18 +170,18 @@ struct FormTextFieldBox: View {
                 ZStack(alignment: .leading) {
                     if text.isEmpty {
                         Text(placeholder)
-                            .font(.system(size: 12))
+                            .font(.system(size: 14))
                             .foregroundColor(.primary.opacity(0.4))
                             .allowsHitTesting(false)
                     }
                     if isSecure && !revealed {
                         SecureField("", text: $text)
-                            .font(isMonospace ? .system(size: 12, design: .monospaced) : .system(size: 12))
+                            .font(isMonospace ? .system(size: 14, design: .monospaced) : .system(size: 14))
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled(true)
                     } else {
                         TextField("", text: $text)
-                            .font(isMonospace ? .system(size: 12, design: .monospaced) : .system(size: 12))
+                            .font(isMonospace ? .system(size: 14, design: .monospaced) : .system(size: 14))
                             .keyboardType(keyboardType)
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled(true)
@@ -182,14 +192,14 @@ struct FormTextFieldBox: View {
                         revealed.toggle()
                     } label: {
                         Image(systemName: revealed ? "eye.slash" : "eye")
-                            .font(.system(size: 14))
+                            .font(.system(size: 15))
                             .foregroundColor(.primary.opacity(0.5))
                             .frame(width: 28, height: 28)
                     }
                 }
             }
             .padding(.horizontal, 14)
-            .frame(height: 40)
+            .frame(height: 44)
             .background(AppTheme.cardBackground(isDark))
             .cornerRadius(12)
             .overlay(
@@ -216,21 +226,21 @@ struct FormTextAreaBox: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             Text(label)
-                .font(.system(size: 11))
+                .font(.system(size: 12))
                 .foregroundColor(.primary.opacity(0.6))
                 .padding(.horizontal, 4)
 
             ZStack(alignment: .topLeading) {
                 if text.isEmpty {
                     Text(placeholder)
-                        .font(.system(size: 12))
+                        .font(.system(size: 14))
                         .foregroundColor(.primary.opacity(0.4))
                         .padding(.horizontal, 14)
                         .padding(.vertical, 12)
                         .allowsHitTesting(false)
                 }
                 TextEditor(text: $text)
-                    .font(.system(size: 12))
+                    .font(.system(size: 14))
                     .svClearScrollBackground()
                     .padding(.horizontal, 10)
                     .padding(.vertical, 6)
@@ -345,16 +355,21 @@ struct ItemAvatarView: View {
 struct ColorizedPasswordText: View {
     let password: String
     var fontSize: CGFloat = 16
+    var isDark: Bool = true
 
     var body: some View {
         password.reduce(Text("")) { partial, ch in
             let color: Color
             if ch.isNumber {
-                color = Color(red: 56 / 255, green: 189 / 255, blue: 248 / 255) // sky-400
+                color = isDark
+                    ? Color(red: 56 / 255, green: 189 / 255, blue: 248 / 255) // sky-400
+                    : Color(red: 2 / 255, green: 132 / 255, blue: 199 / 255) // sky-600
             } else if !ch.isLetter {
-                color = Color(red: 251 / 255, green: 191 / 255, blue: 36 / 255) // amber-400
+                color = isDark
+                    ? Color(red: 251 / 255, green: 191 / 255, blue: 36 / 255) // amber-400
+                    : Color(red: 217 / 255, green: 119 / 255, blue: 6 / 255) // amber-600
             } else {
-                color = .white
+                color = isDark ? .white : Color(red: 15 / 255, green: 23 / 255, blue: 42 / 255)
             }
             return partial + Text(String(ch)).foregroundColor(color)
         }
@@ -469,6 +484,7 @@ extension View {
         } else {
             self.onAppear {
                 UITextView.appearance().backgroundColor = .clear
+                UITableView.appearance().backgroundColor = .clear
             }
         }
     }

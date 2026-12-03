@@ -57,27 +57,56 @@ fun SettingsTabScreen(
     var pendingBioVerify by remember { mutableStateOf<(() -> Unit)?>(null) }
     var allowGestureVerify by remember { mutableStateOf(false) }
     var pendingDisableLock by remember { mutableStateOf(false) }
+    var appLockAuthBusy by remember { mutableStateOf(false) }
+
+    val bioEnabled = vm.bioFaceOn || vm.bioFingerOn
 
     fun requestDirectBiometricEnable(promptTitle: String, onAuthorized: () -> Unit) {
+        if (appLockAuthBusy) return
+        appLockAuthBusy = true
         BiometricAndKeystoreManager.authenticate(
             activity = activity,
             title = promptTitle,
-            onSuccess = { onAuthorized() },
+            negativeButtonText = t("取消"),
+            onSuccess = {
+                appLockAuthBusy = false
+                onAuthorized()
+            },
+            onCancelled = {
+                appLockAuthBusy = false
+            },
             onError = {
+                appLockAuthBusy = false
                 vm.showToast(t("生物识别未通过或设备暂不可用"), true)
             }
         )
     }
 
     fun requestAppLockAuth(promptTitle: String, isDisable: Boolean = false, onAuthorized: () -> Unit) {
+        if (appLockAuthBusy) return
         val hasBio = vm.bioFaceOn || vm.bioFingerOn
-        val hasGesture = vm.gestureOn && vm.gesturePattern.isNotEmpty()
+        val hasGesture = vm.gestureOn && vm.gesturePattern.length >= 4
         if (hasBio) {
+            appLockAuthBusy = true
             BiometricAndKeystoreManager.authenticate(
                 activity = activity,
                 title = promptTitle,
-                onSuccess = { onAuthorized() },
+                negativeButtonText = if (hasGesture) t("使用手势密码") else t("使用主密码"),
+                onSuccess = {
+                    appLockAuthBusy = false
+                    onAuthorized()
+                },
+                onCancelled = {
+                    appLockAuthBusy = false
+                },
+                onNegativeFallback = {
+                    appLockAuthBusy = false
+                    allowGestureVerify = hasGesture
+                    pendingDisableLock = isDisable
+                    pendingBioVerify = onAuthorized
+                },
                 onError = {
+                    appLockAuthBusy = false
                     allowGestureVerify = hasGesture
                     pendingDisableLock = isDisable
                     pendingBioVerify = onAuthorized
@@ -112,7 +141,7 @@ fun SettingsTabScreen(
             .padding(horizontal = 16.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
-        Text(t("首选项"), fontSize = 20.sp, fontWeight = FontWeight.Bold, color = p.fg)
+        Text(t("首选项"), fontSize = 21.sp, fontWeight = FontWeight.Bold, color = p.fg)
 
         // Group 1: Security & Privacy
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -156,40 +185,22 @@ fun SettingsTabScreen(
                     SvHairlineDivider(p)
                     SettingsSwitchRow(
                         p = p,
-                        title = t("面容识别"),
-                        subtitle = t("设备支持时优先使用面容解锁"),
-                        checked = vm.bioFaceOn,
+                        title = t("生物识别解锁"),
+                        subtitle = t("使用设备已录入的指纹或面容快速解锁"),
+                        checked = bioEnabled,
                         onCheckedChange = { target ->
                             if (target) {
-                                requestDirectBiometricEnable(t("验证面容以开启面容识别")) {
+                                requestDirectBiometricEnable(t("验证生物识别以开启快捷解锁")) {
                                     vm.bioFaceOn = true
+                                    vm.bioFingerOn = true
                                     vm.saveMeta()
-                                    vm.showToast("${t("面容识别")}${t("已开启")}")
+                                    vm.showToast(t("生物识别解锁已开启"))
                                 }
                             } else {
                                 vm.bioFaceOn = false
-                                vm.saveMeta()
-                                vm.showToast(t("已关闭面容识别"))
-                            }
-                        }
-                    )
-                    SvHairlineDivider(p)
-                    SettingsSwitchRow(
-                        p = p,
-                        title = t("指纹识别"),
-                        subtitle = t("面容不可用或失败时快速切换指纹"),
-                        checked = vm.bioFingerOn,
-                        onCheckedChange = { target ->
-                            if (target) {
-                                requestDirectBiometricEnable(t("验证指纹以开启指纹识别")) {
-                                    vm.bioFingerOn = true
-                                    vm.saveMeta()
-                                    vm.showToast("${t("指纹识别")}${t("已开启")}")
-                                }
-                            } else {
                                 vm.bioFingerOn = false
                                 vm.saveMeta()
-                                vm.showToast(t("已关闭指纹识别"))
+                                vm.showToast(t("已关闭生物识别解锁"))
                             }
                         }
                     )
@@ -308,20 +319,28 @@ fun SettingsTabScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(t("外观模式"), fontSize = 14.sp, fontWeight = FontWeight.Medium, color = p.fg)
+                    Text(
+                        t("外观模式"),
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = p.fg,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f).padding(end = 8.dp)
+                    )
                     Row(
                         modifier = Modifier
                             .clip(RoundedCornerShape(10.dp))
-                            .background(p.sub)
-                            .border(1.dp, p.border, RoundedCornerShape(10.dp))
-                            .padding(2.dp)
+                            .background(p.segTrack)
+                            .padding(3.dp),
+                        horizontalArrangement = Arrangement.spacedBy(2.dp)
                     ) {
                         listOf("system" to t("自动"), "light" to t("浅色"), "dark" to t("深色")).forEach { (prefKey, lbl) ->
                             val on = vm.themePref == prefKey
                             Box(
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(8.dp))
-                                    .background(if (on) SvIndigo else Color.Transparent)
+                                    .background(if (on) p.segThumb else Color.Transparent)
                                     .clickable {
                                         if (vm.themePref != prefKey) {
                                             vm.setThemePreference(prefKey)
@@ -333,7 +352,9 @@ fun SettingsTabScreen(
                                     lbl,
                                     fontSize = 12.sp,
                                     fontWeight = if (on) FontWeight.Medium else FontWeight.Normal,
-                                    color = if (on) Color.White else p.fg.copy(alpha = 0.65f)
+                                    color = if (on) p.segThumbText else p.fg.copy(alpha = 0.65f),
+                                    maxLines = 1,
+                                    softWrap = false
                                 )
                             }
                         }
@@ -345,20 +366,28 @@ fun SettingsTabScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(t("导航栏样式"), fontSize = 14.sp, fontWeight = FontWeight.Medium, color = p.fg)
+                    Text(
+                        t("导航栏样式"),
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = p.fg,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f).padding(end = 8.dp)
+                    )
                     Row(
                         modifier = Modifier
                             .clip(RoundedCornerShape(10.dp))
-                            .background(p.sub)
-                            .border(1.dp, p.border, RoundedCornerShape(10.dp))
-                            .padding(2.dp)
+                            .background(p.segTrack)
+                            .padding(3.dp),
+                        horizontalArrangement = Arrangement.spacedBy(2.dp)
                     ) {
                         listOf("classic" to t("经典"), "floating" to t("悬浮")).forEach { (styleKey, lbl) ->
                             val on = vm.navStyle == styleKey
                             Box(
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(8.dp))
-                                    .background(if (on) SvIndigo else Color.Transparent)
+                                    .background(if (on) p.segThumb else Color.Transparent)
                                     .clickable {
                                         if (vm.navStyle != styleKey) {
                                             vm.setNavStylePreference(styleKey)
@@ -370,7 +399,9 @@ fun SettingsTabScreen(
                                     lbl,
                                     fontSize = 12.sp,
                                     fontWeight = if (on) FontWeight.Medium else FontWeight.Normal,
-                                    color = if (on) Color.White else p.fg.copy(alpha = 0.65f)
+                                    color = if (on) p.segThumbText else p.fg.copy(alpha = 0.65f),
+                                    maxLines = 1,
+                                    softWrap = false
                                 )
                             }
                         }
@@ -419,13 +450,14 @@ fun SettingsTabScreen(
                                     vm.recordUserActivity()
                                     vm.saveMeta()
                                     showAutoLockSheet = false
+                                    vm.showToast(tf("自动锁定已设为：%s", t(opt)))
                                 }
                                 .padding(horizontal = 16.dp, vertical = 14.dp),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text(t(opt), fontSize = 14.sp, fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal, color = if (selected) SvIndigo else p.fg)
-                            if (selected) Text("✓", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = SvIndigo)
+                            Text(t(opt), fontSize = 14.sp, fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal, color = if (selected) p.brand else p.fg)
+                            if (selected) Text("✓", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = p.brand)
                         }
                     }
                 }
@@ -454,28 +486,15 @@ fun SettingsTabScreen(
                 Column {
                     SettingsNavRow(
                         p = p,
-                        title = t("开启面容识别"),
-                        subtitle = t("最高优先级，进入解锁页自动刷脸"),
+                        title = t("开启生物识别解锁"),
+                        subtitle = t("使用设备已录入的指纹或面容快速解锁"),
                         onClick = {
                             showAppLockGuideSheet = false
-                            requestDirectBiometricEnable(t("验证面容以开启面容识别")) {
+                            requestDirectBiometricEnable(t("验证生物识别以开启快捷解锁")) {
                                 vm.bioFaceOn = true
-                                vm.saveMeta()
-                                vm.showToast("${t("面容识别")}${t("已开启")}")
-                            }
-                        }
-                    )
-                    SvHairlineDivider(p)
-                    SettingsNavRow(
-                        p = p,
-                        title = t("开启指纹识别"),
-                        subtitle = t("快捷安全，面容不可用时也可自动切换"),
-                        onClick = {
-                            showAppLockGuideSheet = false
-                            requestDirectBiometricEnable(t("验证指纹以开启指纹识别")) {
                                 vm.bioFingerOn = true
                                 vm.saveMeta()
-                                vm.showToast("${t("指纹识别")}${t("已开启")}")
+                                vm.showToast(t("生物识别解锁已开启"))
                             }
                         }
                     )
@@ -493,7 +512,7 @@ fun SettingsTabScreen(
             }
             Surface(
                 shape = RoundedCornerShape(14.dp),
-                color = p.card,
+                color = p.sub,
                 border = BorderStroke(1.dp, p.border),
                 modifier = Modifier
                     .fillMaxWidth()
@@ -595,9 +614,9 @@ fun VerifyPasswordSheet(
 ) {
     var pwd by remember { mutableStateOf("") }
     var useGesture by remember(allowGestureVerify) {
-        mutableStateOf(allowGestureVerify && vm.gestureOn && vm.gesturePattern.isNotEmpty())
+        mutableStateOf(allowGestureVerify && vm.gestureOn && vm.gesturePattern.length >= 4)
     }
-    SvActionSheet(p = p, onDismiss = onDismiss) {
+    SvActionSheet(p = p, onDismiss = onDismiss, disableDragDismiss = useGesture) {
         Text(
             if (useGesture) t("验证手势密码") else t("验证主密码"),
             fontSize = 14.sp,
@@ -617,13 +636,16 @@ fun VerifyPasswordSheet(
         )
         if (useGesture) {
             Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                GesturePad(onPatternComplete = { pat ->
-                    if (vm.verifyGesturePattern(pat)) {
-                        onVerified()
-                    } else {
-                        vm.showToast(t("手势图案错误，请重试"), true)
+                GesturePad(
+                    accentColor = p.brand,
+                    onPatternComplete = { pat ->
+                        if (vm.verifyGesturePattern(pat)) {
+                            onVerified()
+                        } else {
+                            vm.showToast(t("手势图案错误，请重试"), true)
+                        }
                     }
-                })
+                )
             }
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -640,12 +662,12 @@ fun VerifyPasswordSheet(
                     t("改用主密码验证"),
                     fontSize = 13.sp,
                     fontWeight = FontWeight.Medium,
-                    color = SvIndigo,
+                    color = p.brand,
                     modifier = Modifier.clickable { useGesture = false }.padding(horizontal = 10.dp, vertical = 6.dp)
                 )
             }
         } else {
-            SvInputField(p = p, value = pwd, onValueChange = { pwd = it }, placeholder = t("输入当前主密码"), isPassword = true, height = 44.dp)
+            SvInputField(p = p, value = pwd, onValueChange = { pwd = it }, placeholder = t("输入当前主密码"), isPassword = true, height = 44.dp, containerColor = p.sub)
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Surface(
                     shape = RoundedCornerShape(12.dp),
@@ -659,10 +681,10 @@ fun VerifyPasswordSheet(
                 }
                 Surface(
                     shape = RoundedCornerShape(12.dp),
-                    color = SvIndigo,
+                    color = p.brand,
                     modifier = Modifier.weight(1f).height(44.dp).clickable(enabled = !vm.isBusy) {
                         if (pwd.isEmpty()) {
-                            vm.showToast(t("输入当前主密码"), true)
+                            vm.showToast(t("请输入当前主密码"), true)
                         } else {
                             vm.verifyMasterPassword(pwd) { ok ->
                                 if (ok) {
@@ -676,7 +698,7 @@ fun VerifyPasswordSheet(
                 ) {
                     Box(contentAlignment = Alignment.Center) {
                         Text(
-                            if (vm.isBusy) "..." else if (isDisableLock) t("确认关闭") else t("确认验证"),
+                            if (vm.isBusy) t("处理中...") else if (isDisableLock) t("确认关闭") else t("确认验证"),
                             fontSize = 12.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = Color.White
@@ -785,7 +807,7 @@ fun ChangeMasterPwdSheet(
             )
             Surface(
                 shape = RoundedCornerShape(16.dp),
-                color = SvIndigo.copy(alpha = if (canSubmit) 1f else 0.45f),
+                color = p.brand.copy(alpha = if (canSubmit) 1f else 0.45f),
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(48.dp)
@@ -797,7 +819,7 @@ fun ChangeMasterPwdSheet(
             ) {
                 Box(contentAlignment = Alignment.Center) {
                     Text(
-                        if (vm.isBusy) "..." else t("确认修改"),
+                        if (vm.isBusy) t("处理中...") else t("确认修改"),
                         color = Color.White,
                         fontSize = 14.sp,
                         fontWeight = FontWeight.SemiBold
@@ -959,8 +981,8 @@ fun AboutSheet(
                         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                                 Text(if (zh) "本应用许可协议" else "Application License", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = p.fg)
-                                Box(modifier = Modifier.clip(RoundedCornerShape(6.dp)).background(SvIndigo.copy(alpha = 0.1f)).padding(horizontal = 8.dp, vertical = 2.dp)) {
-                                    Text("MIT License", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = SvIndigo)
+                                Box(modifier = Modifier.clip(RoundedCornerShape(6.dp)).background(p.brandSoft).padding(horizontal = 8.dp, vertical = 2.dp)) {
+                                    Text("MIT License", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = p.brand)
                                 }
                             }
                             Text(

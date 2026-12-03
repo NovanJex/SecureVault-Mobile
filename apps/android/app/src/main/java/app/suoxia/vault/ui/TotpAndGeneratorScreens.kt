@@ -1,9 +1,14 @@
 package app.suoxia.vault.ui
 
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -23,14 +28,18 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlin.math.roundToInt
 import app.suoxia.vault.bridge.RustCore
 import app.suoxia.vault.i18n.t
 import app.suoxia.vault.i18n.tf
@@ -39,6 +48,7 @@ import app.suoxia.vault.security.BiometricAndKeystoreManager
 import app.suoxia.vault.state.VaultViewModel
 import kotlinx.coroutines.delay
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun TotpTabScreen(
     p: SvPalette,
@@ -47,8 +57,11 @@ fun TotpTabScreen(
     onEditToken: (StandaloneTotp) -> Unit = {}
 ) {
     val ctx = LocalContext.current
+    val density = LocalDensity.current
     var tick by remember { mutableIntStateOf(0) }
     var deleteTarget by remember { mutableStateOf<StandaloneTotp?>(null) }
+    var actionTarget by remember { mutableStateOf<StandaloneTotp?>(null) }
+    var revealedId by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(Unit) {
         while (true) {
@@ -63,6 +76,11 @@ fun TotpTabScreen(
             q.isEmpty() || it.issuer.lowercase().contains(q) || it.account.lowercase().contains(q)
         }
     }
+    LaunchedEffect(vm.totpSearch, vm.standaloneTotps.size) {
+        if (revealedId != null && filtered.none { it.id == revealedId }) {
+            revealedId = null
+        }
+    }
 
     Box(modifier = Modifier.fillMaxSize()) {
         Column(modifier = Modifier.fillMaxSize()) {
@@ -73,9 +91,25 @@ fun TotpTabScreen(
                     .padding(horizontal = 16.dp, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text(t("验证器"), fontSize = 20.sp, fontWeight = FontWeight.Bold, color = p.fg)
-                    Text(tf("共 %d 个动态令牌", vm.standaloneTotps.size), fontSize = 12.sp, color = p.fg.copy(alpha = 0.55f))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Text(t("验证器"), fontSize = 21.sp, fontWeight = FontWeight.Bold, color = p.fg)
+                        Text(tf("共 %d 个动态令牌", vm.standaloneTotps.size), fontSize = 12.sp, color = p.fg.copy(alpha = 0.55f))
+                    }
+                    Box(
+                        modifier = Modifier
+                            .size(32.dp)
+                            .clip(CircleShape)
+                            .background(p.brandSoft)
+                            .clickable { onAddToken() },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(Icons.Filled.Add, contentDescription = t("添加动态令牌"), tint = p.brand, modifier = Modifier.size(17.dp))
+                    }
                 }
                 SvSearchBar(
                     p = p,
@@ -85,37 +119,41 @@ fun TotpTabScreen(
                 )
             }
 
-            if (vm.standaloneTotps.isEmpty()) {
+            val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+            if (filtered.isEmpty()) {
                 Column(
-                    modifier = Modifier.fillMaxWidth().weight(1f).padding(horizontal = 24.dp, vertical = 64.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f)
+                        .padding(horizontal = 24.dp)
+                        .padding(bottom = if (vm.navStyle == "floating") 88.dp + navBarBottom else 0.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                    verticalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterVertically)
                 ) {
-                    Text(t("暂无动态令牌"), fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = p.fg)
                     Text(
-                        t("点击右下角 + 扫描二维码或输入密钥，添加两步验证码。"),
-                        fontSize = 12.sp,
-                        color = p.fg.copy(alpha = 0.55f),
-                        textAlign = TextAlign.Center,
-                        lineHeight = 18.sp
+                        if (vm.standaloneTotps.isEmpty()) t("暂无动态令牌") else t("未找到匹配的动态令牌"),
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = p.fg.copy(alpha = 0.55f)
                     )
-                }
-            } else if (filtered.isEmpty()) {
-                Box(
-                    modifier = Modifier.fillMaxWidth().weight(1f).padding(top = 56.dp),
-                    contentAlignment = Alignment.TopCenter
-                ) {
-                    Text(t("未找到匹配的令牌"), fontSize = 12.sp, color = p.fg.copy(alpha = 0.5f))
+                    if (vm.standaloneTotps.isEmpty()) {
+                        Text(
+                            t("点击右上角 + 扫码或手动添加"),
+                            fontSize = 12.sp,
+                            color = p.fg.copy(alpha = 0.45f),
+                            textAlign = TextAlign.Center
+                        )
+                    }
                 }
             } else {
-                val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+                val revealWidthPx = with(density) { 130.dp.toPx() }
                 LazyColumn(
                     modifier = Modifier.fillMaxWidth().weight(1f),
                     contentPadding = PaddingValues(
                         start = 16.dp,
                         end = 16.dp,
                         top = 4.dp,
-                        bottom = if (vm.navStyle == "floating") 96.dp + navBarBottom else 20.dp
+                        bottom = if (vm.navStyle == "floating") 88.dp + navBarBottom else 16.dp
                     ),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
@@ -128,66 +166,197 @@ fun TotpTabScreen(
                             8 -> "${code.substring(0, 4)} ${code.substring(4)}"
                             else -> code
                         }
-                        val ringColor = if (rem <= 5) SvRose else SvIndigo
+                        val ringColor = if (rem <= 5) SvRose else p.brand
                         val isSteam = token.secret.trim().lowercase().startsWith("steam://")
+                        val showAccount = token.account.trim().isNotEmpty() && token.account.trim() != token.issuer.trim()
 
-                        Surface(
-                            shape = RoundedCornerShape(16.dp),
-                            color = p.card,
-                            border = BorderStroke(1.dp, p.border),
+                        var dragOffset by remember(token.id) { mutableFloatStateOf(0f) }
+                        var dragging by remember(token.id) { mutableStateOf(false) }
+                        LaunchedEffect(revealedId) {
+                            if (!dragging) {
+                                dragOffset = if (revealedId == token.id) -revealWidthPx else 0f
+                            }
+                        }
+                        val animatedOffset by animateFloatAsState(
+                            targetValue = dragOffset,
+                            animationSpec = tween(durationMillis = if (dragging) 0 else 180),
+                            label = "totpSwipe"
+                        )
+
+                        Box(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clickable {
-                                    if (code.isBlank() || code.startsWith("-")) {
-                                        vm.showToast(t("密钥无效"), true)
-                                        return@clickable
-                                    }
-                                    BiometricAndKeystoreManager.copySensitive(ctx, token.issuer, code)
-                                    vm.showToast(tf("已复制%s", token.issuer))
-                                }
+                                .height(IntrinsicSize.Min)
                         ) {
+                            // Behind: Swipe Actions (Edit + Delete), matching HarmonyOS TotpSwipeActions
                             Row(
-                                modifier = Modifier.padding(16.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
+                                modifier = Modifier
+                                    .align(Alignment.CenterEnd)
+                                    .fillMaxHeight()
+                                    .padding(start = 8.dp),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
-                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                        Text(token.issuer, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = p.fg, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
-                                        if (isSteam) {
-                                            Box(
-                                                modifier = Modifier
-                                                    .clip(RoundedCornerShape(4.dp))
-                                                    .background(SvIndigo.copy(alpha = 0.14f))
-                                                    .padding(horizontal = 5.dp, vertical = 1.dp)
-                                            ) {
-                                                Text("Steam", fontSize = 10.sp, fontWeight = FontWeight.Medium, color = SvIndigo)
+                                Column(
+                                    modifier = Modifier
+                                        .width(58.dp)
+                                        .fillMaxHeight()
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .background(p.brandSoft)
+                                        .clickable {
+                                            revealedId = null
+                                            dragOffset = 0f
+                                            onEditToken(token)
+                                        },
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(3.dp, Alignment.CenterVertically)
+                                ) {
+                                    Icon(Icons.Outlined.Edit, contentDescription = t("编辑"), tint = p.brand, modifier = Modifier.size(16.dp))
+                                    Text(t("编辑"), fontSize = 11.sp, fontWeight = FontWeight.Medium, color = p.brand)
+                                }
+                                Column(
+                                    modifier = Modifier
+                                        .width(58.dp)
+                                        .fillMaxHeight()
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .background(SvRose)
+                                        .clickable {
+                                            revealedId = null
+                                            dragOffset = 0f
+                                            deleteTarget = token
+                                        },
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(3.dp, Alignment.CenterVertically)
+                                ) {
+                                    Icon(Icons.Outlined.Delete, contentDescription = t("删除"), tint = Color.White, modifier = Modifier.size(16.dp))
+                                    Text(t("删除"), fontSize = 11.sp, fontWeight = FontWeight.Medium, color = Color.White)
+                                }
+                            }
+
+                            // Front: Token Card (HarmonyOS TotpTokenCard parity)
+                            Surface(
+                                shape = RoundedCornerShape(16.dp),
+                                color = p.card,
+                                border = BorderStroke(1.dp, p.border),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .offset { IntOffset(animatedOffset.roundToInt(), 0) }
+                                    .pointerInput(token.id) {
+                                        detectHorizontalDragGestures(
+                                            onDragStart = { dragging = true },
+                                            onDragCancel = {
+                                                dragging = false
+                                                val open = dragOffset < -revealWidthPx * 0.4f
+                                                dragOffset = if (open) -revealWidthPx else 0f
+                                                revealedId = if (open) token.id else if (revealedId == token.id) null else revealedId
+                                            },
+                                            onDragEnd = {
+                                                dragging = false
+                                                val open = dragOffset < -revealWidthPx * 0.4f
+                                                dragOffset = if (open) -revealWidthPx else 0f
+                                                revealedId = if (open) token.id else if (revealedId == token.id) null else revealedId
+                                            },
+                                            onHorizontalDrag = { _, dragAmount ->
+                                                dragOffset = (dragOffset + dragAmount).coerceIn(-revealWidthPx, 0f)
+                                            }
+                                        )
+                                    }
+                                    .combinedClickable(
+                                        onClick = {
+                                            if (revealedId != null) {
+                                                revealedId = null
+                                                dragOffset = 0f
+                                                return@combinedClickable
+                                            }
+                                            if (code.isBlank() || code.startsWith("-")) {
+                                                vm.showToast(t("密钥无效"), true)
+                                                return@combinedClickable
+                                            }
+                                            BiometricAndKeystoreManager.copySensitive(ctx, token.issuer, code)
+                                            vm.showToast(t("已复制验证码"))
+                                        },
+                                        onLongClick = {
+                                            revealedId = null
+                                            dragOffset = 0f
+                                            actionTarget = token
+                                        }
+                                    )
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 11.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(38.dp)
+                                            .clip(RoundedCornerShape(11.dp))
+                                            .background(p.brandSoft),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            text = token.issuer.trim().firstOrNull()?.uppercaseChar()?.toString() ?: "?",
+                                            fontSize = 15.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = p.brand
+                                        )
+                                    }
+
+                                    Column(
+                                        modifier = Modifier.weight(1f),
+                                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            Text(
+                                                token.issuer,
+                                                fontSize = 14.sp,
+                                                fontWeight = FontWeight.Medium,
+                                                color = p.fg,
+                                                maxLines = 1,
+                                                softWrap = false,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(if (showAccount) 0.62f else 1f, fill = false)
+                                            )
+                                            if (isSteam) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .clip(RoundedCornerShape(4.dp))
+                                                        .background(p.brandSoft)
+                                                        .padding(horizontal = 4.dp, vertical = 1.dp)
+                                                ) {
+                                                    Text("Steam", fontSize = 9.5.sp, fontWeight = FontWeight.Medium, color = p.brand)
+                                                }
+                                            }
+                                            if (showAccount) {
+                                                Text(
+                                                    token.account,
+                                                    fontSize = 12.sp,
+                                                    color = p.fg.copy(alpha = 0.48f),
+                                                    maxLines = 1,
+                                                    softWrap = false,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    modifier = Modifier.weight(1f)
+                                                )
                                             }
                                         }
+                                        Text(
+                                            formatted,
+                                            fontSize = 21.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            fontFamily = FontFamily.Monospace,
+                                            color = ringColor,
+                                            letterSpacing = 1.4.sp,
+                                            maxLines = 1,
+                                            softWrap = false
+                                        )
                                     }
-                                    Text(
-                                        token.account.ifEmpty { t("动态令牌") },
-                                        fontSize = 12.sp,
-                                        color = p.fg.copy(alpha = 0.55f),
-                                        maxLines = 1,
-                                        softWrap = false,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                    Text(
-                                        formatted,
-                                        fontSize = 24.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        fontFamily = FontFamily.Monospace,
-                                        color = ringColor,
-                                        letterSpacing = 1.sp,
-                                        maxLines = 1,
-                                        softWrap = false,
-                                        modifier = Modifier.padding(top = 4.dp)
-                                    )
-                                }
-                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+
                                     Box(
-                                        modifier = Modifier.size(40.dp),
+                                        modifier = Modifier.size(32.dp),
                                         contentAlignment = Alignment.Center
                                     ) {
                                         CircularProgressIndicator(
@@ -198,30 +367,13 @@ fun TotpTabScreen(
                                             strokeWidth = 2.5.dp
                                         )
                                         Text(
-                                            "${rem}s",
-                                            fontSize = 11.sp,
+                                            "$rem",
+                                            fontSize = 10.5.sp,
                                             fontWeight = FontWeight.Bold,
+                                            fontFamily = FontFamily.Monospace,
                                             color = ringColor,
                                             style = TextStyle(fontFeatureSettings = "tnum")
                                         )
-                                    }
-                                    Box(
-                                        modifier = Modifier
-                                            .size(32.dp)
-                                            .clip(CircleShape)
-                                            .clickable { onEditToken(token) },
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Icon(Icons.Outlined.Edit, contentDescription = t("编辑"), tint = p.fg.copy(alpha = 0.55f), modifier = Modifier.size(17.dp))
-                                    }
-                                    Box(
-                                        modifier = Modifier
-                                            .size(32.dp)
-                                            .clip(CircleShape)
-                                            .clickable { deleteTarget = token },
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Icon(Icons.Outlined.Delete, contentDescription = t("删除"), tint = SvRose.copy(alpha = 0.7f), modifier = Modifier.size(18.dp))
                                     }
                                 }
                             }
@@ -230,26 +382,66 @@ fun TotpTabScreen(
                 }
             }
         }
+    }
 
-        FloatingActionButton(
-            onClick = onAddToken,
-            shape = CircleShape,
-            containerColor = SvIndigo,
-            contentColor = Color.White,
-            elevation = FloatingActionButtonDefaults.elevation(defaultElevation = 6.dp),
-            modifier = Modifier
-                .align(Alignment.BottomEnd)
-                .padding(16.dp)
-                .size(48.dp)
+    actionTarget?.let { tok ->
+        SvActionSheet(
+            p = p,
+            onDismiss = { actionTarget = null }
         ) {
-            Icon(Icons.Filled.Add, contentDescription = t("添加动态令牌"), modifier = Modifier.size(22.dp))
+            Text(
+                text = tok.issuer,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = p.fg,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = p.sub,
+                border = BorderStroke(1.dp, p.border),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                actionTarget = null
+                                onEditToken(tok)
+                            }
+                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(Icons.Outlined.Edit, contentDescription = null, tint = p.brand, modifier = Modifier.size(18.dp))
+                        Text(t("编辑"), fontSize = 14.sp, fontWeight = FontWeight.Medium, color = p.fg)
+                    }
+                    SvHairlineDivider(p)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                actionTarget = null
+                                deleteTarget = tok
+                            }
+                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(Icons.Outlined.Delete, contentDescription = null, tint = SvRose, modifier = Modifier.size(18.dp))
+                        Text(t("删除"), fontSize = 14.sp, fontWeight = FontWeight.Medium, color = SvRose)
+                    }
+                }
+            }
         }
     }
 
     deleteTarget?.let { tok ->
         SvConfirmDialog(
             p = p,
-            title = tf("移除「%s」？", tok.issuer),
+            title = t("移除动态令牌？"),
             message = t("移除后将无法再通过此令牌生成两步验证码，请确认对应平台已解绑。"),
             confirmText = t("确认移除"),
             isDestructive = true,
@@ -284,7 +476,7 @@ fun AddTotpSheet(
                 t("保存"),
                 fontSize = 14.sp,
                 fontWeight = FontWeight.SemiBold,
-                color = SvIndigo,
+                color = p.brand,
                 modifier = Modifier.clickable {
                     val ok = if (existing != null) {
                         vm.updateStandaloneTotp(existing.id, issuer, account, secret)
@@ -335,17 +527,17 @@ fun AddTotpSheet(
                     }
                     Text("›", color = Color.White.copy(alpha = 0.85f), fontSize = 18.sp)
                 }
-            }
 
-            // Divider
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 2.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                HorizontalDivider(modifier = Modifier.weight(1f), color = p.fg.copy(alpha = 0.15f))
-                Text(t("手动输入密钥"), fontSize = 11.sp, fontWeight = FontWeight.Medium, color = p.fg.copy(alpha = 0.5f))
-                HorizontalDivider(modifier = Modifier.weight(1f), color = p.fg.copy(alpha = 0.15f))
+                // Divider
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    HorizontalDivider(modifier = Modifier.weight(1f), color = p.fg.copy(alpha = 0.15f))
+                    Text(t("手动输入密钥"), fontSize = 11.sp, fontWeight = FontWeight.Medium, color = p.fg.copy(alpha = 0.5f))
+                    HorizontalDivider(modifier = Modifier.weight(1f), color = p.fg.copy(alpha = 0.15f))
+                }
             }
 
             SvInputField(p, issuer, { issuer = it }, t("例如：GitHub、Steam、Apple"), label = t("服务 / 令牌名称 *"))
@@ -434,38 +626,47 @@ fun GeneratorTabScreen(
             .padding(horizontal = 16.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        // Header + mode toggle
+        // Header + mode toggle (HarmonyOS GeneratorTab parity)
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Text(t("生成器"), fontSize = 20.sp, fontWeight = FontWeight.Bold, color = p.fg)
+            Text(
+                t("生成器"),
+                fontSize = 21.sp,
+                fontWeight = FontWeight.Bold,
+                color = p.fg,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f).padding(end = 8.dp)
+            )
             Row(
                 modifier = Modifier
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(Color(0x2664748B))
-                    .padding(2.dp)
+                    .clip(RoundedCornerShape(11.dp))
+                    .background(p.segTrack)
+                    .padding(3.dp),
+                horizontalArrangement = Arrangement.spacedBy(2.dp)
             ) {
                 listOf("random" to t("随机密码"), "bip39" to t("助记词")).forEach { (key, lbl) ->
                     val on = mode == key
                     Box(
                         modifier = Modifier
-                            .clip(RoundedCornerShape(9.dp))
-                            .background(if (on) p.card else Color.Transparent)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(if (on) p.segThumb else Color.Transparent)
                             .clickable {
                                 if (mode != key) {
                                     mode = key
                                     currentPwd = nextPassword()
                                 }
                             }
-                            .padding(horizontal = 12.dp, vertical = 6.dp)
+                            .padding(horizontal = 10.dp, vertical = 6.dp)
                     ) {
                         Text(
                             lbl,
                             fontSize = 12.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = if (on) p.fg else p.fg.copy(alpha = 0.7f)
+                            fontWeight = if (on) FontWeight.Medium else FontWeight.Normal,
+                            color = if (on) p.segThumbText else p.fg
                         )
                     }
                 }
@@ -476,7 +677,6 @@ fun GeneratorTabScreen(
         Surface(
             shape = RoundedCornerShape(16.dp),
             color = Color(0xFF0F172A),
-            border = BorderStroke(1.dp, Color(0xFF1E293B)),
             modifier = Modifier.fillMaxWidth()
         ) {
             Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -485,7 +685,7 @@ fun GeneratorTabScreen(
                     fontFamily = FontFamily.Monospace,
                     fontSize = 16.sp,
                     lineHeight = 24.sp,
-                    modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 48.dp)
+                    modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 46.dp)
                 )
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -494,35 +694,41 @@ fun GeneratorTabScreen(
                 ) {
                     Box(
                         modifier = Modifier
-                            .clip(CircleShape)
+                            .weight(1f, fill = false)
+                            .padding(end = 8.dp)
+                            .clip(RoundedCornerShape(12.dp))
                             .background(strengthBg)
                             .padding(horizontal = 10.dp, vertical = 4.dp)
                     ) {
-                        Text(strengthBadge, color = strengthFg, fontSize = 12.sp, fontWeight = FontWeight.Medium, maxLines = 1, softWrap = false)
+                        Text(strengthBadge, color = strengthFg, fontSize = 11.sp, fontWeight = FontWeight.Medium, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Box(
                             modifier = Modifier
+                                .height(30.dp)
                                 .clip(RoundedCornerShape(8.dp))
                                 .background(Color(0xFF1E293B))
                                 .clickable { currentPwd = nextPassword() }
-                                .padding(horizontal = 12.dp, vertical = 6.dp)
+                                .padding(horizontal = 12.dp),
+                            contentAlignment = Alignment.Center
                         ) {
                             Text(t("换一个"), color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Medium, maxLines = 1, softWrap = false)
                         }
                         Box(
                             modifier = Modifier
+                                .height(30.dp)
                                 .clip(RoundedCornerShape(8.dp))
-                                .background(SvIndigo)
+                                .background(p.brand)
                                 .clickable {
                                     if (currentPwd.isEmpty()) return@clickable
                                     vm.addGenHistory(mode, currentPwd)
                                     BiometricAndKeystoreManager.copySensitive(ctx, t("密码"), currentPwd)
-                                    vm.showToast(tf("已复制%s", t("密码")))
+                                    vm.showToast(t("已复制密码"))
                                 }
-                                .padding(horizontal = 12.dp, vertical = 6.dp)
+                                .padding(horizontal = 12.dp),
+                            contentAlignment = Alignment.Center
                         ) {
-                            Text(t("复制"), color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
+                            Text(t("复制"), color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Medium, maxLines = 1, softWrap = false)
                         }
                     }
                 }
@@ -532,12 +738,13 @@ fun GeneratorTabScreen(
         // Controls card
         SvGroupedCard(p = p) {
             if (mode == "random") {
-                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text(t("密码长度"), fontSize = 14.sp, fontWeight = FontWeight.Medium, color = p.fg)
-                        Text(length.toString(), fontSize = 14.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace, color = SvIndigo)
+                        Text(t("密码长度"), fontSize = 14.sp, color = p.fg)
+                        Text(length.toString(), fontSize = 14.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace, color = p.brand)
                     }
-                    Slider(
+                    SvSlider(
+                        p = p,
                         value = length.toFloat(),
                         onValueChange = {
                             val next = kotlin.math.round(it).toInt()
@@ -546,8 +753,7 @@ fun GeneratorTabScreen(
                                 currentPwd = nextPassword()
                             }
                         },
-                        valueRange = 8f..48f,
-                        colors = SliderDefaults.colors(thumbColor = SvIndigo, activeTrackColor = SvIndigo)
+                        valueRange = 8f..48f
                     )
                 }
                 fun canChangeCharset(nextOn: Boolean): Boolean {
@@ -578,12 +784,13 @@ fun GeneratorTabScreen(
                     }
                 }
             } else {
-                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text(t("助记词数量"), fontSize = 14.sp, fontWeight = FontWeight.Medium, color = p.fg)
-                        Text(tf("%d 词", bipWords), fontSize = 14.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace, color = SvIndigo)
+                        Text(t("助记词数量"), fontSize = 14.sp, color = p.fg)
+                        Text(tf("%d 词", bipWords), fontSize = 14.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace, color = p.brand)
                     }
-                    Slider(
+                    SvSlider(
+                        p = p,
                         value = bipWords.toFloat(),
                         onValueChange = {
                             val next = kotlin.math.round(it).toInt()
@@ -593,8 +800,7 @@ fun GeneratorTabScreen(
                             }
                         },
                         valueRange = 3f..10f,
-                        steps = 6,
-                        colors = SliderDefaults.colors(thumbColor = SvIndigo, activeTrackColor = SvIndigo)
+                        steps = 6
                     )
                 }
                 SvHairlineDivider(p)
@@ -615,17 +821,17 @@ fun GeneratorTabScreen(
                                 modifier = Modifier
                                     .weight(1f)
                                     .clip(RoundedCornerShape(8.dp))
-                                    .background(if (on) SvIndigo else Color.Transparent)
+                                    .background(if (on) p.brand else Color.Transparent)
                                     .clickable {
                                         if (bipSep != sep) {
                                             bipSep = sep
                                             currentPwd = nextPassword()
                                         }
                                     }
-                                    .padding(vertical = 6.dp),
+                                    .padding(vertical = 7.dp),
                                 contentAlignment = Alignment.Center
                             ) {
-                                Text(lbl, fontSize = 11.sp, fontWeight = FontWeight.Medium, color = if (on) Color.White else p.fg.copy(alpha = 0.7f), maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                                Text(lbl, fontSize = 11.sp, fontWeight = FontWeight.Medium, color = if (on) Color.White else p.fg, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                             }
                         }
                     }
@@ -692,10 +898,10 @@ fun GeneratorTabScreen(
                                 t("复制"),
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.SemiBold,
-                                color = SvIndigo,
+                                color = p.brand,
                                 modifier = Modifier.clickable {
                                     BiometricAndKeystoreManager.copySensitive(ctx, t("密码"), hPwd)
-                                    vm.showToast(tf("已复制%s", t("密码")))
+                                    vm.showToast(t("已复制密码"))
                                 }
                             )
                         }

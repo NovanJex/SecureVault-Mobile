@@ -7,6 +7,7 @@ struct CredentialDetailView: View {
     @Environment(\.openURL) private var openURL
 
     @State private var showSecret = false
+    @State private var revealedHistoryIndices: Set<Int> = []
     @State private var showEditSheet = false
     @State private var showMoreSheet = false
     @State private var showTrashConfirm = false
@@ -24,13 +25,38 @@ struct CredentialDetailView: View {
                         // Header Card
                         HStack(spacing: 12) {
                             ItemAvatarView(item: it)
-                            VStack(alignment: .leading, spacing: 3) {
-                                Text(it.title)
-                                    .font(.system(size: 16, weight: .bold))
-                                    .lineLimit(1)
+                            VStack(alignment: .leading, spacing: 4) {
+                                HStack(spacing: 6) {
+                                    Text(it.title)
+                                        .font(.system(size: 16, weight: .bold))
+                                        .lineLimit(1)
+                                    Text(it.type.label)
+                                        .font(.system(size: 10, weight: .semibold))
+                                        .foregroundColor(AppTheme.brand)
+                                        .padding(.horizontal, 6)
+                                        .padding(.vertical, 2)
+                                        .background(AppTheme.brand.opacity(0.1))
+                                        .clipShape(Capsule())
+                                        .fixedSize()
+                                }
                                 Text("\(VaultHelpers.displayFolderName(it.folder)) · \(AppI18n.isChinese ? "更新于 " : "Updated ")\(it.updatedAt)")
                                     .font(.system(size: 12))
                                     .foregroundColor(.primary.opacity(0.55))
+                                if !it.expiresAt.isEmpty {
+                                    let expBadge = VaultHelpers.expiryBadge(for: it.expiresAt)
+                                    let expCol: Color = expBadge.show ? (expBadge.expired ? AppTheme.danger : AppTheme.amber) : .secondary
+                                    let expText: String = expBadge.show
+                                        ? "\(expBadge.label) · \(it.expiresAt)"
+                                        : (AppI18n.isChinese ? "到期：\(it.expiresAt)" : "Expires: \(it.expiresAt)")
+                                    Text(expText)
+                                        .font(.system(size: 11, weight: .medium))
+                                        .foregroundColor(expCol)
+                                        .padding(.horizontal, 8)
+                                        .padding(.vertical, 3)
+                                        .background(expBadge.show ? expCol.opacity(0.13) : AppTheme.subtleBackground(store.isDark))
+                                        .clipShape(Capsule())
+                                        .padding(.top, 2)
+                                }
                             }
                             Spacer()
                             Button {
@@ -66,42 +92,22 @@ struct CredentialDetailView: View {
 
                         // Notes (for non-note types)
                         if it.type != .note && !it.notes.isEmpty {
-                            VStack(alignment: .leading, spacing: 6) {
-                                Text(t("备注"))
-                                    .font(.system(size: 12))
-                                    .foregroundColor(.primary.opacity(0.55))
+                            VStack(alignment: .leading, spacing: 8) {
+                                HStack {
+                                    Text(t("备注"))
+                                        .font(.system(size: 12))
+                                        .foregroundColor(.primary.opacity(0.55))
+                                    Spacer()
+                                    Button(t("复制")) {
+                                        KeychainAndBiometrics.copySensitive(it.notes)
+                                        store.showToast(t("已复制备忘"))
+                                    }
+                                    .font(.system(size: 12, weight: .semibold))
+                                    .foregroundColor(AppTheme.brand)
+                                }
                                 Text(it.notes)
                                     .font(.system(size: 14))
                                     .frame(maxWidth: .infinity, alignment: .leading)
-                            }
-                            .padding(16)
-                            .background(AppTheme.cardBackground(store.isDark))
-                            .cornerRadius(16)
-                            .overlay(RoundedRectangle(cornerRadius: 16).stroke(AppTheme.borderColor(store.isDark), lineWidth: 0.8))
-                        }
-
-                        // Expiry Date Card
-                        if !it.expiresAt.isEmpty {
-                            let expBadge = VaultHelpers.expiryBadge(for: it.expiresAt)
-                            HStack {
-                                VStack(alignment: .leading, spacing: 3) {
-                                    Text(t("到期提醒"))
-                                        .font(.system(size: 12))
-                                        .foregroundColor(.primary.opacity(0.55))
-                                    Text(it.expiresAt)
-                                        .font(.system(size: 14, weight: .semibold, design: .monospaced))
-                                }
-                                Spacer()
-                                if expBadge.show {
-                                    let col = expBadge.expired ? AppTheme.danger : AppTheme.amber
-                                    Text(expBadge.label)
-                                        .font(.system(size: 11, weight: .semibold))
-                                        .foregroundColor(col)
-                                        .padding(.horizontal, 8)
-                                        .padding(.vertical, 3)
-                                        .background(col.opacity(0.13))
-                                        .cornerRadius(8)
-                                }
                             }
                             .padding(16)
                             .background(AppTheme.cardBackground(store.isDark))
@@ -156,7 +162,7 @@ struct CredentialDetailView: View {
                         if !it.passwordHistory.isEmpty {
                             VStack(spacing: 0) {
                                 HStack {
-                                    Text(t("历史密码（已隐藏）"))
+                                    Text(t("历史密码"))
                                         .font(.system(size: 12, weight: .semibold))
                                         .foregroundColor(.primary.opacity(0.6))
                                     Spacer()
@@ -164,23 +170,41 @@ struct CredentialDetailView: View {
                                 .padding(.horizontal, 16)
                                 .padding(.vertical, 10)
 
-                                ForEach(Array(it.passwordHistory.enumerated()), id: \.offset) { _, hist in
+                                ForEach(Array(it.passwordHistory.enumerated()), id: \.offset) { idx, hist in
+                                    let isRevealed = revealedHistoryIndices.contains(idx)
                                     InsetDivider(isDark: store.isDark)
-                                    HStack {
-                                        VStack(alignment: .leading, spacing: 2) {
-                                            Text("••••••••••••")
-                                                .font(.system(size: 14, design: .monospaced))
-                                            Text("\(hist.changedAt) \(AppI18n.isChinese ? "修改" : "changed")")
+                                    HStack(spacing: 10) {
+                                        VStack(alignment: .leading, spacing: 3) {
+                                            if isRevealed {
+                                                ColorizedPasswordText(password: hist.password, fontSize: 13, isDark: store.isDark)
+                                            } else {
+                                                Text("••••••••••••")
+                                                    .font(.system(size: 14, design: .monospaced))
+                                            }
+                                            Text(hist.changedAt)
                                                 .font(.system(size: 11))
                                                 .foregroundColor(.primary.opacity(0.5))
                                         }
                                         Spacer()
-                                        HStack(spacing: 14) {
+                                        HStack(spacing: 10) {
+                                            Button {
+                                                if isRevealed {
+                                                    revealedHistoryIndices.remove(idx)
+                                                } else {
+                                                    revealedHistoryIndices.insert(idx)
+                                                }
+                                            } label: {
+                                                Image(systemName: isRevealed ? "eye.slash" : "eye")
+                                                    .font(.system(size: 14))
+                                                    .foregroundColor(.primary.opacity(0.6))
+                                                    .frame(width: 28, height: 28)
+                                            }
                                             Button(t("复制")) {
                                                 KeychainAndBiometrics.copySensitive(hist.password)
-                                                store.showToast(t("已复制"))
+                                                store.showToast(t("已复制密码"))
                                             }
                                             Button(t("恢复")) {
+                                                revealedHistoryIndices.removeAll()
                                                 store.restorePasswordHistory(itemId: it.id, oldPassword: hist.password)
                                             }
                                         }
@@ -220,7 +244,7 @@ struct CredentialDetailView: View {
                     }
                 }
                 .confirmationDialog(it.title, isPresented: $showMoreSheet, titleVisibility: .visible) {
-                    Button(it.isFavorite ? t("取消星标") : t("设为星标")) {
+                    Button(it.isFavorite ? t("取消收藏") : t("加入收藏")) {
                         store.toggleFavorite(id: it.id)
                     }
                     Button(t("移入回收站"), role: .destructive) {
@@ -253,21 +277,51 @@ struct CredentialDetailView: View {
                         VStack(spacing: 28) {
                             Spacer()
                             if let p = largeTypePassword {
-                                ColorizedPasswordText(password: p, fontSize: 28)
+                                ColorizedPasswordText(password: p, fontSize: 28, isDark: true)
                                     .multilineTextAlignment(.center)
                                     .padding(.horizontal, 24)
                             }
+                            HStack(spacing: 16) {
+                                HStack(spacing: 5) {
+                                    Circle().fill(Color.white).frame(width: 7, height: 7)
+                                    Text(t("字母")).font(.system(size: 12)).foregroundColor(.white.opacity(0.75))
+                                }
+                                HStack(spacing: 5) {
+                                    Circle().fill(Color(red: 56 / 255, green: 189 / 255, blue: 248 / 255)).frame(width: 7, height: 7)
+                                    Text(t("数字")).font(.system(size: 12)).foregroundColor(.white.opacity(0.75))
+                                }
+                                HStack(spacing: 5) {
+                                    Circle().fill(Color(red: 251 / 255, green: 191 / 255, blue: 36 / 255)).frame(width: 7, height: 7)
+                                    Text(t("符号")).font(.system(size: 12)).foregroundColor(.white.opacity(0.75))
+                                }
+                            }
                             Spacer()
-                            Button {
-                                largeTypePassword = nil
-                            } label: {
-                                Text(t("关闭"))
-                                    .font(.system(size: 14, weight: .semibold))
-                                    .foregroundColor(.white)
-                                    .padding(.horizontal, 28)
-                                    .padding(.vertical, 12)
-                                    .background(Color.white.opacity(0.16))
-                                    .clipShape(Capsule())
+                            HStack(spacing: 12) {
+                                if let p = largeTypePassword {
+                                    Button {
+                                        KeychainAndBiometrics.copySensitive(p)
+                                        store.showToast(t("已复制密码"))
+                                    } label: {
+                                        Text(t("复制密码"))
+                                            .font(.system(size: 14, weight: .semibold))
+                                            .foregroundColor(.white)
+                                            .padding(.horizontal, 24)
+                                            .padding(.vertical, 12)
+                                            .background(AppTheme.brand)
+                                            .clipShape(Capsule())
+                                    }
+                                }
+                                Button {
+                                    largeTypePassword = nil
+                                } label: {
+                                    Text(t("关闭"))
+                                        .font(.system(size: 14, weight: .semibold))
+                                        .foregroundColor(.white)
+                                        .padding(.horizontal, 24)
+                                        .padding(.vertical, 12)
+                                        .background(Color.white.opacity(0.16))
+                                        .clipShape(Capsule())
+                                }
                             }
                             .padding(.bottom, 32)
                         }
@@ -296,16 +350,18 @@ struct CredentialDetailView: View {
                         .lineLimit(1)
                 }
                 Spacer()
-                Button(t("复制")) {
-                    KeychainAndBiometrics.copySensitive(it.username)
-                    store.showToast(t("已复制"))
+                if !it.username.isEmpty {
+                    Button(t("复制")) {
+                        KeychainAndBiometrics.copySensitive(it.username)
+                        store.showToast(t("已复制账号"))
+                    }
+                    .font(.system(size: 12, weight: .medium))
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 6)
+                    .background(AppTheme.subtleBackground(store.isDark))
+                    .cornerRadius(8)
+                    .overlay(RoundedRectangle(cornerRadius: 8).stroke(AppTheme.borderColor(store.isDark), lineWidth: 0.8))
                 }
-                .font(.system(size: 12, weight: .medium))
-                .padding(.horizontal, 12)
-                .padding(.vertical, 6)
-                .background(AppTheme.subtleBackground(store.isDark))
-                .cornerRadius(8)
-                .overlay(RoundedRectangle(cornerRadius: 8).stroke(AppTheme.borderColor(store.isDark), lineWidth: 0.8))
             }
             .padding(16)
 
@@ -315,34 +371,44 @@ struct CredentialDetailView: View {
                 HStack {
                     Text(t("密码")).font(.system(size: 12)).foregroundColor(.primary.opacity(0.55))
                     Spacer()
-                    HStack(spacing: 14) {
-                        Button(t("大字查看")) {
-                            largeTypePassword = it.password
+                    if !it.password.isEmpty {
+                        HStack(spacing: 14) {
+                            Button(t("大字查看")) {
+                                largeTypePassword = it.password
+                            }
+                            Button {
+                                showSecret.toggle()
+                            } label: {
+                                Image(systemName: showSecret ? "eye.slash" : "eye")
+                                    .font(.system(size: 15))
+                                    .foregroundColor(.primary.opacity(0.6))
+                            }
+                            Button(t("复制")) {
+                                KeychainAndBiometrics.copySensitive(it.password)
+                                store.showToast(t("已复制密码"))
+                            }
                         }
-                        Button(showSecret ? t("隐藏") : t("显示")) {
-                            showSecret.toggle()
-                        }
-                        Button(t("复制")) {
-                            KeychainAndBiometrics.copySensitive(it.password)
-                            store.showToast(t("已复制"))
-                        }
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundColor(AppTheme.brand)
                     }
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundColor(AppTheme.brand)
                 }
 
                 Group {
-                    if showSecret {
-                        ColorizedPasswordText(password: it.password, fontSize: 14)
+                    if it.password.isEmpty {
+                        Text("-")
+                            .font(.system(size: 14, design: .monospaced))
+                            .foregroundColor(.primary.opacity(0.45))
+                    } else if showSecret {
+                        ColorizedPasswordText(password: it.password, fontSize: 14, isDark: store.isDark)
                     } else {
                         Text("••••••••••••")
                             .font(.system(size: 14, design: .monospaced))
-                            .foregroundColor(.white)
+                            .foregroundColor(.primary.opacity(0.75))
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(12)
-                .background(Color(red: 15 / 255, green: 23 / 255, blue: 42 / 255))
+                .background(store.isDark ? Color(red: 15 / 255, green: 23 / 255, blue: 42 / 255) : AppTheme.subtleBackground(false))
                 .cornerRadius(12)
             }
             .padding(16)
@@ -420,37 +486,60 @@ struct CredentialDetailView: View {
                         .font(.system(size: 14, weight: .semibold, design: .monospaced))
                 }
                 Spacer()
-                Button(t("复制")) {
-                    KeychainAndBiometrics.copySensitive(it.cardNumber)
-                    store.showToast(t("已复制"))
+                if !it.cardNumber.isEmpty {
+                    Button(t("复制")) {
+                        KeychainAndBiometrics.copySensitive(it.cardNumber)
+                        store.showToast(t("已复制卡号"))
+                    }
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundColor(AppTheme.brand)
                 }
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundColor(AppTheme.brand)
             }
             .padding(16)
 
             InsetDivider(isDark: store.isDark)
 
             HStack(spacing: 12) {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(t("有效期")).font(.system(size: 12)).foregroundColor(.primary.opacity(0.55))
-                    Text(it.cardExpiry.isEmpty ? "-" : it.cardExpiry)
-                        .font(.system(size: 14, weight: .semibold, design: .monospaced))
+                HStack(spacing: 6) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(t("有效期")).font(.system(size: 12)).foregroundColor(.primary.opacity(0.55))
+                        Text(it.cardExpiry.isEmpty ? "-" : it.cardExpiry)
+                            .font(.system(size: 14, weight: .semibold, design: .monospaced))
+                    }
+                    Spacer()
+                    if !it.cardExpiry.isEmpty {
+                        Button(t("复制")) {
+                            KeychainAndBiometrics.copySensitive(it.cardExpiry)
+                            store.showToast(t("已复制有效期"))
+                        }
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundColor(AppTheme.brand)
+                    }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
 
-                HStack {
+                HStack(spacing: 8) {
                     VStack(alignment: .leading, spacing: 3) {
                         Text(t("安全码 CVV")).font(.system(size: 12)).foregroundColor(.primary.opacity(0.55))
                         Text(showSecret ? (it.cardCvv.isEmpty ? "-" : it.cardCvv) : "•••")
                             .font(.system(size: 14, weight: .semibold, design: .monospaced))
                     }
                     Spacer()
-                    Button(showSecret ? t("隐藏") : t("显示")) {
+                    Button {
                         showSecret.toggle()
+                    } label: {
+                        Image(systemName: showSecret ? "eye.slash" : "eye")
+                            .font(.system(size: 15))
+                            .foregroundColor(.primary.opacity(0.6))
                     }
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundColor(AppTheme.brand)
+                    if !it.cardCvv.isEmpty {
+                        Button(t("复制")) {
+                            KeychainAndBiometrics.copySensitive(it.cardCvv)
+                            store.showToast(t("已复制安全码"))
+                        }
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundColor(AppTheme.brand)
+                    }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
@@ -468,12 +557,18 @@ struct CredentialDetailView: View {
                 Text(t("加密备忘正文")).font(.system(size: 12)).foregroundColor(.primary.opacity(0.55))
                 Spacer()
                 HStack(spacing: 14) {
-                    Button(showSecret ? t("隐藏") : t("查看")) {
+                    Button {
                         showSecret.toggle()
+                    } label: {
+                        Image(systemName: showSecret ? "eye.slash" : "eye")
+                            .font(.system(size: 15))
+                            .foregroundColor(.primary.opacity(0.6))
                     }
-                    Button(t("复制")) {
-                        KeychainAndBiometrics.copySensitive(it.notes)
-                        store.showToast(t("已复制"))
+                    if !it.notes.isEmpty {
+                        Button(t("复制")) {
+                            KeychainAndBiometrics.copySensitive(it.notes)
+                            store.showToast(t("已复制备忘"))
+                        }
                     }
                 }
                 .font(.system(size: 12, weight: .semibold))
@@ -539,6 +634,7 @@ struct CredentialDetailView: View {
         TimelineView(.periodic(from: .now, by: 1)) { _ in
             let res = (try? SecureVaultCore.generateTotp(secret: secret)) ?? (code: "------", remaining: 30, period: 30)
             let urgent = res.remaining <= 5
+            let progress = max(0, min(1, Double(res.remaining) / Double(max(1, res.period))))
             HStack {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(t("两步动态验证码"))
@@ -546,17 +642,22 @@ struct CredentialDetailView: View {
                         .foregroundColor(AppTheme.brand)
                     Text(VaultHelpers.formatTotpCode(res.code))
                         .font(.system(size: 24, weight: .bold, design: .monospaced))
+                        .foregroundColor(urgent ? AppTheme.danger : .primary)
                 }
                 Spacer()
                 HStack(spacing: 12) {
-                    Circle()
-                        .stroke(urgent ? AppTheme.danger : AppTheme.brand, lineWidth: 2)
-                        .frame(width: 40, height: 40)
-                        .overlay(
-                            Text("\(res.remaining)s")
-                                .font(.system(size: 11, weight: .bold))
-                                .foregroundColor(urgent ? AppTheme.danger : AppTheme.brand)
-                        )
+                    ZStack {
+                        Circle()
+                            .stroke((urgent ? AppTheme.danger : AppTheme.brand).opacity(0.18), lineWidth: 2.5)
+                        Circle()
+                            .trim(from: 0, to: progress)
+                            .stroke(urgent ? AppTheme.danger : AppTheme.brand, style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
+                            .rotationEffect(.degrees(-90))
+                        Text("\(res.remaining)")
+                            .font(.system(size: 11, weight: .bold))
+                            .foregroundColor(urgent ? AppTheme.danger : AppTheme.brand)
+                    }
+                    .frame(width: 36, height: 36)
                     Button(t("复制")) {
                         KeychainAndBiometrics.copySensitive(res.code)
                         store.showToast(t("已复制验证码"))
@@ -767,13 +868,6 @@ struct CredentialEditSheet: View {
                                 trailingLabelText: t("相机扫码"),
                                 trailingAction: { activeSubSheet = .qrScanner }
                             )
-                            FormTextAreaBox(
-                                label: t("备注（可选）"),
-                                placeholder: t("补充安全提示或恢复说明..."),
-                                text: $notes,
-                                isDark: store.isDark,
-                                minHeight: 68
-                            )
 
                         case .card:
                             FormTextFieldBox(
@@ -804,18 +898,12 @@ struct CredentialEditSheet: View {
                                     text: $cardCvv,
                                     isDark: store.isDark,
                                     isSecure: true,
+                                    initiallyRevealed: editItem == nil,
                                     isMonospace: true,
                                     showEyeToggle: true,
                                     keyboardType: .numberPad
                                 )
                             }
-                            FormTextAreaBox(
-                                label: t("备注（可选）"),
-                                placeholder: t("补充安全提示或恢复说明..."),
-                                text: $notes,
-                                isDark: store.isDark,
-                                minHeight: 68
-                            )
 
                         case .note:
                             FormTextAreaBox(
@@ -854,16 +942,8 @@ struct CredentialEditSheet: View {
                                 text: $identityAddress,
                                 isDark: store.isDark
                             )
-                            FormTextAreaBox(
-                                label: t("备注（可选）"),
-                                placeholder: t("补充安全提示或恢复说明..."),
-                                text: $notes,
-                                isDark: store.isDark,
-                                minHeight: 68
-                            )
                         }
                     }
-                    .frame(minHeight: 320, alignment: .top)
 
                     // Expiry Date Picker (Optional)
                     VStack(alignment: .leading, spacing: 6) {
@@ -996,6 +1076,16 @@ struct CredentialEditSheet: View {
                             }
                         }
                     }
+
+                    if itemType != .note {
+                        FormTextAreaBox(
+                            label: t("备注（可选）"),
+                            placeholder: t("补充安全提示或恢复说明..."),
+                            text: $notes,
+                            isDark: store.isDark,
+                            minHeight: 68
+                        )
+                    }
                 }
                 .padding(16)
             }
@@ -1101,9 +1191,17 @@ struct CredentialEditSheet: View {
         var customDict: [String: String] = [:]
         for row in customRows {
             let k = row.key.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !k.isEmpty {
-                customDict[k] = row.value.trimmingCharacters(in: .whitespacesAndNewlines)
+            let v = row.value.trimmingCharacters(in: .whitespacesAndNewlines)
+            if k.isEmpty && v.isEmpty { continue }
+            if k.isEmpty || v.isEmpty {
+                store.showToast(t("请完整填写自定义字段的名称和值"), warn: true)
+                return
             }
+            if customDict[k] != nil {
+                store.showToast(t("自定义字段名称不能重复"), warn: true)
+                return
+            }
+            customDict[k] = v
         }
         let item = VaultItem(
             id: editItem?.id ?? UUID().uuidString,
@@ -1160,11 +1258,15 @@ struct QuickGenSheet: View {
             }
             .padding(.top, 16)
 
-            ColorizedPasswordText(password: pwd, fontSize: 16)
+            ColorizedPasswordText(password: pwd, fontSize: 16, isDark: isDark)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(16)
-                .background(Color(red: 15 / 255, green: 23 / 255, blue: 42 / 255))
+                .background(isDark ? Color(red: 15 / 255, green: 23 / 255, blue: 42 / 255) : AppTheme.subtleBackground(false))
                 .cornerRadius(16)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 16)
+                        .stroke(AppTheme.borderColor(isDark), lineWidth: 0.8)
+                )
 
             Button {
                 onUse(pwd)
@@ -1201,30 +1303,137 @@ struct QrScannerModal: View {
     let onResult: (String) -> Void
     @Environment(\.dismiss) private var dismiss
 
+    @State private var torchOn = false
+    @State private var showPhotoPicker = false
+    @State private var pendingPhotoResult: String? = nil
+    @State private var scanHint: String? = nil
+
     var body: some View {
-        ZStack(alignment: .topTrailing) {
+        ZStack {
             QrScannerView(
+                torchOn: $torchOn,
                 onScanned: { code in
+                    torchOn = false
                     onResult(code)
                     dismiss()
                 },
-                onCancel: { dismiss() }
+                onCancel: {
+                    torchOn = false
+                    dismiss()
+                }
             )
             .ignoresSafeArea()
 
-            Button {
-                dismiss()
-            } label: {
-                Text(t("取消"))
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundColor(.white)
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 8)
-                    .background(Color.black.opacity(0.6))
-                    .clipShape(Capsule())
+            // Viewfinder dim overlay with clear rounded cutout
+            GeometryReader { geo in
+                let boxSize = min(geo.size.width - 72, 250)
+                ZStack {
+                    Color.black.opacity(0.45)
+                        .ignoresSafeArea()
+                    RoundedRectangle(cornerRadius: 20, style: .continuous)
+                        .frame(width: boxSize, height: boxSize)
+                        .blendMode(.destinationOut)
+                }
+                .compositingGroup()
+                .overlay(
+                    RoundedRectangle(cornerRadius: 20, style: .continuous)
+                        .stroke(Color.white.opacity(0.85), lineWidth: 2)
+                        .frame(width: boxSize, height: boxSize)
+                )
             }
-            .padding(.top, 16)
-            .padding(.trailing, 16)
+            .allowsHitTesting(false)
+
+            VStack {
+                HStack {
+                    Spacer()
+                    Button {
+                        torchOn = false
+                        dismiss()
+                    } label: {
+                        Text(t("取消"))
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundColor(.white)
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 8)
+                            .background(Color.black.opacity(0.6))
+                            .clipShape(Capsule())
+                    }
+                }
+                .padding(.top, 16)
+                .padding(.horizontal, 16)
+
+                Spacer()
+
+                if let hint = scanHint {
+                    Text(hint)
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundColor(.white)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 8)
+                        .background(Color.black.opacity(0.72))
+                        .clipShape(Capsule())
+                        .padding(.bottom, 10)
+                } else {
+                    Text(t("将两步验证二维码放入框内"))
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundColor(.white.opacity(0.88))
+                        .padding(.bottom, 10)
+                }
+
+                HStack(spacing: 36) {
+                    Button {
+                        torchOn.toggle()
+                    } label: {
+                        VStack(spacing: 6) {
+                            Image(systemName: torchOn ? "flashlight.on.fill" : "flashlight.off.fill")
+                                .font(.system(size: 20))
+                                .foregroundColor(torchOn ? Color(red: 251 / 255, green: 191 / 255, blue: 36 / 255) : .white)
+                                .frame(width: 52, height: 52)
+                                .background(Color.black.opacity(0.55))
+                                .clipShape(Circle())
+                            Text(t("手电筒"))
+                                .font(.system(size: 12, weight: .medium))
+                                .foregroundColor(.white.opacity(0.9))
+                        }
+                    }
+
+                    Button {
+                        torchOn = false
+                        showPhotoPicker = true
+                    } label: {
+                        VStack(spacing: 6) {
+                            Image(systemName: "photo.on.rectangle")
+                                .font(.system(size: 20))
+                                .foregroundColor(.white)
+                                .frame(width: 52, height: 52)
+                                .background(Color.black.opacity(0.55))
+                                .clipShape(Circle())
+                            Text(t("相册"))
+                                .font(.system(size: 12, weight: .medium))
+                                .foregroundColor(.white.opacity(0.9))
+                        }
+                    }
+                }
+                .padding(.bottom, 36)
+            }
+        }
+        .sheet(isPresented: $showPhotoPicker, onDismiss: {
+            if let code = pendingPhotoResult, !code.isEmpty {
+                pendingPhotoResult = nil
+                onResult(code)
+                dismiss()
+            }
+        }) {
+            QrPhotoPicker { detected in
+                if let code = detected, !code.isEmpty {
+                    pendingPhotoResult = code
+                } else {
+                    scanHint = t("未在图片中识别到二维码")
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) {
+                        scanHint = nil
+                    }
+                }
+            }
         }
     }
 }

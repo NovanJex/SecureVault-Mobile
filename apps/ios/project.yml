@@ -32,3 +32,4 @@ targets:
         OTHER_LDFLAGS: "-lsecurevault_core"
         CODE_SIGN_STYLE: Automatic
         TARGETED_DEVICE_FAMILY: "1,2"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon

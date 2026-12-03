@@ -48,7 +48,6 @@ fun VaultTabScreen(
     onOpenTrash: () -> Unit
 ) {
     val ctx = LocalContext.current
-    var expandedQuickId by remember { mutableStateOf<String?>(null) }
 
     val activeItems = remember(vm.items) { vm.items.filter { it.deletedAt == null } }
     val trashedCount = remember(vm.items) { vm.items.count { it.deletedAt != null } }
@@ -97,58 +96,58 @@ fun VaultTabScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text(t("保险箱"), fontSize = 20.sp, fontWeight = FontWeight.Bold, color = p.fg)
-                        Box(modifier = Modifier.heightIn(min = 22.dp), contentAlignment = Alignment.CenterStart) {
-                            if (vm.activeFolder == ALL_FOLDERS) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 8.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Text(t("保险箱"), fontSize = 21.sp, fontWeight = FontWeight.Bold, color = p.fg)
+                        if (vm.activeFolder == ALL_FOLDERS) {
+                            Text(
+                                tf("共 %d 条凭证", activeItems.size),
+                                fontSize = 12.sp,
+                                color = p.fg.copy(alpha = 0.55f)
+                            )
+                        } else {
+                            Row(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(p.brandSoft)
+                                    .clickable { vm.activeFolder = ALL_FOLDERS }
+                                    .padding(horizontal = 8.dp, vertical = 3.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
                                 Text(
-                                    tf("共 %d 条凭证", activeItems.size),
-                                    fontSize = 12.sp,
-                                    color = p.fg.copy(alpha = 0.55f)
+                                    text = if (vm.activeFolder == DEFAULT_FOLDER) t("默认") else vm.activeFolder,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = p.brand,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.widthIn(max = 160.dp)
                                 )
-                            } else {
-                                Row(
-                                    modifier = Modifier
-                                        .clip(CircleShape)
-                                        .background(SvIndigo.copy(alpha = 0.1f))
-                                        .clickable { vm.activeFolder = ALL_FOLDERS }
-                                        .padding(horizontal = 8.dp, vertical = 2.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                ) {
-                                    Icon(Icons.Outlined.Folder, null, tint = SvIndigo, modifier = Modifier.size(12.dp))
-                                    Text(
-                                        text = if (vm.activeFolder == DEFAULT_FOLDER) t("默认") else vm.activeFolder,
-                                        fontSize = 12.sp,
-                                        fontWeight = FontWeight.Medium,
-                                        color = SvIndigo
-                                    )
-                                    Icon(Icons.Filled.Close, null, tint = SvIndigo.copy(alpha = 0.8f), modifier = Modifier.size(12.dp))
-                                }
+                                Text("✕", fontSize = 10.sp, color = p.brand)
                             }
                         }
                     }
 
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                         Surface(
                             shape = CircleShape,
                             color = p.card,
-                            border = BorderStroke(1.dp, p.border),
-                            modifier = Modifier.size(36.dp).clickable { onOpenFolders() }
+                            border = BorderStroke(0.8.dp, p.border),
+                            modifier = Modifier.size(32.dp).clickable { onOpenFolders() }
                         ) {
                             Box(contentAlignment = Alignment.Center) {
-                                Icon(Icons.Outlined.Folder, contentDescription = t("文件夹管理"), tint = p.fg.copy(alpha = 0.85f), modifier = Modifier.size(18.dp))
+                                Icon(Icons.Outlined.Folder, contentDescription = t("文件夹管理"), tint = p.fg.copy(alpha = 0.85f), modifier = Modifier.size(16.dp))
                             }
                         }
                         Box {
                             Surface(
                                 shape = CircleShape,
                                 color = p.card,
-                                border = BorderStroke(1.dp, p.border),
-                                modifier = Modifier.size(36.dp).clickable { onOpenTrash() }
+                                border = BorderStroke(0.8.dp, p.border),
+                                modifier = Modifier.size(32.dp).clickable { onOpenTrash() }
                             ) {
                                 Box(contentAlignment = Alignment.Center) {
-                                    Icon(Icons.Outlined.Delete, contentDescription = t("回收站"), tint = p.fg.copy(alpha = 0.85f), modifier = Modifier.size(18.dp))
+                                    Icon(Icons.Outlined.Delete, contentDescription = t("回收站"), tint = p.fg.copy(alpha = 0.85f), modifier = Modifier.size(16.dp))
                                 }
                             }
                             if (trashedCount > 0) {
@@ -156,16 +155,26 @@ fun VaultTabScreen(
                                     modifier = Modifier
                                         .align(Alignment.TopEnd)
                                         .offset(x = 3.dp, y = (-3).dp)
-                                        .defaultMinSize(minWidth = 16.dp)
-                                        .height(16.dp)
+                                        .defaultMinSize(minWidth = 15.dp)
+                                        .height(15.dp)
                                         .clip(CircleShape)
                                         .background(SvRose)
                                         .padding(horizontal = 4.dp),
                                     contentAlignment = Alignment.Center
                                 ) {
-                                    Text(trashedCount.toString(), color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                                    Text(trashedCount.toString(), color = Color.White, fontSize = 9.5.sp, fontWeight = FontWeight.Bold)
                                 }
                             }
+                        }
+                        Box(
+                            modifier = Modifier
+                                .size(32.dp)
+                                .clip(CircleShape)
+                                .background(p.brandSoft)
+                                .clickable { onNewCredential() },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(Icons.Filled.Add, contentDescription = t("新建凭证"), tint = p.brand, modifier = Modifier.size(17.dp))
                         }
                     }
                 }
@@ -181,7 +190,7 @@ fun VaultTabScreen(
                 // Category Pills
                 val cats = listOf(
                     "all" to t("全部"),
-                    "fav" to t("星标"),
+                    "fav" to t("收藏"),
                     "login" to t("登录"),
                     "card" to t("卡券"),
                     "note" to t("备忘"),
@@ -194,16 +203,16 @@ fun VaultTabScreen(
                     cats.forEach { (id, label) ->
                         val on = vm.activeCat == id
                         Surface(
-                            shape = CircleShape,
-                            color = if (on) SvIndigo else p.card,
-                            border = BorderStroke(1.dp, if (on) SvIndigo else p.border),
+                            shape = RoundedCornerShape(14.dp),
+                            color = if (on) p.brand else p.card,
+                            border = BorderStroke(1.dp, if (on) p.brand else p.border),
                             modifier = Modifier.clickable { vm.activeCat = id }
                         ) {
                             Text(
                                 text = label,
                                 fontSize = 12.sp,
-                                fontWeight = FontWeight.Medium,
-                                color = if (on) Color.White else p.fg.copy(alpha = 0.72f),
+                                fontWeight = if (on) FontWeight.Medium else FontWeight.Normal,
+                                color = if (on) Color.White else p.fg,
                                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
                             )
                         }
@@ -212,60 +221,73 @@ fun VaultTabScreen(
             }
 
             // List or Empty State
-            if (activeItems.isEmpty()) {
+            val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+            if (filtered.isEmpty()) {
                 Column(
-                    modifier = Modifier.fillMaxWidth().weight(1f).padding(horizontal = 24.dp, vertical = 64.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f)
+                        .padding(horizontal = 24.dp)
+                        .padding(bottom = if (vm.navStyle == "floating") 88.dp + navBarBottom else 0.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                    verticalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterVertically)
                 ) {
-                    Text(t("保险箱当前为空"), fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = p.fg)
                     Text(
-                        t("点击右下角 + 添加第一条加密凭证，或在「首选项」中导入备份。"),
-                        fontSize = 12.sp,
-                        color = p.fg.copy(alpha = 0.55f),
-                        textAlign = TextAlign.Center,
-                        lineHeight = 18.sp
+                        if (activeItems.isEmpty()) t("暂无凭证") else t("未找到匹配的凭证"),
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = p.fg.copy(alpha = 0.55f)
                     )
-                }
-            } else if (filtered.isEmpty()) {
-                Box(
-                    modifier = Modifier.fillMaxWidth().weight(1f).padding(top = 56.dp),
-                    contentAlignment = Alignment.TopCenter
-                ) {
-                    Text(t("当前筛选下暂无凭证"), fontSize = 12.sp, color = p.fg.copy(alpha = 0.5f))
+                    if (activeItems.isEmpty()) {
+                        Text(
+                            t("点击右上角 + 添加第一条凭证"),
+                            fontSize = 12.sp,
+                            color = p.fg.copy(alpha = 0.45f),
+                            textAlign = TextAlign.Center
+                        )
+                    }
                 }
             } else {
-                val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
                 LazyColumn(
                     modifier = Modifier.fillMaxWidth().weight(1f),
                     contentPadding = PaddingValues(
                         start = 16.dp,
                         end = 16.dp,
                         top = 4.dp,
-                        bottom = if (vm.navStyle == "floating") 96.dp + navBarBottom else 20.dp
+                        bottom = if (vm.navStyle == "floating") 88.dp + navBarBottom else 16.dp
                     ),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     items(filtered, key = { it.id }) { item ->
-                        val quickOpen = expandedQuickId == item.id
                         val subText = item.username
                             .ifEmpty { item.cardNumber }
                             .ifEmpty { item.identityName }
-                            .ifEmpty { item.identityPhone }
-                            .ifEmpty { if (item.type == ItemType.NOTE) t("加密备忘") else "" }
                             .ifEmpty { if (isDefaultFolder(item.folder)) t("默认") else item.folder }
 
-                        val (quickCopyLbl, quickCopyVal) = when (item.type) {
-                            ItemType.CARD -> t("卡号") to item.cardNumber
-                            ItemType.NOTE -> t("备忘") to item.notes
-                            ItemType.IDENTITY -> {
-                                if (item.identityName.isNotEmpty()) t("姓名") to item.identityName
-                                else if (item.identityPhone.isNotEmpty()) t("手机号") to item.identityPhone
-                                else t("邮箱") to item.identityEmail
+                        val (quickCopyBtn, quickCopyVal, quickCopyToast) = when (item.type) {
+                            ItemType.CARD -> when {
+                                item.cardNumber.isNotEmpty() -> Triple(t("复制卡号"), item.cardNumber, t("已复制卡号"))
+                                item.notes.isNotEmpty() -> Triple(t("复制备忘"), item.notes, t("已复制备忘"))
+                                else -> Triple("", "", "")
                             }
-                            ItemType.LOGIN -> {
-                                if (item.password.isNotEmpty()) t("密码") to item.password
-                                else t("账号") to item.username
+                            ItemType.NOTE -> when {
+                                item.notes.isNotEmpty() -> Triple(t("复制备忘"), item.notes, t("已复制备忘"))
+                                else -> Triple("", "", "")
+                            }
+                            ItemType.IDENTITY -> when {
+                                item.identityPhone.isNotEmpty() -> Triple(t("复制电话"), item.identityPhone, t("已复制电话"))
+                                item.identityEmail.isNotEmpty() -> Triple(t("复制邮箱"), item.identityEmail, t("已复制邮箱"))
+                                item.identityName.isNotEmpty() -> Triple(t("复制姓名"), item.identityName, t("已复制姓名"))
+                                item.identityAddress.isNotEmpty() -> Triple(t("复制地址"), item.identityAddress, t("已复制地址"))
+                                item.notes.isNotEmpty() -> Triple(t("复制备忘"), item.notes, t("已复制备忘"))
+                                else -> Triple("", "", "")
+                            }
+                            ItemType.LOGIN -> when {
+                                item.password.isNotEmpty() -> Triple(t("复制密码"), item.password, t("已复制密码"))
+                                item.username.isNotEmpty() -> Triple(t("复制账号"), item.username, t("已复制账号"))
+                                item.url.isNotEmpty() -> Triple(t("复制网址"), item.url, t("已复制网址"))
+                                item.notes.isNotEmpty() -> Triple(t("复制备忘"), item.notes, t("已复制备忘"))
+                                else -> Triple("", "", "")
                             }
                         }
 
@@ -273,212 +295,112 @@ fun VaultTabScreen(
                             shape = RoundedCornerShape(16.dp),
                             color = p.card,
                             border = BorderStroke(1.dp, p.border),
-                            modifier = Modifier.fillMaxWidth()
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { onSelectItem(item) }
                         ) {
-                            Column {
-                                Row(
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(14.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                Box(
                                     modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clickable { onSelectItem(item) }
-                                        .padding(14.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                        .size(38.dp)
+                                        .clip(RoundedCornerShape(11.dp))
+                                        .background(p.brandSoft),
+                                    contentAlignment = Alignment.Center
                                 ) {
-                                    ItemAvatar(item)
-                                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                            Text(
-                                                item.title,
-                                                fontSize = 14.sp,
-                                                fontWeight = FontWeight.SemiBold,
-                                                color = p.fg,
-                                                maxLines = 1,
-                                                softWrap = false,
-                                                overflow = TextOverflow.Ellipsis,
-                                                modifier = Modifier.weight(1f, fill = false)
-                                            )
-                                            if (item.isFavorite) {
-                                                Icon(Icons.Filled.Star, null, tint = Color(0xFFFBBF24), modifier = Modifier.size(14.dp))
-                                            }
-                                            if (item.otpSecret.isNotBlank()) {
-                                                Row(
-                                                    modifier = Modifier
-                                                        .clip(RoundedCornerShape(6.dp))
-                                                        .background(SvEmerald.copy(alpha = 0.12f))
-                                                        .padding(horizontal = 5.dp, vertical = 1.dp),
-                                                    verticalAlignment = Alignment.CenterVertically,
-                                                    horizontalArrangement = Arrangement.spacedBy(2.dp)
-                                                ) {
-                                                    Icon(Icons.Outlined.Schedule, null, tint = SvEmerald, modifier = Modifier.size(10.dp))
-                                                    Text("2FA", fontSize = 10.sp, fontWeight = FontWeight.Medium, color = SvEmerald)
-                                                }
-                                            }
-                                            val expBadge = computeExpiryBadge(
-                                                item.expiresAt,
-                                                t("已过期"),
-                                                t("今日到期")
-                                            ) { d -> tf("剩 %d 天", d) }
-                                            if (expBadge.show) {
-                                                val badgeCol = if (expBadge.expired) SvRose else SvAmber
-                                                Box(
-                                                    modifier = Modifier
-                                                        .clip(RoundedCornerShape(6.dp))
-                                                        .background(badgeCol.copy(alpha = 0.13f))
-                                                        .padding(horizontal = 5.dp, vertical = 1.dp)
-                                                ) {
-                                                    Text(expBadge.label, fontSize = 10.sp, fontWeight = FontWeight.Medium, color = badgeCol, maxLines = 1)
-                                                }
-                                            }
-                                        }
-                                        Text(
-                                            subText,
-                                            fontSize = 12.sp,
-                                            color = p.fg.copy(alpha = 0.55f),
-                                            maxLines = 1,
-                                            softWrap = false,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                    }
-
-                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                        if (quickCopyVal.isNotEmpty()) {
-                                            Box(
-                                                modifier = Modifier
-                                                    .clip(CircleShape)
-                                                    .background(SvIndigo.copy(alpha = 0.12f))
-                                                    .clickable {
-                                                        BiometricAndKeystoreManager.copySensitive(ctx, quickCopyLbl, quickCopyVal)
-                                                        vm.showToast(tf("已复制%s", quickCopyLbl))
-                                                    }
-                                                    .padding(horizontal = 12.dp, vertical = 5.dp)
-                                            ) {
-                                                Text(t("复制"), fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = SvIndigo)
-                                            }
-                                        }
-                                        Box(
-                                            modifier = Modifier
-                                                .size(32.dp)
-                                                .clip(CircleShape)
-                                                .clickable { expandedQuickId = if (quickOpen) null else item.id },
-                                            contentAlignment = Alignment.Center
-                                        ) {
-                                            Icon(Icons.Filled.MoreHoriz, null, tint = p.fg.copy(alpha = 0.55f), modifier = Modifier.size(18.dp))
-                                        }
-                                    }
+                                    Text(
+                                        text = item.title.trim().firstOrNull()?.uppercaseChar()?.toString() ?: "?",
+                                        fontSize = 15.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = p.brand
+                                    )
                                 }
 
-                                if (quickOpen) {
-                                    HorizontalDivider(thickness = 1.dp, color = p.hairline)
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .background(p.sub)
-                                            .padding(horizontal = 14.dp, vertical = 10.dp),
-                                        horizontalArrangement = Arrangement.SpaceAround,
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        when (item.type) {
-                                            ItemType.LOGIN -> {
-                                                Text(
-                                                    t("复制账号"),
-                                                    fontSize = 12.sp,
-                                                    fontWeight = FontWeight.Medium,
-                                                    color = SvIndigo,
-                                                    modifier = Modifier.clickable {
-                                                        BiometricAndKeystoreManager.copySensitive(ctx, t("账号"), item.username)
-                                                        vm.showToast(tf("已复制%s", t("账号")))
-                                                        expandedQuickId = null
-                                                    }
-                                                )
-                                                Text(
-                                                    t("复制密码"),
-                                                    fontSize = 12.sp,
-                                                    fontWeight = FontWeight.Medium,
-                                                    color = SvIndigo,
-                                                    modifier = Modifier.clickable {
-                                                        BiometricAndKeystoreManager.copySensitive(ctx, t("密码"), item.password)
-                                                        vm.showToast(tf("已复制%s", t("密码")))
-                                                        expandedQuickId = null
-                                                    }
-                                                )
-                                            }
-                                            ItemType.CARD -> {
-                                                Text(
-                                                    t("复制卡号"),
-                                                    fontSize = 12.sp,
-                                                    fontWeight = FontWeight.Medium,
-                                                    color = SvIndigo,
-                                                    modifier = Modifier.clickable {
-                                                        BiometricAndKeystoreManager.copySensitive(ctx, t("卡号"), item.cardNumber)
-                                                        vm.showToast(tf("已复制%s", t("卡号")))
-                                                        expandedQuickId = null
-                                                    }
-                                                )
-                                            }
-                                            ItemType.NOTE -> {
-                                                Text(
-                                                    t("复制内容"),
-                                                    fontSize = 12.sp,
-                                                    fontWeight = FontWeight.Medium,
-                                                    color = SvIndigo,
-                                                    modifier = Modifier.clickable {
-                                                        BiometricAndKeystoreManager.copySensitive(ctx, t("备忘"), item.notes)
-                                                        vm.showToast(tf("已复制%s", t("备忘")))
-                                                        expandedQuickId = null
-                                                    }
-                                                )
-                                            }
-                                            ItemType.IDENTITY -> {
-                                                val (idActionLabel, idCopyLabel, idCopyVal) = when {
-                                                    item.identityPhone.isNotBlank() -> Triple(t("复制手机号"), t("手机号"), item.identityPhone)
-                                                    item.identityEmail.isNotBlank() -> Triple(t("复制邮箱"), t("邮箱"), item.identityEmail)
-                                                    else -> Triple(t("复制姓名"), t("姓名"), item.identityName)
-                                                }
-                                                Text(
-                                                    idActionLabel,
-                                                    fontSize = 12.sp,
-                                                    fontWeight = FontWeight.Medium,
-                                                    color = SvIndigo,
-                                                    modifier = Modifier.clickable {
-                                                        BiometricAndKeystoreManager.copySensitive(ctx, idCopyLabel, idCopyVal)
-                                                        vm.showToast(tf("已复制%s", idCopyLabel))
-                                                        expandedQuickId = null
-                                                    }
-                                                )
-                                            }
-                                        }
+                                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                         Text(
-                                            if (item.isFavorite) t("取消星标") else t("加星标"),
-                                            fontSize = 12.sp,
+                                            item.title,
+                                            fontSize = 14.sp,
                                             fontWeight = FontWeight.Medium,
                                             color = p.fg,
-                                            modifier = Modifier.clickable {
-                                                vm.toggleFavorite(item.id)
-                                                expandedQuickId = null
-                                            }
+                                            maxLines = 1,
+                                            softWrap = false,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f, fill = false)
                                         )
+                                        if (item.isFavorite) {
+                                            Icon(Icons.Filled.Star, null, tint = Color(0xFFF59E0B), modifier = Modifier.size(13.5.dp))
+                                        }
+                                        if (item.otpSecret.isNotBlank()) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(4.dp))
+                                                    .background(SvEmerald.copy(alpha = 0.12f))
+                                                    .padding(horizontal = 5.dp, vertical = 1.dp)
+                                            ) {
+                                                Text("2FA", fontSize = 10.sp, fontWeight = FontWeight.Medium, color = SvEmerald, maxLines = 1)
+                                            }
+                                        }
+                                        val expBadge = computeExpiryBadge(
+                                            item.expiresAt,
+                                            t("已过期"),
+                                            t("今日到期")
+                                        ) { d -> tf("剩 %d 天", d) }
+                                        if (expBadge.show) {
+                                            val badgeCol = if (expBadge.expired) SvRose else SvAmber
+                                            Box(
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(4.dp))
+                                                    .background(badgeCol.copy(alpha = 0.13f))
+                                                    .padding(horizontal = 5.dp, vertical = 1.dp)
+                                            ) {
+                                                Text(expBadge.label, fontSize = 10.sp, fontWeight = FontWeight.Medium, color = badgeCol, maxLines = 1)
+                                            }
+                                        }
                                     }
+                                    Text(
+                                        subText,
+                                        fontSize = 12.sp,
+                                        color = p.fg.copy(alpha = 0.55f),
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+
+                                if (quickCopyVal.isNotEmpty()) {
+                                    Box(
+                                        modifier = Modifier
+                                            .height(28.dp)
+                                            .clip(RoundedCornerShape(14.dp))
+                                            .background(p.brandSoft)
+                                            .clickable {
+                                                BiometricAndKeystoreManager.copySensitive(ctx, quickCopyBtn, quickCopyVal)
+                                                vm.showToast(quickCopyToast)
+                                            }
+                                            .padding(horizontal = 10.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(quickCopyBtn, fontSize = 11.sp, fontWeight = FontWeight.Medium, color = p.brand, maxLines = 1, softWrap = false)
+                                    }
+                                } else {
+                                    Text(
+                                        "›",
+                                        fontSize = 18.sp,
+                                        color = p.fg.copy(alpha = 0.35f),
+                                        modifier = Modifier.padding(end = 4.dp)
+                                    )
                                 }
                             }
                         }
                     }
                 }
             }
-        }
-
-        // Circular FAB (+)
-        FloatingActionButton(
-            onClick = onNewCredential,
-            shape = CircleShape,
-            containerColor = SvIndigo,
-            contentColor = Color.White,
-            elevation = FloatingActionButtonDefaults.elevation(defaultElevation = 6.dp),
-            modifier = Modifier
-                .align(Alignment.BottomEnd)
-                .padding(16.dp)
-                .size(48.dp)
-        ) {
-            Icon(Icons.Filled.Add, contentDescription = t("新建凭证"), modifier = Modifier.size(22.dp))
         }
     }
 }
@@ -505,7 +427,7 @@ fun FolderManagerSheet(
                 t("完成"),
                 fontSize = 14.sp,
                 fontWeight = FontWeight.SemiBold,
-                color = SvIndigo,
+                color = p.brand,
                 modifier = Modifier.clickable { onDismiss() }
             )
         }
@@ -538,7 +460,7 @@ fun FolderManagerSheet(
                         onValueChange = { newName = it },
                         singleLine = true,
                         textStyle = TextStyle(fontSize = 12.sp, color = p.fg),
-                        cursorBrush = SolidColor(SvIndigo),
+                        cursorBrush = SolidColor(p.brand),
                         modifier = Modifier.fillMaxWidth()
                     )
                 }
@@ -546,7 +468,7 @@ fun FolderManagerSheet(
                     modifier = Modifier
                         .height(28.dp)
                         .clip(RoundedCornerShape(8.dp))
-                        .background(SvIndigo)
+                        .background(p.brand)
                         .clickable {
                             if (vm.addFolder(newName)) newName = ""
                         }
@@ -607,7 +529,10 @@ fun FolderManagerSheet(
                                 folder,
                                 fontSize = 14.sp,
                                 fontWeight = if (vm.activeFolder == folder) FontWeight.SemiBold else FontWeight.Normal,
-                                color = if (vm.activeFolder == folder) SvIndigo else p.fg
+                                color = if (vm.activeFolder == folder) p.brand else p.fg,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f).padding(end = 8.dp)
                             )
                             Text(
                                 "${tf("%d 条", cnt)}${if (vm.activeFolder == folder) " ✓" else ""}",
@@ -667,7 +592,7 @@ private fun FolderRow(
             label,
             fontSize = 14.sp,
             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-            color = if (selected) SvIndigo else p.fg
+            color = if (selected) p.brand else p.fg
         )
         Text(
             "${tf("%d 条", count)}${if (selected) " ✓" else ""}",
@@ -705,11 +630,27 @@ fun TrashSheet(
         } else null
     ) {
         if (trashed.isEmpty()) {
-            Box(
-                modifier = Modifier.fillMaxWidth().padding(vertical = 64.dp),
-                contentAlignment = Alignment.Center
+            Column(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 56.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Text(t("回收站为空"), fontSize = 12.sp, color = p.fg.copy(alpha = 0.5f))
+                Box(
+                    modifier = Modifier
+                        .size(44.dp)
+                        .clip(CircleShape)
+                        .background(p.sub),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(Icons.Outlined.Delete, contentDescription = null, tint = p.fg.copy(alpha = 0.4f), modifier = Modifier.size(22.dp))
+                }
+                Text(t("回收站为空"), fontSize = 14.sp, fontWeight = FontWeight.Medium, color = p.fg.copy(alpha = 0.65f))
+                Text(
+                    t("移入回收站的凭证将在 30 天后自动彻底清理"),
+                    fontSize = 12.sp,
+                    color = p.fg.copy(alpha = 0.45f),
+                    textAlign = TextAlign.Center
+                )
             }
         } else {
             Column(
@@ -717,9 +658,19 @@ fun TrashSheet(
                     .fillMaxWidth()
                     .verticalScroll(rememberScrollState())
                     .padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+                verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
+                Text(
+                    t("移入回收站的凭证将在 30 天后自动彻底清理"),
+                    fontSize = 12.sp,
+                    color = p.fg.copy(alpha = 0.55f),
+                    modifier = Modifier.padding(horizontal = 4.dp)
+                )
                 trashed.forEach { item ->
+                    val trashSub = item.username
+                        .ifEmpty { item.cardNumber }
+                        .ifEmpty { item.identityName }
+                        .ifEmpty { if (isDefaultFolder(item.folder)) t("默认") else item.folder }
                     Surface(
                         shape = RoundedCornerShape(16.dp),
                         color = p.card,
@@ -727,13 +678,26 @@ fun TrashSheet(
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Row(
-                            modifier = Modifier.padding(16.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
+                            modifier = Modifier.padding(14.dp),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(item.title, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = p.fg)
-                                Text(t("30 天后自动彻底清理"), fontSize = 12.sp, color = p.fg.copy(alpha = 0.55f))
+                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(
+                                    item.title,
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = p.fg,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    trashSub,
+                                    fontSize = 12.sp,
+                                    color = p.fg.copy(alpha = 0.55f),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
                             }
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Box(

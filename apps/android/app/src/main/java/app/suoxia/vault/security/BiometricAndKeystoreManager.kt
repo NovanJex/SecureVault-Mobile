@@ -136,11 +136,20 @@ object BiometricAndKeystoreManager {
             }
         }
         cm.setPrimaryClip(clip)
+        val copiedTs = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            cm.primaryClipDescription?.timestamp ?: 0L
+        } else 0L
         pendingClipboardClear?.let { clipboardHandler.removeCallbacks(it) }
         val clearTask = Runnable {
             runCatching {
-                val current = cm.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.text?.toString()
-                if (current == text) {
+                val shouldClear = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && copiedTs > 0L) {
+                    // Android 10+ blocks reading clip text in background, so match by timestamp metadata
+                    cm.primaryClipDescription?.timestamp == copiedTs
+                } else {
+                    val current = cm.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.text?.toString()
+                    current == text
+                }
+                if (shouldClear) {
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                         cm.clearPrimaryClip()
                     } else {
@@ -157,7 +166,11 @@ object BiometricAndKeystoreManager {
     fun authenticate(
         activity: FragmentActivity,
         title: String = t("验证身份以解锁锁匣"),
+        subtitle: String = t("优先使用面容或指纹识别"),
+        negativeButtonText: String = t("取消"),
         onSuccess: () -> Unit,
+        onCancelled: () -> Unit = {},
+        onNegativeFallback: (() -> Unit)? = null,
         onError: (String) -> Unit
     ) {
         val executor = ContextCompat.getMainExecutor(activity)
@@ -169,15 +182,24 @@ object BiometricAndKeystoreManager {
                     onSuccess()
                 }
                 override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
-                    onError(errString.toString())
+                    when (errorCode) {
+                        BiometricPrompt.ERROR_NEGATIVE_BUTTON -> {
+                            if (onNegativeFallback != null) onNegativeFallback() else onCancelled()
+                        }
+                        BiometricPrompt.ERROR_USER_CANCELED,
+                        BiometricPrompt.ERROR_CANCELED -> {
+                            onCancelled()
+                        }
+                        else -> onError(errString.toString())
+                    }
                 }
             }
         )
         val info = BiometricPrompt.PromptInfo.Builder()
             .setTitle(title)
-            .setSubtitle(t("优先使用面容或指纹识别"))
+            .setSubtitle(subtitle)
             .setAllowedAuthenticators(BiometricManager.Authenticators.BIOMETRIC_STRONG or BiometricManager.Authenticators.BIOMETRIC_WEAK)
-            .setNegativeButtonText(t("取消"))
+            .setNegativeButtonText(negativeButtonText)
             .build()
         prompt.authenticate(info)
     }

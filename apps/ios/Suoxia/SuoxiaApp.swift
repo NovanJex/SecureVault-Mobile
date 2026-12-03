@@ -1,4 +1,61 @@
 import SwiftUI
+import UIKit
+
+@MainActor
+private final class PrivacyOverlayWindowManager {
+    static let shared = PrivacyOverlayWindowManager()
+    private var overlayWindow: UIWindow?
+
+    func setVisible(_ visible: Bool, isDark: Bool) {
+        if visible {
+            if let existing = overlayWindow, existing.windowScene?.activationState == .unattached {
+                overlayWindow = nil
+            }
+            if overlayWindow == nil {
+                guard let scene = UIApplication.shared.connectedScenes
+                    .compactMap({ $0 as? UIWindowScene })
+                    .first(where: { $0.activationState == .foregroundActive || $0.activationState == .foregroundInactive })
+                    ?? UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first else {
+                    return
+                }
+                let win = UIWindow(windowScene: scene)
+                win.windowLevel = .alert + 10
+                win.backgroundColor = .clear
+                let host = UIHostingController(rootView: PrivacyBlurOverlayView())
+                host.view.backgroundColor = .clear
+                win.rootViewController = host
+                overlayWindow = win
+            }
+            overlayWindow?.overrideUserInterfaceStyle = isDark ? .dark : .light
+            overlayWindow?.isHidden = false
+        } else {
+            overlayWindow?.isHidden = true
+        }
+    }
+}
+
+private struct PrivacyBlurOverlayView: View {
+    var body: some View {
+        ZStack {
+            Rectangle()
+                .fill(.ultraThinMaterial)
+                .ignoresSafeArea()
+            VStack(spacing: 14) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 18, style: .continuous)
+                        .fill(AppTheme.brand)
+                        .frame(width: 64, height: 64)
+                        .shadow(color: AppTheme.brand.opacity(0.28), radius: 12, y: 4)
+                    SuoxiaBrandShieldLockIcon(color: .white)
+                        .frame(width: 38, height: 38)
+                }
+                Text(t("锁匣隐私保护中"))
+                    .font(.subheadline.weight(.medium))
+                    .foregroundColor(.secondary)
+            }
+        }
+    }
+}
 
 @main
 struct SuoxiaApp: App {
@@ -44,29 +101,6 @@ struct RootContainerView: View {
                 }
             }
             .animation(.easeOut(duration: 0.28), value: store.screen)
-
-            // Background Privacy Blur Overlay
-            if store.privacyMask && store.screen == .home && scenePhase != .active {
-                ZStack {
-                    Rectangle()
-                        .fill(.ultraThinMaterial)
-                        .ignoresSafeArea()
-                    VStack(spacing: 14) {
-                        ZStack {
-                            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                                .fill(AppTheme.brand)
-                                .frame(width: 64, height: 64)
-                                .shadow(color: AppTheme.brand.opacity(0.28), radius: 12, y: 4)
-                            SuoxiaBrandShieldLockIcon(color: .white)
-                                .frame(width: 38, height: 38)
-                        }
-                        Text(t("锁匣隐私保护中"))
-                            .font(.subheadline.weight(.medium))
-                            .foregroundColor(.secondary)
-                    }
-                }
-                .transition(.opacity)
-            }
         }
         .svToastOverlay(store: store, bottomPadding: 78)
         .simultaneousGesture(
@@ -84,18 +118,31 @@ struct RootContainerView: View {
             if newScreen == .home {
                 store.recordUserActivity()
             }
+            updatePrivacyOverlay(phase: scenePhase)
+        }
+        .onChange(of: store.privacyMask) { _ in
+            updatePrivacyOverlay(phase: scenePhase)
         }
         .onAppear {
             if store.themePref == "system" {
                 store.updateSystemDark(colorScheme == .dark)
             }
+            updatePrivacyOverlay(phase: scenePhase)
         }
         .onChange(of: colorScheme) { newScheme in
             if store.themePref == "system" {
                 store.updateSystemDark(newScheme == .dark)
             }
+            updatePrivacyOverlay(phase: scenePhase)
+        }
+        .onChange(of: store.isDark) { _ in
+            updatePrivacyOverlay(phase: scenePhase)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: KeychainAndBiometrics.authStateChangedNotification)) { _ in
+            updatePrivacyOverlay(phase: scenePhase)
         }
         .onChange(of: scenePhase) { newPhase in
+            updatePrivacyOverlay(phase: newPhase)
             store.handleScenePhaseChange(newPhase)
         }
         .confirmationDialog(
@@ -126,6 +173,15 @@ struct RootContainerView: View {
                 .svSheetPresentation(.compact(270))
                 .interactiveDismissDisabled(true)
         }
+    }
+
+    private func updatePrivacyOverlay(phase: ScenePhase) {
+        let shouldShow = store.privacyMask
+            && store.screen == .home
+            && phase != .active
+            && !KeychainAndBiometrics.isAuthenticating
+            && !store.bioAuthenticating
+        PrivacyOverlayWindowManager.shared.setVisible(shouldShow, isDark: store.isDark)
     }
 }
 

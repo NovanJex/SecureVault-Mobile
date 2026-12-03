@@ -20,6 +20,7 @@ import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
@@ -38,6 +39,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
@@ -123,6 +125,10 @@ fun SuoxiaRootApp(activity: FragmentActivity, vm: VaultViewModel) {
 
     LaunchedEffect(vm.screen) {
         if (vm.screen != AppScreen.HOME) {
+            if (stagedPath.isNotEmpty()) {
+                vm.cleanupStagedImportFile(stagedPath)
+                stagedPath = ""
+            }
             showWebDavSheet = false
             showImportSheet = false
             showExportFormatSheet = false
@@ -170,8 +176,8 @@ fun SuoxiaRootApp(activity: FragmentActivity, vm: VaultViewModel) {
     ) { uri ->
         if (uri != null && pendingKdbxPassword.isNotEmpty()) {
             vm.exportKdbxToUri(uri, ctx.contentResolver, pendingKdbxPassword, pendingExportName)
-            pendingKdbxPassword = ""
         }
+        pendingKdbxPassword = ""
     }
 
     LaunchedEffect(vm.isDark) {
@@ -187,7 +193,7 @@ fun SuoxiaRootApp(activity: FragmentActivity, vm: VaultViewModel) {
         }
     }
 
-    CompositionLocalProvider(LocalSvToastState provides SvToastState(vm.toastMsg, vm.toastWarn)) {
+    CompositionLocalProvider(LocalSvToastState provides SvToastState(vm.toastMsg, vm.toastWarn, vm.toastError)) {
         Box(modifier = Modifier.fillMaxSize().background(p.bg)) {
             AnimatedContent(
                 targetState = vm.screen,
@@ -259,6 +265,7 @@ fun SuoxiaRootApp(activity: FragmentActivity, vm: VaultViewModel) {
                     previewData = importPreview,
                     onSelectSourceAndLaunchPicker = { src ->
                         importSource = src
+                        vm.skipNextBackgroundLock = true
                         openImportDocLauncher.launch(arrayOf("*/*"))
                     },
                     onDecryptSubmit = { pwd ->
@@ -294,6 +301,7 @@ fun SuoxiaRootApp(activity: FragmentActivity, vm: VaultViewModel) {
                     onPickJson = {
                         val fileName = "SecureVault_Backup_${todayDateString()}.json"
                         pendingExportName = fileName
+                        vm.skipNextBackgroundLock = true
                         createJsonExportLauncher.launch(fileName)
                     },
                     onPickKdbx = {
@@ -312,6 +320,7 @@ fun SuoxiaRootApp(activity: FragmentActivity, vm: VaultViewModel) {
                         pendingKdbxPassword = pwd
                         val fileName = "SecureVault_${todayDateString()}.kdbx"
                         pendingExportName = fileName
+                        vm.skipNextBackgroundLock = true
                         createKdbxExportLauncher.launch(fileName)
                     }
                 )
@@ -342,6 +351,10 @@ fun HomeShell(
 ) {
     val ctx = LocalContext.current
     var detailItemId by remember { mutableStateOf<String?>(null) }
+    var lastDetailId by remember { mutableStateOf<String?>(null) }
+    if (detailItemId != null) {
+        lastDetailId = detailItemId
+    }
     var showFoldersSheet by remember { mutableStateOf(false) }
     var showTrashSheet by remember { mutableStateOf(false) }
     var showAddTotpSheet by remember { mutableStateOf(false) }
@@ -421,135 +434,89 @@ fun HomeShell(
                 TabBody()
 
                 if (!imeVisible) {
-                    // Subtle bottom feather scrim so cards softly peek beneath the floating capsule
+                    // Airy translucent bottom feather scrim so cards softly peek beneath the floating capsule (HarmonyOS parity)
                     Box(
                         modifier = Modifier
                             .align(Alignment.BottomCenter)
                             .fillMaxWidth()
-                            .height(84.dp + navBarBottom)
+                            .height(76.dp + navBarBottom)
                             .background(
                                 Brush.verticalGradient(
-                                    colors = if (vm.isDark) {
-                                        listOf(Color(0x000B0F19), Color(0x660B0F19), Color(0xB30B0F19))
+                                    colorStops = if (vm.isDark) {
+                                        arrayOf(0f to Color(0x000B0F19), 0.55f to Color(0x590B0F19), 1f to Color(0x990B0F19))
                                     } else {
-                                        listOf(Color(0x00F2F2F7), Color(0x66F2F2F7), Color(0xADF2F2F7))
+                                        arrayOf(0f to Color(0x00F2F2F7), 0.55f to Color(0x59F2F2F7), 1f to Color(0x94F2F2F7))
                                     }
                                 )
                             )
                     )
 
-                    // Floating frosted-translucent capsule bar (Plan A: zero third-party deps, consistent API 26-35)
-                    Surface(
-                        shape = RoundedCornerShape(28.dp),
-                        color = if (vm.isDark) Color(0xE61E1F29) else Color(0xEBFFFFFF),
-                        border = BorderStroke(
-                            0.8.dp,
-                            if (vm.isDark) Color(0x2EFFFFFF) else Color(0xFFE5E7F0)
-                        ),
-                        shadowElevation = 12.dp,
+                    // Floating frosted capsule: 54dp / radius 27 / 20dp side gutter, nudged into gesture inset like HarmonyOS
+                    val capsuleShape = RoundedCornerShape(27.dp)
+                    val isGestureBar = navBarBottom in 1.dp..32.dp
+                    val sinkIntoInset = if (isGestureBar) 6.dp else 0.dp
+                    val extraBottomGap = if (isGestureBar) 0.dp else 8.dp
+                    Row(
                         modifier = Modifier
                             .align(Alignment.BottomCenter)
-                            .padding(horizontal = 20.dp)
                             .navigationBarsPadding()
-                            .padding(bottom = 8.dp)
+                            .padding(bottom = extraBottomGap)
+                            .offset(y = sinkIntoInset)
+                            .padding(horizontal = 20.dp)
                             .fillMaxWidth()
-                            .height(56.dp)
+                            .height(54.dp)
+                            .shadow(
+                                elevation = 10.dp,
+                                shape = capsuleShape,
+                                ambientColor = if (vm.isDark) Color(0x66000000) else Color(0x1F111827),
+                                spotColor = if (vm.isDark) Color(0x66000000) else Color(0x29111827)
+                            )
+                            .clip(capsuleShape)
+                            // No backdrop blur on Android < 12, so keep the fill a touch denser than HarmonyOS (#CCFFFFFF / #BA1E1F29) for legibility
+                            .background(if (vm.isDark) Color(0xE61E1F29) else Color(0xEBFFFFFF))
+                            .border(0.8.dp, if (vm.isDark) Color(0x28FFFFFF) else Color(0xFFE8EAF4), capsuleShape)
+                            .padding(horizontal = 8.dp, vertical = 3.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .padding(horizontal = 6.dp, vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            HomeTab.entries.forEach { tab ->
-                                val selected = vm.activeTab == tab
-                                val icon = when (tab) {
-                                    HomeTab.VAULT -> if (selected) Icons.Filled.Lock else Icons.Outlined.Lock
-                                    HomeTab.TOTP -> if (selected) Icons.Filled.VerifiedUser else Icons.Outlined.VerifiedUser
-                                    HomeTab.GENERATOR -> if (selected) Icons.Filled.Key else Icons.Outlined.Key
-                                    HomeTab.SETTINGS -> if (selected) Icons.Filled.Settings else Icons.Outlined.Settings
-                                }
-                                Column(
-                                    horizontalAlignment = Alignment.CenterHorizontally,
-                                    verticalArrangement = Arrangement.Center,
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .fillMaxHeight()
-                                        .clip(RoundedCornerShape(22.dp))
-                                        .background(
-                                            if (selected) SvIndigo.copy(alpha = if (vm.isDark) 0.22f else 0.11f)
-                                            else Color.Transparent
-                                        )
-                                        .clickable(
-                                            interactionSource = remember { MutableInteractionSource() },
-                                            indication = null
-                                        ) { vm.activeTab = tab }
-                                ) {
-                                    Icon(
-                                        imageVector = icon,
-                                        contentDescription = t(tab.label),
-                                        tint = if (selected) SvIndigo else p.fg.copy(alpha = 0.50f),
-                                        modifier = Modifier.size(20.dp)
-                                    )
-                                    Spacer(modifier = Modifier.height(2.dp))
-                                    Text(
-                                        text = t(tab.label),
-                                        fontSize = 10.sp,
-                                        lineHeight = 12.sp,
-                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                                        color = if (selected) SvIndigo else p.fg.copy(alpha = 0.50f),
-                                        maxLines = 1
-                                    )
-                                }
-                            }
+                        HomeTab.entries.forEach { tab ->
+                            SvNavTabItem(
+                                p = p,
+                                tab = tab,
+                                selected = vm.activeTab == tab,
+                                onClick = { vm.activeTab = tab }
+                            )
                         }
                     }
                 }
             }
         } else {
-            Scaffold(
-                containerColor = p.bg,
-                contentWindowInsets = WindowInsets(0, 0, 0, 0),
-                bottomBar = {
-                    NavigationBar(
-                        containerColor = p.card,
-                        tonalElevation = 0.dp
+            // Classic docked bar: card background, 0.5dp top hairline, 46dp row (HarmonyOS parity)
+            Column(modifier = Modifier.fillMaxSize().background(p.bg)) {
+                Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                    TabBody()
+                }
+                Column(modifier = Modifier.fillMaxWidth().background(p.card)) {
+                    HorizontalDivider(
+                        thickness = 0.5.dp,
+                        color = if (vm.isDark) Color(0x24FFFFFF) else Color(0x1F0F172A)
+                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(52.dp)
+                            .padding(top = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
                         HomeTab.entries.forEach { tab ->
-                            val selected = vm.activeTab == tab
-                            NavigationBarItem(
-                                selected = selected,
-                                onClick = { vm.activeTab = tab },
-                                colors = NavigationBarItemDefaults.colors(
-                                    selectedIconColor = SvIndigo,
-                                    selectedTextColor = SvIndigo,
-                                    unselectedIconColor = p.fg.copy(alpha = 0.45f),
-                                    unselectedTextColor = p.fg.copy(alpha = 0.45f),
-                                    indicatorColor = SvIndigo.copy(alpha = 0.1f)
-                                ),
-                                icon = {
-                                    val icon = when (tab) {
-                                        HomeTab.VAULT -> if (selected) Icons.Filled.Lock else Icons.Outlined.Lock
-                                        HomeTab.TOTP -> if (selected) Icons.Filled.VerifiedUser else Icons.Outlined.VerifiedUser
-                                        HomeTab.GENERATOR -> if (selected) Icons.Filled.Key else Icons.Outlined.Key
-                                        HomeTab.SETTINGS -> if (selected) Icons.Filled.Settings else Icons.Outlined.Settings
-                                    }
-                                    Icon(icon, contentDescription = t(tab.label))
-                                },
-                                label = {
-                                    Text(
-                                        t(tab.label),
-                                        fontSize = 11.sp,
-                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal
-                                    )
-                                }
+                            SvNavTabItem(
+                                p = p,
+                                tab = tab,
+                                selected = vm.activeTab == tab,
+                                onClick = { vm.activeTab = tab }
                             )
                         }
                     }
-                }
-            ) { innerPadding ->
-                Box(modifier = Modifier.fillMaxSize().padding(innerPadding)) {
-                    TabBody()
+                    Spacer(modifier = Modifier.navigationBarsPadding())
                 }
             }
         }
@@ -560,7 +527,7 @@ fun HomeShell(
             enter = slideInHorizontally(initialOffsetX = { it }),
             exit = slideOutHorizontally(targetOffsetX = { it })
         ) {
-            detailItemId?.let { id ->
+            lastDetailId?.let { id ->
                 DetailPage(
                     p = p,
                     vm = vm,
@@ -607,6 +574,7 @@ fun HomeShell(
             onDismiss = {
                 showEditSheet = false
                 editingItem = null
+                scannedOtpForEdit = null
             }
         )
     }
@@ -637,11 +605,56 @@ fun HomeShell(
                     }
                 },
                 onClose = { showQrScanner = false },
+                onToast = { msg -> vm.showToast(msg, warn = true) },
+                onPickImageStart = { vm.skipNextBackgroundLock = true },
                 onError = { errMsg ->
-                    vm.showToast(errMsg, true)
+                    vm.showToast(errMsg, error = true)
                     showQrScanner = false
                 }
             )
         }
+    }
+}
+
+@Composable
+private fun RowScope.SvNavTabItem(
+    p: SvPalette,
+    tab: HomeTab,
+    selected: Boolean,
+    onClick: () -> Unit
+) {
+    val icon = when (tab) {
+        HomeTab.VAULT -> if (selected) Icons.Filled.Lock else Icons.Outlined.Lock
+        HomeTab.TOTP -> if (selected) Icons.Filled.VerifiedUser else Icons.Outlined.VerifiedUser
+        HomeTab.GENERATOR -> if (selected) Icons.Filled.Key else Icons.Outlined.Key
+        HomeTab.SETTINGS -> if (selected) Icons.Filled.Settings else Icons.Outlined.Settings
+    }
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+        modifier = Modifier
+            .weight(1f)
+            .fillMaxHeight()
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = onClick
+            )
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = t(tab.label),
+            tint = if (selected) p.brand else p.fg.copy(alpha = 0.48f),
+            modifier = Modifier.size(20.dp)
+        )
+        Spacer(modifier = Modifier.height(2.dp))
+        Text(
+            text = t(tab.label),
+            fontSize = 10.5.sp,
+            lineHeight = 12.sp,
+            fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal,
+            color = if (selected) p.brand else p.fg.copy(alpha = 0.55f),
+            maxLines = 1
+        )
     }
 }

@@ -124,11 +124,29 @@ struct VaultItem: Identifiable, Hashable {
     }
 
     var quickCopyValue: String {
+        quickCopyInfo?.value ?? ""
+    }
+
+    var quickCopyInfo: (value: String, buttonLabel: String, toastMessage: String)? {
         switch type {
-        case .login: return password.isEmpty ? username : password
-        case .card: return cardNumber.isEmpty ? cardName : cardNumber
-        case .note: return notes
-        case .identity: return !identityPhone.isEmpty ? identityPhone : (!identityEmail.isEmpty ? identityEmail : identityName)
+        case .login:
+            if !password.isEmpty { return (password, t("复制密码"), t("已复制密码")) }
+            if !username.isEmpty { return (username, t("复制账号"), t("已复制账号")) }
+            if !url.isEmpty { return (url, t("复制网址"), t("已复制网址")) }
+            return nil
+        case .card:
+            if !cardNumber.isEmpty { return (cardNumber, t("复制卡号"), t("已复制卡号")) }
+            if !cardName.isEmpty { return (cardName, t("复制"), t("已复制持卡人")) }
+            return nil
+        case .note:
+            if !notes.isEmpty { return (notes, t("复制备忘"), t("已复制备忘")) }
+            return nil
+        case .identity:
+            if !identityPhone.isEmpty { return (identityPhone, t("复制电话"), t("已复制电话")) }
+            if !identityEmail.isEmpty { return (identityEmail, t("复制邮箱"), t("已复制邮箱")) }
+            if !identityName.isEmpty { return (identityName, t("复制姓名"), t("已复制姓名")) }
+            if !identityAddress.isEmpty { return (identityAddress, t("复制地址"), t("已复制地址")) }
+            return nil
         }
     }
 
@@ -370,7 +388,7 @@ enum VaultCategory: String, CaseIterable, Identifiable {
     var label: String {
         switch self {
         case .all: return t("全部")
-        case .fav: return t("星标")
+        case .fav: return t("收藏")
         case .login: return t("登录")
         case .card: return t("卡券")
         case .note: return t("备忘")

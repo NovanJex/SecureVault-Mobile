@@ -18,8 +18,9 @@ final class VaultStore: ObservableObject {
 
     // MARK: - Security & Preferences
     @Published var requireUnlock: Bool = false
-    @Published var bioFaceOn: Bool = true
-    @Published var bioFingerOn: Bool = true
+    @Published var bioFaceOn: Bool = false
+    @Published var bioFingerOn: Bool = false
+    @Published var bioAuthenticating: Bool = false
     @Published var gestureOn: Bool = false
     @Published var gesturePattern: String = ""
     @Published var autoLock: AutoLockOption = .fiveMin
@@ -89,6 +90,7 @@ final class VaultStore: ObservableObject {
     let dataDir: String
     private var saltB64: String = ""
     private var masterKeyB64: String = ""
+    private var kdfType: String = "argon2id"
     private var rawPayloadExtras: [String: Any] = [:]
     private var localDirty: Bool = false
     private var syncSnapshot: WebDavSyncSnapshot? = nil
@@ -159,8 +161,8 @@ final class VaultStore: ObservableObject {
         }
         saltB64 = (meta["saltB64"] as? String) ?? ""
         requireUnlock = (meta["requireUnlock"] as? Bool) ?? false
-        bioFaceOn = (meta["bioFaceOn"] as? Bool) ?? true
-        bioFingerOn = (meta["bioFingerOn"] as? Bool) ?? true
+        bioFaceOn = (meta["bioFaceOn"] as? Bool) ?? false
+        bioFingerOn = (meta["bioFingerOn"] as? Bool) ?? false
         gestureOn = (meta["gestureOn"] as? Bool) ?? false
         gesturePattern = (meta["gesturePattern"] as? String) ?? ""
         var upgradedLegacyGesture = false
@@ -316,6 +318,8 @@ final class VaultStore: ObservableObject {
         isDetailPresented = false
         showWebdavConflictSheet = false
         showRemotePasswordPrompt = false
+        pendingRemoteDownload = nil
+        pendingWebdavPassForRemote = nil
         debounceUploadTask?.cancel()
         masterKeyB64 = ""
         items = []
@@ -353,6 +357,7 @@ final class VaultStore: ObservableObject {
         case .success(let derived):
             saltB64 = derived.salt
             masterKeyB64 = derived.key
+            kdfType = "argon2id"
             items = []
             folders = []
             standaloneTotps = []
@@ -383,11 +388,11 @@ final class VaultStore: ObservableObject {
         return (nil, trimmed)
     }
 
-    nonisolated private static func deriveAndDecryptOffMain(password: String, salt: String, cipher: String) -> (key: String, plain: String)? {
+    nonisolated private static func deriveAndDecryptOffMain(password: String, salt: String, cipher: String) -> (key: String, plain: String, kdf: String)? {
         for kdf in ["argon2id", "pbkdf2"] {
             if let key = try? SecureVaultCore.deriveMasterKey(password: password, saltB64: salt, kdf: kdf),
                let plain = try? SecureVaultCore.decryptVault(ciphertextB64: cipher, keyB64: key) {
-                return (key, plain)
+                return (key, plain, kdf)
             }
         }
         return nil
@@ -423,6 +428,7 @@ final class VaultStore: ObservableObject {
 
         saltB64 = effectiveSalt
         masterKeyB64 = result.key
+        kdfType = result.kdf
         applyDecryptedPayloadJSON(result.plain)
         // Migrate legacy bare-cipher format on unlock
         if parsed.salt == nil {
@@ -459,16 +465,30 @@ final class VaultStore: ObservableObject {
         return unlockUsingStoredKey()
     }
 
-    func unlockWithBiometrics(onKeyUnavailable: (() -> Void)? = nil) {
-        KeychainAndBiometrics.authenticate(reason: t("验证身份以解锁锁匣")) { [weak self] ok in
+    func unlockWithBiometrics(
+        onFallback: (() -> Void)? = nil,
+        onKeyUnavailable: (() -> Void)? = nil
+    ) {
+        guard !bioAuthenticating else { return }
+        bioAuthenticating = true
+        KeychainAndBiometrics.authenticateDetailed(reason: t("验证身份以解锁锁匣")) { [weak self] outcome in
             guard let self else { return }
             Task { @MainActor in
-                if ok {
+                self.bioAuthenticating = false
+                switch outcome {
+                case .success:
                     if !self.unlockUsingStoredKey() {
                         onKeyUnavailable?()
                     }
-                } else {
-                    self.showToast(t("生物识别验证失败"), warn: true)
+                case .cancelled:
+                    break
+                case .fallback:
+                    onFallback?()
+                case .lockedOut, .unavailable:
+                    self.showToast(t("生物识别暂不可用，请使用主密码解锁"), warn: true)
+                    onFallback?()
+                case .failed:
+                    self.showToast(t("验证未通过，可重试或切换其他方式"), warn: true)
                 }
             }
         }
@@ -555,6 +575,7 @@ final class VaultStore: ObservableObject {
         case .success(let derived):
             saltB64 = derived.salt
             masterKeyB64 = derived.key
+            kdfType = "argon2id"
 
             // Re-encrypt saved WebDAV password under new master key
             if let wdPass = savedWdPass, !webdavUrl.isEmpty, !webdavUser.isEmpty {
@@ -686,7 +707,7 @@ final class VaultStore: ObservableObject {
         if purged > 0 {
             items = kept
             if !masterKeyB64.isEmpty {
-                persistVault(markDirty: true)
+                persistVault(markDirty: false)
             }
         }
     }
@@ -739,10 +760,10 @@ final class VaultStore: ObservableObject {
             updated.isFavorite = old.isFavorite
             updated.deletedAt = old.deletedAt
             // Record password history if password changed
-            if old.type == .login && !old.password.isEmpty && old.password != updated.password {
+            if !old.password.isEmpty && old.password != updated.password {
                 var hist = old.passwordHistory
-                hist.insert(PasswordHistoryEntry(password: old.password, changedAt: VaultHelpers.todayDateString()), at: 0)
-                if hist.count > 10 { hist = Array(hist.prefix(10)) }
+                hist.insert(PasswordHistoryEntry(password: old.password, changedAt: VaultHelpers.currentUpdatedAtString()), at: 0)
+                if hist.count > 5 { hist = Array(hist.prefix(5)) }
                 updated.passwordHistory = hist
             } else {
                 updated.passwordHistory = old.passwordHistory
@@ -765,7 +786,7 @@ final class VaultStore: ObservableObject {
         items[idx].isFavorite.toggle()
         items[idx].updatedAt = VaultHelpers.currentUpdatedAtString()
         persistVault(markDirty: true)
-        showToast(items[idx].isFavorite ? t("已加星标") : t("已取消星标"))
+        showToast(items[idx].isFavorite ? t("已收藏") : t("已取消收藏"))
     }
 
     func restorePasswordHistory(itemId: String, oldPassword: String) {
@@ -773,11 +794,11 @@ final class VaultStore: ObservableObject {
         let current = items[idx].password
         if !current.isEmpty && current != oldPassword {
             items[idx].passwordHistory.insert(
-                PasswordHistoryEntry(password: current, changedAt: VaultHelpers.todayDateString()),
+                PasswordHistoryEntry(password: current, changedAt: VaultHelpers.currentUpdatedAtString()),
                 at: 0
             )
-            if items[idx].passwordHistory.count > 10 {
-                items[idx].passwordHistory = Array(items[idx].passwordHistory.prefix(10))
+            if items[idx].passwordHistory.count > 5 {
+                items[idx].passwordHistory = Array(items[idx].passwordHistory.prefix(5))
             }
         }
         items[idx].password = oldPassword
@@ -789,7 +810,7 @@ final class VaultStore: ObservableObject {
 
     func moveToTrash(id: String) {
         guard let idx = items.firstIndex(where: { $0.id == id }) else { return }
-        items[idx].deletedAt = VaultHelpers.todayDateString()
+        items[idx].deletedAt = ISO8601DateFormatter().string(from: Date())
         persistVault(markDirty: true)
         showToast(t("已移入回收站"))
     }
@@ -898,9 +919,28 @@ final class VaultStore: ObservableObject {
 
     @discardableResult
     func updateStandaloneTotp(id: String, issuer: String, account: String, secret: String) -> Bool {
-        let iss = issuer.trimmingCharacters(in: .whitespacesAndNewlines)
-        let cleaned = secret.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !iss.isEmpty, !cleaned.isEmpty, (try? SecureVaultCore.generateTotp(secret: cleaned)) != nil else {
+        var iss = issuer.trimmingCharacters(in: .whitespacesAndNewlines)
+        var acc = account.trimmingCharacters(in: .whitespacesAndNewlines)
+        var cleaned = secret.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleaned.isEmpty else {
+            showToast(t("请填写服务名称和密钥"), warn: true)
+            return false
+        }
+        let lowerSec = cleaned.lowercased()
+        if lowerSec.hasPrefix("otpauth://") || lowerSec.hasPrefix("steam://") {
+            guard let parsed = try? SecureVaultCore.parseOtpauthUri(cleaned), !parsed.secret.isEmpty else {
+                showToast(t("验证密钥格式无效"), warn: true)
+                return false
+            }
+            cleaned = parsed.secret
+            if iss.isEmpty { iss = parsed.issuer }
+            if acc.isEmpty { acc = parsed.account }
+        }
+        guard !iss.isEmpty else {
+            showToast(t("请填写服务名称和密钥"), warn: true)
+            return false
+        }
+        guard (try? SecureVaultCore.generateTotp(secret: cleaned)) != nil else {
             showToast(t("验证密钥格式无效"), warn: true)
             return false
         }
@@ -908,7 +948,7 @@ final class VaultStore: ObservableObject {
             standaloneTotps[idx] = StandaloneTotp(
                 id: id,
                 issuer: iss,
-                account: account.trimmingCharacters(in: .whitespacesAndNewlines),
+                account: acc,
                 secret: cleaned
             )
             persistVault(markDirty: true)
@@ -921,7 +961,7 @@ final class VaultStore: ObservableObject {
     func deleteStandaloneTotp(id: String) {
         standaloneTotps.removeAll { $0.id == id }
         persistVault(markDirty: true)
-        showToast(t("已移除令牌"))
+        showToast(t("已移除动态令牌"))
     }
 
     // MARK: - Generator History
@@ -1087,9 +1127,9 @@ final class VaultStore: ObservableObject {
             return false
         }
         do {
-            let passEnc = try SecureVaultCore.encryptVault(plaintext: pass, keyB64: masterKeyB64)
-            try SecureVaultCore.saveWebdavConfig(dataDir: dataDir, url: u, username: user, passwordEnc: passEnc)
             let normalized = SecureVaultCore.normalizeWebDavUrl(u)
+            let passEnc = try SecureVaultCore.encryptVault(plaintext: pass, keyB64: masterKeyB64)
+            try SecureVaultCore.saveWebdavConfig(dataDir: dataDir, url: normalized, username: user, passwordEnc: passEnc)
             let urlChanged = !webdavUrl.isEmpty && normalized != webdavUrl
             webdavUrl = normalized
             webdavUser = user
@@ -1346,6 +1386,7 @@ final class VaultStore: ObservableObject {
         }
         saltB64 = remoteSalt
         masterKeyB64 = result.key
+        kdfType = result.kdf
         applyDecryptedPayloadJSON(result.plain)
         try? SecureVaultCore.saveVaultFile(dataDir: dataDir, ciphertextB64: dl.content)
 
@@ -1414,13 +1455,15 @@ final class VaultStore: ObservableObject {
             }
             saltB64 = remoteSalt
             masterKeyB64 = dec.key
+            kdfType = dec.kdf
             applyDecryptedPayloadJSON(dec.plain)
             try? SecureVaultCore.saveVaultFile(dataDir: dataDir, ciphertextB64: dl.content)
 
+            let normalized = SecureVaultCore.normalizeWebDavUrl(u)
             if let passEnc = try? SecureVaultCore.encryptVault(plaintext: webdavPassword, keyB64: masterKeyB64) {
-                try? SecureVaultCore.saveWebdavConfig(dataDir: dataDir, url: u, username: user, passwordEnc: passEnc)
+                try? SecureVaultCore.saveWebdavConfig(dataDir: dataDir, url: normalized, username: user, passwordEnc: passEnc)
             }
-            webdavUrl = SecureVaultCore.normalizeWebDavUrl(u)
+            webdavUrl = normalized
             webdavUser = user
             webdavHasSavedPass = true
             webdavConfigured = true
@@ -1460,7 +1503,7 @@ final class VaultStore: ObservableObject {
         let envelope: [String: Any] = [
             "isEncrypted": true,
             "version": "1.0.0",
-            "kdf": "argon2id",
+            "kdf": kdfType,
             "salt": saltB64,
             "checksum": checksum,
             "encryptedPayload": encryptedPayload,
@@ -1534,18 +1577,30 @@ final class VaultStore: ObservableObject {
                 let rawItems = (obj["items"] as? [[String: Any]]) ?? []
                 let parsedItems = rawItems.map { raw -> VaultItem in
                     var item = VaultItem.fromJSON(raw)
+                    if let fav = raw["favorite"] as? Bool {
+                        item.isFavorite = fav
+                    }
+                    if let exp = raw["expiresAt"] as? String, !exp.isEmpty {
+                        item.expiresAt = exp
+                    }
                     if let custom = raw["custom"] as? [String: Any] {
-                        let svType = ((custom["SecureVaultType"] as? String) ?? "").lowercased()
-                        let cCardNum = (custom["CardNumber"] as? String) ?? ""
-                        let cCardHolder = (custom["CardHolder"] as? String) ?? ""
-                        let cCardExp = (custom["CardExpiry"] as? String) ?? ""
-                        let cCardCvv = (custom["CardCVV"] as? String) ?? ""
-                        let cIdName = (custom["IdentityName"] as? String) ?? ""
-                        let cIdEmail = (custom["IdentityEmail"] as? String) ?? ""
-                        let cIdPhone = (custom["IdentityPhone"] as? String) ?? ""
-                        let cIdAddr = (custom["IdentityAddress"] as? String) ?? ""
+                        let pickCustom: ([String]) -> String = { keys in
+                            for k in keys {
+                                if let v = custom[k] as? String, !v.isEmpty { return v }
+                            }
+                            return ""
+                        }
+                        let svType = pickCustom(["SecureVaultType"]).lowercased()
+                        let cCardNum = pickCustom(["卡号", "CardNumber"])
+                        let cCardHolder = pickCustom(["持卡人", "CardHolder"])
+                        let cCardExp = pickCustom(["有效期", "CardExpiry"])
+                        let cCardCvv = pickCustom(["CVV", "CardCVV"])
+                        let cIdName = pickCustom(["姓名", "IdentityName"])
+                        let cIdEmail = pickCustom(["邮箱", "IdentityEmail"])
+                        let cIdPhone = pickCustom(["电话", "IdentityPhone"])
+                        let cIdAddr = pickCustom(["地址", "IdentityAddress"])
 
-                        if svType == "card" || !cCardNum.isEmpty {
+                        if svType == "card" || !cCardNum.isEmpty || !cCardHolder.isEmpty || !cCardExp.isEmpty || !cCardCvv.isEmpty {
                             item.type = .card
                             if item.cardNumber.isEmpty { item.cardNumber = cCardNum }
                             if item.cardName.isEmpty { item.cardName = cCardHolder }
@@ -1566,6 +1621,22 @@ final class VaultStore: ObservableObject {
                            let parsedOtp = try? SecureVaultCore.parseOtpauthUri(otpUri) {
                             item.otpSecret = parsedOtp.secret
                         }
+
+                        let consumedKeys: Set<String> = [
+                            "SecureVaultType", "otp",
+                            "卡号", "持卡人", "有效期", "CVV", "姓名", "邮箱", "电话", "地址",
+                            "CardNumber", "CardHolder", "CardExpiry", "CardCVV",
+                            "IdentityName", "IdentityEmail", "IdentityPhone", "IdentityAddress"
+                        ]
+                        var extraFields = item.customFields
+                        for (k, rawVal) in custom {
+                            if consumedKeys.contains(k) { continue }
+                            let valStr = (rawVal as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                            if !k.isEmpty && !valStr.isEmpty && extraFields[k] == nil {
+                                extraFields[k] = valStr
+                            }
+                        }
+                        item.customFields = extraFields
                     }
                     return item
                 }
@@ -1641,14 +1712,15 @@ final class VaultStore: ObservableObject {
                 }
                 return nil
             }
-            let titleIdx = idxOf(["name", "title", "名称", "标题"])
-            let urlIdx = idxOf(["url", "website", "uri", "login_uri", "网址"])
-            let userIdx = idxOf(["username", "login_username", "user", "账号", "用户名"])
-            let passIdx = idxOf(["password", "login_password", "密码"])
-            let noteIdx = idxOf(["note", "notes", "备注"])
-            let folderIdx = idxOf(["folder", "group", "分组", "文件夹"])
+            let titleIdx = idxOf(["name", "title", "service", "名称", "标题"])
+            let urlIdx = idxOf(["url", "website", "uri", "login_uri", "origin", "网址"])
+            let userIdx = idxOf(["username", "login_username", "user", "email", "账号", "用户名"])
+            let passIdx = idxOf(["password", "login_password", "pass", "密码"])
+            let noteIdx = idxOf(["note", "notes", "extra", "备注"])
+            let folderIdx = idxOf(["folder", "group", "grouping", "分组", "文件夹"])
 
             var parsedItems: [VaultItem] = []
+            var folderNameSet: Set<String> = []
             for row in rows.dropFirst() {
                 let get: (Int?) -> String = { i in
                     guard let i, i < row.count else { return "" }
@@ -1663,6 +1735,9 @@ final class VaultStore: ObservableObject {
                 }
                 guard !titleVal.isEmpty || !passVal.isEmpty else { continue }
                 let folderVal = VaultHelpers.normalizeFolderName(get(folderIdx))
+                if folderVal != VaultHelpers.defaultFolderKey {
+                    folderNameSet.insert(folderVal)
+                }
                 parsedItems.append(VaultItem(
                     id: UUID().uuidString,
                     type: .login,
@@ -1679,7 +1754,10 @@ final class VaultStore: ObservableObject {
             if parsedItems.isEmpty {
                 throw RustCoreError.message(t("未在文件中识别到有效凭证"))
             }
-            return ParsedImportResult(badge: "CSV", fileName: fileName, items: parsedItems, folders: [], standaloneTotps: [])
+            let parsedFolders = folderNameSet.sorted().map {
+                VaultFolderRecord(id: UUID().uuidString, name: $0, icon: "folder")
+            }
+            return ParsedImportResult(badge: "CSV", fileName: fileName, items: parsedItems, folders: parsedFolders, standaloneTotps: [])
         }.value
     }
 
@@ -1804,11 +1882,23 @@ final class VaultStore: ObservableObject {
             standaloneTotps = parsed.standaloneTotps
             addedCount = incoming.count
         case .skip:
-            let unique = incoming.filter { !existingKeys.contains("\($0.title)|\($0.username.isEmpty ? $0.cardNumber : $0.username)") }
-            let existingSecrets = Set(standaloneTotps.map { $0.secret.trimmingCharacters(in: .whitespacesAndNewlines).uppercased() })
-            let uniqueTotps = parsed.standaloneTotps.filter {
-                let norm = $0.secret.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
-                return !norm.isEmpty && !existingSecrets.contains(norm)
+            var seenItemKeys = existingKeys
+            var unique: [VaultItem] = []
+            for item in incoming {
+                let k = "\(item.title)|\(item.username.isEmpty ? item.cardNumber : item.username)"
+                if !seenItemKeys.contains(k) {
+                    seenItemKeys.insert(k)
+                    unique.append(item)
+                }
+            }
+            var seenSecrets = Set(standaloneTotps.map { $0.secret.trimmingCharacters(in: .whitespacesAndNewlines).uppercased() })
+            var uniqueTotps: [StandaloneTotp] = []
+            for tk in parsed.standaloneTotps {
+                let norm = tk.secret.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+                if !norm.isEmpty && !seenSecrets.contains(norm) {
+                    seenSecrets.insert(norm)
+                    uniqueTotps.append(tk)
+                }
             }
             if unique.isEmpty && uniqueTotps.isEmpty {
                 showToast(t("所有条目均已存在，无需重复导入"), warn: true)

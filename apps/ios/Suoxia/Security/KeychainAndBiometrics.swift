@@ -4,8 +4,33 @@ import LocalAuthentication
 import Security
 import UIKit
 
+enum BiometricAuthOutcome {
+    case success
+    case cancelled
+    case fallback
+    case lockedOut
+    case unavailable
+    case failed
+}
+
 enum KeychainAndBiometrics {
     private static let service = "app.suoxia.vault.keychain"
+    static let authStateChangedNotification = Notification.Name("SuoxiaBiometricAuthStateChanged")
+    private(set) static var isAuthenticating: Bool = false
+
+    private static func setAuthenticating(_ active: Bool) {
+        let update = {
+            if isAuthenticating != active {
+                isAuthenticating = active
+                NotificationCenter.default.post(name: authStateChangedNotification, object: nil)
+            }
+        }
+        if Thread.isMainThread {
+            update()
+        } else {
+            DispatchQueue.main.sync(execute: update)
+        }
+    }
 
     static var biometryType: LABiometryType {
         let context = LAContext()
@@ -14,15 +39,70 @@ enum KeychainAndBiometrics {
         return context.biometryType
     }
 
-    static func authenticate(reason: String = t("验证身份以解锁锁匣"), completion: @escaping (Bool) -> Void) {
+    static func hapticLight() {
+        DispatchQueue.main.async {
+            let gen = UIImpactFeedbackGenerator(style: .light)
+            gen.prepare()
+            gen.impactOccurred()
+        }
+    }
+
+    static func hapticSuccess() {
+        DispatchQueue.main.async {
+            let gen = UINotificationFeedbackGenerator()
+            gen.prepare()
+            gen.notificationOccurred(.success)
+        }
+    }
+
+    private static func mapLAError(_ error: Error?) -> BiometricAuthOutcome {
+        guard let nsErr = error as NSError?, nsErr.domain == LAErrorDomain,
+              let code = LAError.Code(rawValue: nsErr.code) else {
+            return .failed
+        }
+        switch code {
+        case .userCancel, .appCancel, .systemCancel:
+            return .cancelled
+        case .userFallback:
+            return .fallback
+        case .biometryLockout:
+            return .lockedOut
+        case .biometryNotAvailable, .biometryNotEnrolled, .passcodeNotSet:
+            return .unavailable
+        default:
+            return .failed
+        }
+    }
+
+    static func authenticateDetailed(
+        reason: String = t("验证身份以解锁锁匣"),
+        completion: @escaping (BiometricAuthOutcome) -> Void
+    ) {
         let context = LAContext()
         var error: NSError?
         guard context.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: &error) else {
-            DispatchQueue.main.async { completion(false) }
+            let outcome = mapLAError(error)
+            DispatchQueue.main.async {
+                completion(outcome == .failed ? .unavailable : outcome)
+            }
             return
         }
-        context.evaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, localizedReason: reason) { ok, _ in
-            DispatchQueue.main.async { completion(ok) }
+        setAuthenticating(true)
+        context.evaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, localizedReason: reason) { ok, evalError in
+            DispatchQueue.main.async {
+                setAuthenticating(false)
+                if ok {
+                    completion(.success)
+                } else {
+                    completion(mapLAError(evalError))
+                }
+            }
+        }
+    }
+
+    static func authenticate(reason: String = t("验证身份以解锁锁匣"), completion: @escaping (Bool) -> Void) {
+        authenticateDetailed(reason: reason) { outcome in
+            completion(outcome == .success)
         }
     }
 

@@ -26,157 +26,122 @@ struct TotpListView: View {
     }
 
     var body: some View {
-        ZStack(alignment: .bottomTrailing) {
-            VStack(spacing: 0) {
-                VStack(alignment: .leading, spacing: 10) {
+        VStack(spacing: 0) {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(alignment: .center) {
                     VStack(alignment: .leading, spacing: 3) {
                         Text(t("验证器"))
                             .font(.system(size: 22, weight: .bold))
                         Text(AppI18n.isChinese
                              ? "共 \(store.standaloneTotps.count) 个动态令牌"
-                             : "\(store.standaloneTotps.count) tokens")
+                             : "\(store.standaloneTotps.count) 2FA tokens")
                             .font(.system(size: 12))
                             .foregroundColor(.primary.opacity(0.55))
                     }
-
-                    SearchBarField(
-                        placeholder: t("搜索令牌名称或备注账号"),
-                        text: $store.totpSearch,
-                        isDark: store.isDark
-                    )
-                }
-                .padding(.horizontal, 16)
-                .padding(.top, 8)
-                .padding(.bottom, 10)
-
-                TimelineView(.periodic(from: .now, by: 1)) { _ in
-                    ScrollView(showsIndicators: false) {
-                        if store.standaloneTotps.isEmpty {
-                            VStack(spacing: 8) {
-                                Text(t("暂无动态令牌"))
-                                    .font(.system(size: 14, weight: .semibold))
-                                Text(t("点击右下角 + 扫描二维码或输入密钥，添加两步验证码。"))
-                                    .font(.system(size: 12))
-                                    .foregroundColor(.primary.opacity(0.55))
-                                    .multilineTextAlignment(.center)
-                            }
-                            .padding(.top, 64)
-                            .padding(.horizontal, 28)
-                        } else if filteredTokens.isEmpty {
-                            Text(t("未找到匹配的令牌"))
-                                .font(.system(size: 12))
-                                .foregroundColor(.primary.opacity(0.5))
-                                .padding(.top, 56)
-                        } else {
-                            LazyVStack(spacing: 10) {
-                                ForEach(filteredTokens) { token in
-                                    let res = (try? SecureVaultCore.generateTotp(secret: token.secret)) ?? (code: "------", remaining: 30, period: 30)
-                                    let urgent = res.remaining <= 5
-                                    let isSteam = token.secret.trimmingCharacters(in: .whitespacesAndNewlines).lowercased().hasPrefix("steam://")
-                                    HStack(spacing: 12) {
-                                        VStack(alignment: .leading, spacing: 3) {
-                                            HStack(spacing: 6) {
-                                                Text(token.issuer)
-                                                    .font(.system(size: 14, weight: .semibold))
-                                                    .lineLimit(1)
-                                                if isSteam {
-                                                    Text("Steam")
-                                                        .font(.system(size: 9.5, weight: .medium))
-                                                        .foregroundColor(AppTheme.brand)
-                                                        .padding(.horizontal, 5)
-                                                        .padding(.vertical, 1)
-                                                        .background(AppTheme.brand.opacity(0.14))
-                                                        .cornerRadius(4)
-                                                        .fixedSize()
-                                                }
-                                            }
-                                            Text(token.account.isEmpty ? t("动态令牌") : token.account)
-                                                .font(.system(size: 12))
-                                                .foregroundColor(.primary.opacity(0.55))
-                                                .lineLimit(1)
-                                            Text(VaultHelpers.formatTotpCode(res.code))
-                                                .font(.system(size: 24, weight: .bold, design: .monospaced))
-                                                .foregroundColor(urgent ? AppTheme.danger : AppTheme.brand)
-                                                .lineLimit(1)
-                                                .minimumScaleFactor(0.8)
-                                                .padding(.top, 2)
-                                        }
-                                        Spacer()
-                                        HStack(spacing: 8) {
-                                            ZStack {
-                                                Circle()
-                                                    .stroke(AppTheme.subtleBackground(store.isDark), lineWidth: 2.5)
-                                                Circle()
-                                                    .trim(from: 0, to: CGFloat(max(0, min(res.period, res.remaining))) / CGFloat(max(1, res.period)))
-                                                    .stroke(urgent ? AppTheme.danger : AppTheme.brand, style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
-                                                    .rotationEffect(.degrees(-90))
-                                                Text("\(res.remaining)s")
-                                                    .font(.system(size: 11, weight: .bold).monospacedDigit())
-                                                    .foregroundColor(urgent ? AppTheme.danger : AppTheme.brand)
-                                            }
-                                            .frame(width: 40, height: 40)
-                                            Button {
-                                                activeTotpSheet = .edit(token)
-                                            } label: {
-                                                Image(systemName: "pencil")
-                                                    .font(.system(size: 15))
-                                                    .foregroundColor(.primary.opacity(0.55))
-                                                    .frame(width: 32, height: 32)
-                                            }
-                                            .buttonStyle(.plain)
-                                            Button {
-                                                deleteTarget = token
-                                            } label: {
-                                                Image(systemName: "trash")
-                                                    .font(.system(size: 15))
-                                                    .foregroundColor(AppTheme.danger.opacity(0.75))
-                                                    .frame(width: 32, height: 32)
-                                            }
-                                            .buttonStyle(.plain)
-                                        }
-                                    }
-                                    .padding(16)
-                                    .background(AppTheme.cardBackground(store.isDark))
-                                    .cornerRadius(16)
-                                    .overlay(
-                                        RoundedRectangle(cornerRadius: 16)
-                                            .stroke(AppTheme.borderColor(store.isDark), lineWidth: 0.8)
-                                    )
-                                    .contentShape(Rectangle())
-                                    .onTapGesture {
-                                        guard !res.code.isEmpty && !res.code.hasPrefix("-") else {
-                                            store.showToast(t("密钥无效"), warn: true)
-                                            return
-                                        }
-                                        KeychainAndBiometrics.copySensitive(res.code)
-                                        store.showToast(t("已复制验证码"))
-                                    }
-                                }
-                            }
-                            .padding(.horizontal, 16)
-                            .padding(.bottom, store.navStyle == "floating" ? 148 : 84)
-                        }
+                    Spacer()
+                    Button {
+                        activeTotpSheet = .add
+                    } label: {
+                        Circle()
+                            .fill(AppTheme.brand.opacity(0.12))
+                            .frame(width: 36, height: 36)
+                            .overlay(
+                                Image(systemName: "plus")
+                                    .font(.system(size: 16, weight: .semibold))
+                                    .foregroundColor(AppTheme.brand)
+                            )
                     }
+                    .accessibilityLabel(t("添加动态令牌"))
                 }
-            }
-            .background(AppTheme.pageBackground(store.isDark).ignoresSafeArea())
 
-            // Floating Action Button (+)
-            Button {
-                activeTotpSheet = .add
-            } label: {
-                Image(systemName: "plus")
-                    .font(.system(size: 20, weight: .semibold))
-                    .foregroundColor(.white)
-                    .frame(width: 48, height: 48)
-                    .background(AppTheme.brand)
-                    .clipShape(Circle())
-                    .shadow(color: AppTheme.brand.opacity(0.32), radius: 10, y: 4)
+                SearchBarField(
+                    placeholder: t("搜索令牌名称或备注账号"),
+                    text: $store.totpSearch,
+                    isDark: store.isDark
+                )
             }
-            .padding(.trailing, 16)
-            .padding(.bottom, store.navStyle == "floating" ? 84 : 16)
-            .accessibilityLabel(t("添加动态令牌"))
+            .padding(.horizontal, 16)
+            .padding(.top, 8)
+            .padding(.bottom, 10)
+
+            if store.standaloneTotps.isEmpty {
+                VStack(spacing: 8) {
+                    Spacer()
+                    Text(t("暂无动态令牌"))
+                        .font(.system(size: 14, weight: .semibold))
+                    Text(t("点击右上角 + 扫码或手动添加"))
+                        .font(.system(size: 12))
+                        .foregroundColor(.primary.opacity(0.55))
+                        .multilineTextAlignment(.center)
+                    Spacer()
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .padding(.horizontal, 28)
+            } else if filteredTokens.isEmpty {
+                VStack {
+                    Spacer()
+                    Text(t("未找到匹配的动态令牌"))
+                        .font(.system(size: 12))
+                        .foregroundColor(.primary.opacity(0.5))
+                    Spacer()
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                List {
+                    ForEach(filteredTokens) { token in
+                        TotpTokenRowCard(
+                            token: token,
+                            isDark: store.isDark,
+                            onCopyCode: { code in
+                                guard !code.isEmpty && !code.hasPrefix("-") else {
+                                    store.showToast(t("密钥无效"), warn: true)
+                                    return
+                                }
+                                KeychainAndBiometrics.copySensitive(code)
+                                store.showToast(t("已复制验证码"))
+                            }
+                        )
+                        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                            Button(role: .destructive) {
+                                deleteTarget = token
+                            } label: {
+                                Label(t("删除"), systemImage: "trash")
+                            }
+                            Button {
+                                activeTotpSheet = .edit(token)
+                            } label: {
+                                Label(t("编辑"), systemImage: "pencil")
+                            }
+                            .tint(AppTheme.brand)
+                        }
+                        .contextMenu {
+                            Button {
+                                activeTotpSheet = .edit(token)
+                            } label: {
+                                Label(t("编辑"), systemImage: "pencil")
+                            }
+                            Button(role: .destructive) {
+                                deleteTarget = token
+                            } label: {
+                                Label(t("删除"), systemImage: "trash")
+                            }
+                        }
+                        .listRowInsets(EdgeInsets(top: 5, leading: 16, bottom: 5, trailing: 16))
+                        .listRowSeparator(.hidden)
+                        .listRowBackground(Color.clear)
+                    }
+
+                    Color.clear
+                        .frame(height: store.navStyle == "floating" ? 84 : 16)
+                        .listRowInsets(EdgeInsets())
+                        .listRowSeparator(.hidden)
+                        .listRowBackground(Color.clear)
+                }
+                .listStyle(.plain)
+                .svClearScrollBackground()
+            }
         }
+        .background(AppTheme.pageBackground(store.isDark).ignoresSafeArea())
         .sheet(item: $activeTotpSheet) { sheet in
             switch sheet {
             case .add:
@@ -203,6 +168,90 @@ struct TotpListView: View {
             }
         } message: {
             Text(t("移除后将无法再通过此令牌生成两步验证码，请确认对应平台已解绑。"))
+        }
+    }
+}
+
+// MARK: - TOTP Row Card (Isolated 1s TimelineView to prevent List swipeActions reset)
+
+private struct TotpTokenRowCard: View {
+    let token: StandaloneTotp
+    let isDark: Bool
+    let onCopyCode: (String) -> Void
+
+    var body: some View {
+        let isSteam = token.secret.trimmingCharacters(in: .whitespacesAndNewlines).lowercased().hasPrefix("steam://")
+        let trimmedAccount = token.account.trimmingCharacters(in: .whitespacesAndNewlines)
+        let showAccount = !trimmedAccount.isEmpty && trimmedAccount.lowercased() != token.issuer.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let initial = String((token.issuer.trimmingCharacters(in: .whitespaces).first ?? "T")).uppercased()
+
+        TimelineView(.periodic(from: .now, by: 1)) { _ in
+            let res = (try? SecureVaultCore.generateTotp(secret: token.secret)) ?? (code: "------", remaining: 30, period: 30)
+            let urgent = res.remaining <= 5
+            HStack(spacing: 12) {
+                RoundedRectangle(cornerRadius: 11, style: .continuous)
+                    .fill(AppTheme.brand.opacity(0.12))
+                    .frame(width: 38, height: 38)
+                    .overlay(
+                        Text(initial)
+                            .font(.system(size: 15, weight: .bold))
+                            .foregroundColor(AppTheme.brand)
+                    )
+
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(spacing: 6) {
+                        Text(token.issuer)
+                            .font(.system(size: 14, weight: .semibold))
+                            .lineLimit(1)
+                        if isSteam {
+                            Text("Steam")
+                                .font(.system(size: 9.5, weight: .medium))
+                                .foregroundColor(AppTheme.brand)
+                                .padding(.horizontal, 5)
+                                .padding(.vertical, 1)
+                                .background(AppTheme.brand.opacity(0.14))
+                                .cornerRadius(4)
+                                .fixedSize()
+                        }
+                        if showAccount {
+                            Text(trimmedAccount)
+                                .font(.system(size: 12))
+                                .foregroundColor(.primary.opacity(0.5))
+                                .lineLimit(1)
+                        }
+                    }
+                    Text(VaultHelpers.formatTotpCode(res.code))
+                        .font(.system(size: 22, weight: .bold, design: .monospaced))
+                        .foregroundColor(urgent ? AppTheme.danger : AppTheme.brand)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.85)
+                }
+                Spacer(minLength: 8)
+                ZStack {
+                    Circle()
+                        .stroke((urgent ? AppTheme.danger : AppTheme.brand).opacity(0.16), lineWidth: 2.5)
+                    Circle()
+                        .trim(from: 0, to: CGFloat(max(0, min(res.period, res.remaining))) / CGFloat(max(1, res.period)))
+                        .stroke(urgent ? AppTheme.danger : AppTheme.brand, style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
+                        .rotationEffect(.degrees(-90))
+                    Text("\(res.remaining)")
+                        .font(.system(size: 11, weight: .bold).monospacedDigit())
+                        .foregroundColor(urgent ? AppTheme.danger : AppTheme.brand)
+                }
+                .frame(width: 34, height: 34)
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 12)
+            .background(AppTheme.cardBackground(isDark))
+            .cornerRadius(16)
+            .overlay(
+                RoundedRectangle(cornerRadius: 16)
+                    .stroke(AppTheme.borderColor(isDark), lineWidth: 0.8)
+            )
+            .contentShape(Rectangle())
+            .onTapGesture {
+                onCopyCode(res.code)
+            }
         }
     }
 }
@@ -317,7 +366,7 @@ struct AddTotpSheet: View {
                         )
                         FormTextFieldBox(
                             label: t("动态密钥 *"),
-                            placeholder: t("输入服务商提供的两步验证密钥"),
+                            placeholder: t("输入两步验证密钥或粘贴二维码链接"),
                             text: $secret,
                             isDark: store.isDark,
                             isMonospace: true
@@ -347,7 +396,7 @@ struct AddTotpSheet: View {
                         shouldDismissAfterScan = true
                     }
                 } else {
-                    store.showToast(t("二维码格式不支持"), warn: true)
+                    store.showToast(t("无法识别该二维码，请扫描有效的两步验证二维码"), warn: true)
                 }
             }
         }

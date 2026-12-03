@@ -259,31 +259,60 @@ struct WebDavSheet: View {
                     }
 
                     if isOnboardingRestore {
-                        Button {
-                            Task {
-                                let ok = await store.restoreFromWebDav(
-                                    url: urlInput,
-                                    username: userInput,
-                                    webdavPassword: passInput,
-                                    masterPassword: masterPwdInput
-                                )
-                                if ok { dismiss() }
-                            }
-                        } label: {
-                            HStack(spacing: 8) {
-                                if store.webdavSyncing {
-                                    ProgressView().tint(.white)
+                        HStack(spacing: 10) {
+                            Button {
+                                Task {
+                                    await store.testWebDav(
+                                        url: urlInput,
+                                        username: userInput,
+                                        passwordInput: passInput
+                                    )
                                 }
-                                Text(t("连接并恢复"))
-                                    .font(.system(size: 14, weight: .semibold))
+                            } label: {
+                                HStack(spacing: 6) {
+                                    if store.webdavTesting {
+                                        ProgressView().tint(AppTheme.brand)
+                                    }
+                                    Text(store.webdavTesting ? t("测试中...") : t("测试连接"))
+                                        .font(.system(size: 13, weight: .semibold))
+                                }
+                                .foregroundColor(.primary)
+                                .frame(maxWidth: .infinity)
+                                .frame(height: 46)
+                                .background(AppTheme.cardBackground(store.isDark))
+                                .cornerRadius(14)
+                                .overlay(RoundedRectangle(cornerRadius: 14).stroke(AppTheme.borderColor(store.isDark), lineWidth: 0.8))
+                                .opacity(isBusy ? 0.55 : 1)
                             }
-                            .foregroundColor(.white)
-                            .frame(maxWidth: .infinity)
-                            .frame(height: 46)
-                            .background(AppTheme.brand)
-                            .cornerRadius(16)
+                            .disabled(isBusy)
+
+                            Button {
+                                Task {
+                                    let ok = await store.restoreFromWebDav(
+                                        url: urlInput,
+                                        username: userInput,
+                                        webdavPassword: passInput,
+                                        masterPassword: masterPwdInput
+                                    )
+                                    if ok { dismiss() }
+                                }
+                            } label: {
+                                HStack(spacing: 8) {
+                                    if store.webdavSyncing {
+                                        ProgressView().tint(.white)
+                                    }
+                                    Text(t("连接并恢复"))
+                                        .font(.system(size: 14, weight: .semibold))
+                                }
+                                .foregroundColor(.white)
+                                .frame(maxWidth: .infinity)
+                                .frame(height: 46)
+                                .background(AppTheme.brand)
+                                .cornerRadius(14)
+                                .opacity(isBusy ? 0.55 : 1)
+                            }
+                            .disabled(isBusy)
                         }
-                        .disabled(store.webdavSyncing)
                     } else {
                         // Event-Driven Auto Sync Toggle
                         HStack(spacing: 12) {
@@ -370,48 +399,53 @@ struct WebDavSheet: View {
                             .disabled(isBusy)
                         }
 
-                        Button {
-                            if hasUnsavedChanges {
-                                store.showToast(t("配置有修改，请先保存配置"), warn: true)
-                            } else {
-                                Task { await store.syncWebDavNow() }
-                            }
-                        } label: {
-                            HStack(spacing: 8) {
-                                if store.webdavSyncing {
-                                    ProgressView().tint(AppTheme.brand)
+                        HStack(spacing: 10) {
+                            Button {
+                                if hasUnsavedChanges {
+                                    store.showToast(t("配置有修改，请先保存配置"), warn: true)
+                                } else {
+                                    Task { await store.syncWebDavNow() }
                                 }
-                                Text(store.webdavSyncing ? t("同步中...") : t("立即同步"))
-                                    .font(.system(size: 13, weight: .semibold))
+                            } label: {
+                                HStack(spacing: 8) {
+                                    if store.webdavSyncing {
+                                        ProgressView().tint(AppTheme.brand)
+                                    }
+                                    Text(store.webdavSyncing ? t("同步中...") : t("立即同步"))
+                                        .font(.system(size: 13, weight: .semibold))
+                                }
+                                .foregroundColor(store.webdavConfigured ? AppTheme.brand : .primary.opacity(0.4))
+                                .frame(maxWidth: .infinity)
+                                .frame(height: 44)
+                                .background(store.webdavConfigured ? AppTheme.brand.opacity(0.1) : AppTheme.cardBackground(store.isDark))
+                                .cornerRadius(14)
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 14)
+                                        .stroke(store.webdavConfigured ? AppTheme.brand.opacity(0.3) : AppTheme.borderColor(store.isDark), lineWidth: 0.8)
+                                )
+                                .opacity(isBusy ? 0.55 : 1)
                             }
-                            .foregroundColor(store.webdavConfigured ? AppTheme.brand : .primary.opacity(0.4))
-                            .frame(maxWidth: .infinity)
-                            .frame(height: 44)
-                            .background(store.webdavConfigured ? AppTheme.brand.opacity(0.1) : AppTheme.cardBackground(store.isDark))
-                            .cornerRadius(14)
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 14)
-                                    .stroke(store.webdavConfigured ? AppTheme.brand.opacity(0.3) : AppTheme.borderColor(store.isDark), lineWidth: 0.8)
-                            )
-                            .opacity(isBusy ? 0.55 : 1)
-                        }
-                        .disabled(isBusy)
+                            .disabled(isBusy)
 
-                        if store.webdavConfigured {
-                            HStack {
-                                Spacer()
+                            if store.webdavConfigured {
                                 Button {
                                     confirmDisconnect = true
                                 } label: {
                                     Text(t("断开同步"))
-                                        .font(.system(size: 12, weight: .medium))
+                                        .font(.system(size: 13, weight: .semibold))
                                         .foregroundColor(AppTheme.danger)
+                                        .padding(.horizontal, 18)
+                                        .frame(height: 44)
+                                        .background(AppTheme.danger.opacity(0.1))
+                                        .cornerRadius(14)
+                                        .overlay(
+                                            RoundedRectangle(cornerRadius: 14)
+                                                .stroke(AppTheme.danger.opacity(0.28), lineWidth: 0.8)
+                                        )
                                         .opacity(isBusy ? 0.45 : 1)
                                 }
                                 .disabled(isBusy)
                             }
-                            .padding(.top, 4)
-                            .padding(.horizontal, 4)
                         }
                     }
                 }
@@ -870,25 +904,52 @@ struct ImportFlowSheet: View {
                             .padding(.horizontal, 16)
                             .padding(.vertical, 10)
                         }
+
+                        if parsed.items.count > 20 {
+                            InsetDivider(isDark: store.isDark)
+                            Text(AppI18n.isChinese
+                                 ? "仅预览前 20 条，其余 \(parsed.items.count - 20) 条将一并导入"
+                                 : "Showing first 20 items; remaining \(parsed.items.count - 20) will also be imported")
+                                .font(.system(size: 11))
+                                .foregroundColor(.primary.opacity(0.5))
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 10)
+                        }
                     }
                     .background(AppTheme.cardBackground(store.isDark))
                     .cornerRadius(16)
                     .overlay(RoundedRectangle(cornerRadius: 16).stroke(AppTheme.borderColor(store.isDark), lineWidth: 0.8))
 
-                    // Onboarding Master Password Setup (if no vault exists yet)
-                    if !store.hasVault {
+                    // Onboarding Master Password Setup (if no vault exists yet & no reusable >=8-char decrypt password)
+                    if !store.hasVault && filePassword.count < 8 {
+                        let pwdStrength: (text: String, color: Color) = {
+                            guard !newMasterPwd1.isEmpty else { return ("", .clear) }
+                            if newMasterPwd1.count < 10 { return (t("强度：偏弱"), AppTheme.danger) }
+                            var kinds = 0
+                            if newMasterPwd1.rangeOfCharacter(from: .lowercaseLetters) != nil { kinds += 1 }
+                            if newMasterPwd1.rangeOfCharacter(from: .uppercaseLetters) != nil { kinds += 1 }
+                            if newMasterPwd1.rangeOfCharacter(from: .decimalDigits) != nil { kinds += 1 }
+                            if newMasterPwd1.rangeOfCharacter(from: CharacterSet.alphanumerics.inverted) != nil { kinds += 1 }
+                            return (newMasterPwd1.count >= 14 && kinds >= 3)
+                                ? (t("强度：高"), AppTheme.emerald)
+                                : (t("强度：中等"), AppTheme.amber)
+                        }()
+                        let pwdMismatch = !newMasterPwd2.isEmpty && newMasterPwd1 != newMasterPwd2
+
                         VStack(alignment: .leading, spacing: 10) {
-                            Text(t("创建本地保险箱主密码"))
+                            Text(t("首次导入需要设置本机主密码以加密保存凭证"))
                                 .font(.system(size: 12, weight: .semibold))
                                 .foregroundColor(.primary.opacity(0.6))
                                 .padding(.horizontal, 4)
                             FormTextFieldBox(
-                                label: t("主密码（至少 8 位）"),
+                                label: t("设置本机主密码（至少 8 位）"),
                                 placeholder: t("输入高强度主密码"),
                                 text: $newMasterPwd1,
                                 isDark: store.isDark,
                                 isSecure: true,
-                                showEyeToggle: true
+                                showEyeToggle: true,
+                                trailingLabelText: pwdStrength.text.isEmpty ? nil : pwdStrength.text,
+                                trailingLabelColor: pwdStrength.color
                             )
                             FormTextFieldBox(
                                 label: t("确认主密码"),
@@ -896,13 +957,16 @@ struct ImportFlowSheet: View {
                                 text: $newMasterPwd2,
                                 isDark: store.isDark,
                                 isSecure: true,
-                                showEyeToggle: true
+                                showEyeToggle: true,
+                                borderHighlight: pwdMismatch ? AppTheme.danger : nil,
+                                trailingLabelText: newMasterPwd2.isEmpty ? nil : (pwdMismatch ? t("两次输入不一致") : t("✓ 一致")),
+                                trailingLabelColor: pwdMismatch ? AppTheme.danger : AppTheme.emerald
                             )
                         }
                     }
 
-                    // 3 Strategies (only shown when vault already exists)
-                    if store.hasVault {
+                    // 3 Strategies (only shown when vault already has items)
+                    if store.hasVault && !store.activeItems.isEmpty {
                         VStack(alignment: .leading, spacing: 6) {
                             Text(t("选择导入方式"))
                                 .font(.system(size: 12, weight: .semibold))
@@ -954,13 +1018,15 @@ struct ImportFlowSheet: View {
                 Rectangle().fill(AppTheme.dividerColor(store.isDark)).frame(height: 0.5)
                 Button {
                     if !store.hasVault {
-                        if newMasterPwd1.count < 8 {
-                            store.showToast(t("主密码至少 8 位"), warn: true)
-                            return
-                        }
-                        if newMasterPwd1 != newMasterPwd2 {
-                            store.showToast(t("两次密码输入不一致"), warn: true)
-                            return
+                        if filePassword.count < 8 {
+                            if newMasterPwd1.count < 8 {
+                                store.showToast(t("主密码至少 8 位"), warn: true)
+                                return
+                            }
+                            if newMasterPwd1 != newMasterPwd2 {
+                                store.showToast(t("两次密码输入不一致"), warn: true)
+                                return
+                            }
                         }
                         finishImport(parsed)
                     } else if strategy == .overwrite {
@@ -1055,8 +1121,8 @@ struct ImportFlowSheet: View {
     }
 
     private func finishImport(_ parsed: ParsedImportResult) {
-        let chosenStrategy: ImportStrategy = store.hasVault ? strategy : .merge
-        let newPwd: String? = store.hasVault ? nil : newMasterPwd1
+        let chosenStrategy: ImportStrategy = (store.hasVault && !store.activeItems.isEmpty) ? strategy : .merge
+        let newPwd: String? = store.hasVault ? nil : (filePassword.count >= 8 ? filePassword : newMasterPwd1)
         Task {
             let ok = await store.executeImport(
                 parsed: parsed,
