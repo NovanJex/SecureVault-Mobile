@@ -1,6 +1,12 @@
 import Foundation
 import SwiftUI
 
+enum ToastLevel: Equatable {
+    case success
+    case warning
+    case error
+}
+
 @MainActor
 final class VaultStore: ObservableObject {
     // MARK: - Navigation & Core Data
@@ -84,7 +90,7 @@ final class VaultStore: ObservableObject {
 
     // MARK: - Toast HUD
     @Published var toastMsg: String? = nil
-    @Published var toastWarn: Bool = false
+    @Published var toastLevel: ToastLevel = .success
 
     // MARK: - Private Storage & Sync Internals
     let dataDir: String
@@ -133,17 +139,32 @@ final class VaultStore: ObservableObject {
 
     // MARK: - Toast
 
-    func showToast(_ msg: String, warn: Bool = false) {
+    private static let errorToastKeywords: [String] = [
+        "失败", "不正确", "错误", "无效", "无法", "鉴权", "超时", "网络", "异常", "损坏", "不匹配",
+        "failed", "error", "invalid", "incorrect", "unable", "denied", "corrupt",
+    ]
+
+    func showToast(_ msg: String, warn: Bool = false, error: Bool = false) {
         let token = UUID()
         toastToken = token
-        withAnimation(.easeOut(duration: 0.2)) {
+        let level: ToastLevel
+        if error {
+            level = .error
+        } else if warn {
+            let lower = msg.lowercased()
+            let isErr = Self.errorToastKeywords.contains { lower.contains($0) }
+            level = isErr ? .error : .warning
+        } else {
+            level = .success
+        }
+        withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
             toastMsg = msg
-            toastWarn = warn
+            toastLevel = level
         }
         Task {
             try? await Task.sleep(nanoseconds: 2_300_000_000)
             if self.toastToken == token {
-                withAnimation(.easeIn(duration: 0.2)) {
+                withAnimation(.easeIn(duration: 0.18)) {
                     self.toastMsg = nil
                 }
             }

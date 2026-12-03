@@ -489,35 +489,62 @@ extension View {
         }
     }
 
-    func svToastOverlay(store: VaultStore, bottomPadding: CGFloat = 24) -> some View {
-        self.modifier(SvToastOverlayModifier(store: store, bottomPadding: bottomPadding))
+    func svToastOverlay(store: VaultStore, topPadding: CGFloat = 10) -> some View {
+        self.modifier(SvToastOverlayModifier(store: store, topPadding: topPadding))
     }
 }
 
 private struct SvToastOverlayModifier: ViewModifier {
     @ObservedObject var store: VaultStore
-    let bottomPadding: CGFloat
+    let topPadding: CGFloat
+
+    private var iconName: String {
+        switch store.toastLevel {
+        case .success: return "checkmark.circle.fill"
+        case .warning: return "exclamationmark.circle.fill"
+        case .error: return "xmark.circle.fill"
+        }
+    }
+
+    private var iconColor: Color {
+        switch store.toastLevel {
+        case .success: return Color(red: 52 / 255, green: 211 / 255, blue: 153 / 255)
+        case .warning: return Color(red: 251 / 255, green: 191 / 255, blue: 36 / 255)
+        case .error: return Color(red: 251 / 255, green: 113 / 255, blue: 133 / 255)
+        }
+    }
 
     func body(content: Content) -> some View {
-        ZStack(alignment: .bottom) {
+        ZStack(alignment: .top) {
             content
 
             if let msg = store.toastMsg {
                 HStack(spacing: 8) {
-                    Image(systemName: store.toastWarn ? "exclamationmark.circle.fill" : "checkmark.circle.fill")
-                        .foregroundColor(store.toastWarn ? .yellow : Color(red: 52 / 255, green: 211 / 255, blue: 153 / 255))
+                    Image(systemName: iconName)
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundColor(iconColor)
                     Text(msg)
-                        .font(.system(size: 12, weight: .medium))
+                        .font(.system(size: 13, weight: .medium))
                         .foregroundColor(.white)
+                        .lineLimit(2)
+                        .multilineTextAlignment(.leading)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
-                .padding(.horizontal, 16)
+                .padding(.leading, 14)
+                .padding(.trailing, 16)
                 .padding(.vertical, 10)
-                .background(Color.black.opacity(0.9))
+                .background(Color(red: 17 / 255, green: 24 / 255, blue: 39 / 255).opacity(0.92))
                 .clipShape(Capsule())
-                .shadow(color: Color.black.opacity(0.25), radius: 10, y: 4)
-                .padding(.bottom, bottomPadding)
+                .overlay(
+                    Capsule()
+                        .stroke(Color.white.opacity(0.14), lineWidth: 0.8)
+                )
+                .shadow(color: Color.black.opacity(0.24), radius: 14, x: 0, y: 6)
+                .padding(.horizontal, 24)
+                .padding(.top, topPadding)
                 .allowsHitTesting(false)
-                .transition(.opacity.combined(with: .move(edge: .bottom)))
+                .zIndex(999)
+                .transition(.opacity.combined(with: .move(edge: .top)).combined(with: .scale(scale: 0.94)))
             }
         }
     }

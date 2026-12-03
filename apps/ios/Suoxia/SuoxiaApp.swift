@@ -103,7 +103,7 @@ struct RootContainerView: View {
             }
             .animation(.easeOut(duration: 0.28), value: store.screen)
         }
-        .svToastOverlay(store: store, bottomPadding: 78)
+        .svToastOverlay(store: store, topPadding: 10)
         .simultaneousGesture(
             DragGesture(minimumDistance: 0)
                 .onChanged { _ in

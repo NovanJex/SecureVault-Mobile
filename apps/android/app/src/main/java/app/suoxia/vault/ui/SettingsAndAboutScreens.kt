@@ -13,7 +13,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.outlined.Code
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -23,12 +22,14 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.fragment.app.FragmentActivity
+import app.suoxia.vault.R
 import app.suoxia.vault.i18n.AppI18n
 import app.suoxia.vault.i18n.t
 import app.suoxia.vault.i18n.tf
@@ -1087,7 +1088,7 @@ fun AboutSheet(
                                     .background(Brush.linearGradient(listOf(SvIndigo, SvViolet))),
                                 contentAlignment = Alignment.Center
                             ) {
-                                Icon(Icons.Filled.Shield, null, tint = Color.White, modifier = Modifier.size(28.dp))
+                                Icon(painterResource(R.drawable.ic_brand_shield_lock), null, tint = Color.White, modifier = Modifier.size(28.dp))
                             }
                             Text(t("锁匣 · SecureVault"), fontSize = 16.sp, fontWeight = FontWeight.Bold, color = p.fg)
                             Text(t("本地加密密码管理器 · 手机与电脑加密同步"), fontSize = 12.sp, color = p.fg.copy(alpha = 0.55f), textAlign = TextAlign.Center)

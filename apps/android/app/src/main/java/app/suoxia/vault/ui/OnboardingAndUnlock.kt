@@ -26,9 +26,9 @@ import androidx.compose.material.icons.filled.Cloud
 import androidx.compose.material.icons.filled.Face
 import androidx.compose.material.icons.filled.Fingerprint
 import androidx.compose.material.icons.filled.Lock
-import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.outlined.CloudDownload
 import androidx.compose.material.icons.outlined.UploadFile
+import androidx.compose.material.icons.outlined.VerifiedUser
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -39,6 +39,7 @@ import androidx.compose.ui.draw.scale
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
@@ -46,6 +47,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.fragment.app.FragmentActivity
+import app.suoxia.vault.R
 import app.suoxia.vault.i18n.t
 import app.suoxia.vault.security.BiometricAndKeystoreManager
 import app.suoxia.vault.state.VaultViewModel
@@ -100,7 +102,7 @@ fun OnboardingScreen(
                         .background(Brush.linearGradient(listOf(SvIndigo, SvViolet))),
                     contentAlignment = Alignment.Center
                 ) {
-                    Icon(Icons.Filled.Shield, contentDescription = null, tint = Color.White, modifier = Modifier.size(28.dp))
+                    Icon(painterResource(R.drawable.ic_brand_shield_lock), contentDescription = null, tint = Color.White, modifier = Modifier.size(28.dp))
                 }
             }
             Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -615,7 +617,7 @@ fun UnlockScreen(
                             .background(Brush.linearGradient(listOf(SvIndigo, SvViolet))),
                         contentAlignment = Alignment.Center
                     ) {
-                        Icon(Icons.Filled.Shield, contentDescription = null, tint = Color.White, modifier = Modifier.size(27.dp))
+                        Icon(painterResource(R.drawable.ic_brand_shield_lock), contentDescription = null, tint = Color.White, modifier = Modifier.size(27.dp))
                     }
                 }
                 Column(
@@ -913,7 +915,7 @@ fun UnlockScreen(
                 horizontalArrangement = Arrangement.spacedBy(5.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Icon(Icons.Filled.Shield, contentDescription = null, tint = p.fg.copy(alpha = 0.45f), modifier = Modifier.size(12.dp))
+                Icon(Icons.Outlined.VerifiedUser, contentDescription = null, tint = p.fg.copy(alpha = 0.45f), modifier = Modifier.size(13.dp))
                 Text(t("本地数据已加密保护"), fontSize = 11.sp, color = p.fg.copy(alpha = 0.5f))
             }
         }
