@@ -4,47 +4,42 @@
 *.pyc
 *.swp
 .DS_Store
-.atom/
-.buildlog/
 .history
 .svn/
-migrate_working_dir/
 
-# IntelliJ / VSCode
+# IDEs & Editors
 *.iml
 *.ipr
 *.iws
 .idea/
 .vscode/
 
-# Flutter/Dart/Pub related
-**/doc/api/
-**/ios/Flutter/.last_build_id
-.dart_tool/
-.flutter-plugins
-.flutter-plugins-dependencies
-.packages
-.pub-cache/
-.pub/
-/build/
-
 # Local downloaded debug packages
 /dist_debug/
 
 # Rust build artifacts
-/rust/target/
 /core/rust/target/
 
-# Native app build artifacts (Android / iOS / HarmonyOS)
+# Android build artifacts & local secrets
 apps/android/.gradle/
 apps/android/build/
 apps/android/app/build/
 apps/android/app/.cxx/
 apps/android/app/src/main/jniLibs/
 apps/android/local.properties
+apps/android/key.properties
+apps/android/captures/
+*.jks
+*.keystore
+
+# iOS build artifacts & Xcode user state
 apps/ios/Libs/
 apps/ios/*.xcodeproj/
 apps/ios/build/
+**/DerivedData/
+**/xcuserdata/
+
+# HarmonyOS NEXT build artifacts & local DevEco state
 apps/harmonyos/.hvigor/
 apps/harmonyos/.clangd
 apps/harmonyos/.clang-tidy
@@ -56,48 +51,3 @@ apps/harmonyos/entry/.cxx/
 apps/harmonyos/entry/oh_modules/
 apps/harmonyos/entry/oh-package-lock.json5
 apps/harmonyos/entry/libs/
-
-# Android / iOS / HarmonyOS generated binaries
-**/android/**/gradle-wrapper.jar
-**/android/.gradle
-**/android/captures/
-**/android/gradlew
-**/android/gradlew.bat
-**/android/local.properties
-**/android/**/GeneratedPluginRegistrant.java
-**/android/key.properties
-*.jks
-**/ios/**/*.mode1v3
-**/ios/**/*.mode2v3
-**/ios/**/*.moved-aside
-**/ios/**/*.pbxuser
-**/ios/**/*.perspectivev3
-**/ios/**/*sync/
-**/ios/**/.sconsign.dblite
-**/ios/**/.tags*
-**/ios/**/.vagrant/
-**/ios/**/DerivedData/
-**/ios/**/Icon?
-**/ios/**/Pods/
-**/ios/**/.symlinks/
-**/ios/**/profile
-**/ios/**/xcuserdata
-**/ios/.generated/
-**/ios/Flutter/.last_build_id
-**/ios/Flutter/App.framework
-**/ios/Flutter/Flutter.framework
-**/ios/Flutter/Flutter.podspec
-**/ios/Flutter/Generated.xcconfig
-**/ios/Flutter/ephemeral/
-**/ios/Flutter/app.flx
-**/ios/Flutter/app.zip
-**/ios/Flutter/flutter_assets/
-**/ios/Flutter/flutter_export_environment.sh
-**/ios/ServiceDefinitions.json
-**/ios/Runner/GeneratedPluginRegistrant.*
-**/ohos/.hvigor/
-**/ohos/build/
-**/ohos/entry/build/
-**/ohos/oh_modules/
-**/ohos/entry/oh_modules/
-**/ohos/local.properties

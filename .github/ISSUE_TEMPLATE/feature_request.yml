@@ -1,0 +1,29 @@
+name: Feature Request / 功能建议
+description: Suggest an improvement or new feature / 提出新功能或体验优化建议
+labels: ["enhancement"]
+body:
+  - type: dropdown
+    id: platform
+    attributes:
+      label: Target Platform / 涉及平台
+      options:
+        - All Platforms (三端同步)
+        - HarmonyOS NEXT
+        - Android
+        - iOS
+    validations:
+      required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: Motivation / 需求背景
+      description: What problem does this solve or what workflow would it improve? / 想解决什么使用场景或痛点？
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed Solution / 期望方案
+      description: Describe how you envision this feature working. / 描述你期望的交互或功能形态。
+    validations:
+      required: true

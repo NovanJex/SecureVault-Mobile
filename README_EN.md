@@ -24,8 +24,21 @@
 </p>
 
 <p align="center">
-  📖 <a href="README.md">中文文档</a> · 📋 <a href="CHANGELOG.md">Changelog</a> · 🤝 <a href="CONTRIBUTING.md">Contributing</a> · 🖥️ <a href="https://github.com/NovanJex/SecureVault">Desktop Repo</a>
+  📖 <a href="README.md">中文文档</a> · 📋 <a href="CHANGELOG_EN.md">Changelog</a> · 🤝 <a href="CONTRIBUTING.md">Contributing</a> · 🖥️ <a href="https://github.com/NovanJex/SecureVault">Desktop Repo</a>
 </p>
+
+---
+
+## 📱 Screenshots
+
+<table>
+  <tr>
+    <td align="center"><img src="screenshots/mobile-vault.png" width="200" alt="Vault" /><br /><sub><b>Vault</b></sub></td>
+    <td align="center"><img src="screenshots/mobile-totp.png" width="200" alt="Authenticator" /><br /><sub><b>Authenticator</b></sub></td>
+    <td align="center"><img src="screenshots/mobile-generator.png" width="200" alt="Generator" /><br /><sub><b>Generator</b></sub></td>
+    <td align="center"><img src="screenshots/mobile-settings.png" width="200" alt="Preferences" /><br /><sub><b>Preferences</b></sub></td>
+  </tr>
+</table>
 
 ---
 
@@ -75,23 +88,25 @@ SecureVault Mobile is **100% format-compatible** with SecureVault Desktop (Windo
 - **🔑 App Lock & Auto-Lock**: Face, Fingerprint, and Pattern lock (with 3-step modify flow), plus background timeout & foreground idle quiet auto-lock.
 - **☁️ Zero-Knowledge WebDAV Sync**: Compatible with Nextcloud, Jianguoyun, NAS, Alist, etc.; silent offline retry for auto-sync, 3-way conflict resolution, and automatic re-encryption on remote master password adoption.
 - **📦 Multi-Format Import & Encrypted Export**: Encrypted JSON (with standalone 2FA), KeePass `.kdbx` (preserving templates & custom fields), and browser / Bitwarden `.csv` & `.json` (RFC 4180 multi-line & UTF-8 BOM support), with smart deduplication and automatic temp-file cleanup.
-- **🎨 Native Polish**: Follows OS locale (English / Chinese), `Auto (System) / Light / Dark` appearance, classic & floating nav styles on HarmonyOS, and manual GitHub Releases update checking.
+- **🎨 Native Polish**: Follows OS locale (English / Chinese), `Auto (System) / Light / Dark` appearance, classic & floating navigation bar styles, and manual GitHub Releases update checking.
 
 ---
 
 ## 🛠️ Tech Stack & Structure
 
 ```text
-securevault_app/
-├── .github/workflows/       # CI & Release pipelines (Rust, Android, iOS, HarmonyOS)
+SecureVault-Mobile/
+├── .github/                 # CI/Release workflow & Issue templates
 ├── core/rust/               # Shared Rust core (securevault_core)
 ├── apps/
 │   ├── harmonyos/           # HarmonyOS NEXT (ArkTS / ArkUI V2 + N-API)
 │   ├── android/             # Android (Kotlin / Jetpack Compose + JNI)
 │   └── ios/                 # iOS (Swift / SwiftUI + XcodeGen)
+├── screenshots/             # App screenshots
 ├── README.md / README_EN.md
-├── CHANGELOG.md
-└── CONTRIBUTING.md
+├── CHANGELOG.md / CHANGELOG_EN.md
+├── CONTRIBUTING.md / SECURITY.md
+└── LICENSE
 ```
 
 > 🛠️ Looking to build from source or contribute? See [CONTRIBUTING.md](CONTRIBUTING.md).

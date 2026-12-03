@@ -1,0 +1,48 @@
+name: Bug Report / 问题反馈
+description: Report a bug on HarmonyOS NEXT, Android, or iOS / 上报鸿蒙、安卓或 iOS 端的问题
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        > ⚠️ **隐私提醒 / Privacy Notice**: 请勿在 Issue 或截图中包含真实主密码、2FA 密钥、WebDAV 密码或个人敏感凭证。安全漏洞请通过邮件私密上报至 `NovanJex@gmail.com`。
+  - type: dropdown
+    id: platform
+    attributes:
+      label: Platform / 平台
+      options:
+        - HarmonyOS NEXT
+        - Android
+        - iOS
+        - Cross-Platform / Rust Core
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: App Version & OS Version / 应用版本与系统版本
+      placeholder: "e.g. v1.0.0 / HarmonyOS 5.0 / Android 15 / iOS 18.2"
+    validations:
+      required: true
+  - type: textarea
+    id: description
+    attributes:
+      label: Bug Description / 问题描述
+      description: Briefly describe what happened and what you expected. / 请简要描述现象与预期行为。
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to Reproduce / 复现步骤
+      placeholder: |
+        1. Open ...
+        2. Tap ...
+        3. Observe ...
+    validations:
+      required: true
+  - type: textarea
+    id: extra
+    attributes:
+      label: Screenshots or Logs (Redacted) / 脱敏截图或日志（可选）
+      description: Please redact any sensitive information before uploading. / 上传前请务必打码隐藏敏感信息。

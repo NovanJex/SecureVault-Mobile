@@ -29,6 +29,19 @@
 
 ---
 
+## 📱 界面预览
+
+<table>
+  <tr>
+    <td align="center"><img src="screenshots/mobile-vault.png" width="200" alt="保险箱" /><br /><sub><b>保险箱</b></sub></td>
+    <td align="center"><img src="screenshots/mobile-totp.png" width="200" alt="两步验证器" /><br /><sub><b>两步验证器</b></sub></td>
+    <td align="center"><img src="screenshots/mobile-generator.png" width="200" alt="密码生成器" /><br /><sub><b>密码生成器</b></sub></td>
+    <td align="center"><img src="screenshots/mobile-settings.png" width="200" alt="首选项" /><br /><sub><b>首选项</b></sub></td>
+  </tr>
+</table>
+
+---
+
 ## 📥 下载与安装
 
 前往 [Releases](https://github.com/NovanJex/SecureVault-Mobile/releases) 页面获取最新版本：
@@ -105,7 +118,7 @@
 ### 🎨 原生体验与通用设置
 - **外观模式** — 支持 `自动（跟随系统） / 浅色 / 深色` 三态，实时响应系统深浅色切换
 - **多语言自适应** — 跟随系统语言自动切换中文 / 英文
-- **双导航栏样式（HarmonyOS）** — 支持「经典」与「悬浮毛玻璃」两种底部导航栏风格
+- **双导航栏样式** — 支持「经典」与「悬浮毛玻璃」两种底部导航栏风格
 - **透明合规与版本检查** — 内置隐私政策、安全说明、开源许可与反馈入口，支持手动检查 GitHub Releases 新版本
 
 ---
@@ -124,9 +137,10 @@
 ## 📁 项目结构
 
 ```text
-securevault_app/
-├── .github/workflows/                 # 三端统一构建与 Release 流水线
-│   └── release.yml
+SecureVault-Mobile/
+├── .github/
+│   ├── ISSUE_TEMPLATE/                # 问题反馈与功能建议模板
+│   └── workflows/release.yml          # 三端统一构建与 Release 流水线
 ├── core/rust/                         # 共享 Rust 核心库 (securevault_core)
 │   ├── src/lib.rs                     # 加密、KDBX4、TOTP、WebDAV 与 C-ABI 导出
 │   ├── src/bip39_words.rs             # BIP39 2048 词库
@@ -140,9 +154,10 @@ securevault_app/
 │   └── ios/                           # iOS 原生工程 (com.novanjex.securevault)
 │       ├── project.yml                # XcodeGen 工程描述
 │       └── Suoxia/                    # SwiftUI 视图、VaultStore、Keychain、双语资源
+├── screenshots/                       # 应用界面预览图
 ├── README.md / README_EN.md
-├── CHANGELOG.md
-├── CONTRIBUTING.md
+├── CHANGELOG.md / CHANGELOG_EN.md
+├── CONTRIBUTING.md / SECURITY.md
 └── LICENSE
 ```
 
