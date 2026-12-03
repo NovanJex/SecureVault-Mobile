@@ -3,6 +3,8 @@
 //! Exposes both native Rust functions and a C-ABI JSON FFI (`sv_invoke` / `sv_free_string`)
 //! for Flutter (`dart:ffi` across Android, iOS, and HarmonyOS NEXT API 26).
 
+mod bip39_words;
+
 use aes_gcm::{
     aead::{Aead, KeyInit},
     Aes256Gcm, Nonce,
@@ -10,7 +12,7 @@ use aes_gcm::{
 use argon2::{Algorithm::Argon2id, Argon2, Params, Version};
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine};
 use pbkdf2::pbkdf2_hmac;
-use rand::RngCore;
+use rand::{seq::SliceRandom, Rng, RngCore};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::ffi::{CStr, CString};
@@ -187,17 +189,33 @@ pub fn read_export_file(path: &str) -> Result<String, String> {
 // 3. TOTP 两步验证码（RFC 6238，兼容 80-bit 短密钥）
 // ============================================================
 
+fn default_totp_period() -> u64 {
+    30
+}
+
 #[derive(Serialize, Deserialize, Debug, Clone)]
 pub struct TotpResponse {
     pub code: String,
     pub remaining: u64,
+    #[serde(default = "default_totp_period")]
+    pub period: u64,
+}
+
+fn strip_prefix_ascii_ci<'a>(s: &'a str, prefix: &str) -> Option<&'a str> {
+    let bytes = s.as_bytes();
+    let p = prefix.as_bytes();
+    if bytes.len() >= p.len() && bytes[..p.len()].eq_ignore_ascii_case(p) {
+        Some(&s[p.len()..])
+    } else {
+        None
+    }
 }
 
 pub fn normalize_totp_secret(secret: &str) -> String {
     secret
         .trim()
         .to_uppercase()
-        .replace([' ', '-', '\t'], "")
+        .replace([' ', '-', '\t', '\n', '\r'], "")
         .trim_end_matches('=')
         .to_string()
 }
@@ -214,10 +232,85 @@ fn url_encode(s: &str) -> String {
         .collect()
 }
 
+const STEAM_CHARS: &[u8; 26] = b"23456789BCDFGHJKMNPQRTVWXY";
+
+fn generate_steam_code_from_hmac(hmac: &[u8]) -> Result<String, String> {
+    if hmac.len() < 20 {
+        return Err("ERR_TOTP_GEN: invalid hmac length".to_string());
+    }
+    let offset = (hmac[19] & 0x0f) as usize;
+    let mut full_code = ((hmac[offset] as u32 & 0x7f) << 24)
+        | ((hmac[offset + 1] as u32 & 0xff) << 16)
+        | ((hmac[offset + 2] as u32 & 0xff) << 8)
+        | (hmac[offset + 3] as u32 & 0xff);
+    let mut out = String::with_capacity(5);
+    for _ in 0..5 {
+        out.push(STEAM_CHARS[(full_code % 26) as usize] as char);
+        full_code /= 26;
+    }
+    Ok(out)
+}
+
 pub fn generate_totp(secret: &str) -> Result<TotpResponse, String> {
     use totp_rs::{Algorithm, Secret, TOTP};
 
-    let normalized = normalize_totp_secret(secret);
+    let trimmed = secret.trim();
+    let mut is_steam = false;
+    let mut algo = Algorithm::SHA1;
+    let mut digits: usize = 6;
+    let mut period: u64 = 30;
+    let raw_secret: String;
+
+    if let Some(tail) = strip_prefix_ascii_ci(trimmed, "steam://") {
+        is_steam = true;
+        raw_secret = tail.split_once('?').map(|(s, _)| s).unwrap_or(tail).to_string();
+    } else if let Some(rest) = strip_prefix_ascii_ci(trimmed, "otpauth://totp/") {
+        let (_, query_part) = rest.split_once('?').unwrap_or((rest, ""));
+        let mut s_val = String::new();
+        let mut encoder = String::new();
+        for pair in query_part.split('&') {
+            if let Some((k, v)) = pair.split_once('=') {
+                let decoded = url_decode_simple(v);
+                match k.to_ascii_lowercase().as_str() {
+                    "secret" => s_val = decoded,
+                    "encoder" => encoder = decoded.trim().to_ascii_lowercase(),
+                    "algorithm" => {
+                        algo = match decoded.trim().to_ascii_uppercase().as_str() {
+                            "SHA256" => Algorithm::SHA256,
+                            "SHA512" => Algorithm::SHA512,
+                            _ => Algorithm::SHA1,
+                        };
+                    }
+                    "digits" => {
+                        if let Ok(d) = decoded.trim().parse::<usize>() {
+                            if d == 6 || d == 8 || d == 5 {
+                                digits = d;
+                            }
+                        }
+                    }
+                    "period" => {
+                        if let Ok(p) = decoded.trim().parse::<u64>() {
+                            if (10..=120).contains(&p) {
+                                period = p;
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        if encoder == "steam" || digits == 5 {
+            is_steam = true;
+            algo = Algorithm::SHA1;
+            digits = 6;
+            period = 30;
+        }
+        raw_secret = s_val;
+    } else {
+        raw_secret = trimmed.to_string();
+    }
+
+    let normalized = normalize_totp_secret(&raw_secret);
     if normalized.is_empty() {
         return Err("ERR_TOTP_EMPTY".to_string());
     }
@@ -225,13 +318,23 @@ pub fn generate_totp(secret: &str) -> Result<TotpResponse, String> {
     let bytes = secret_obj
         .to_bytes()
         .map_err(|e| format!("ERR_TOTP_KEY: {}", e))?;
-    let totp = TOTP::new_unchecked(Algorithm::SHA1, 6, 0, 30, bytes);
+    let totp = TOTP::new_unchecked(algo, digits, 0, period, bytes);
+    if is_steam {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_err(|e| format!("ERR_TOTP_GEN: {}", e))?
+            .as_secs();
+        let hmac = totp.sign(now);
+        let code = generate_steam_code_from_hmac(&hmac)?;
+        let remaining = period - (now % period);
+        return Ok(TotpResponse { code, remaining, period });
+    }
     let code = totp
         .generate_current()
         .map_err(|e| format!("ERR_TOTP_GEN: {}", e))?;
     let remaining = totp.ttl().unwrap_or(0);
 
-    Ok(TotpResponse { code, remaining })
+    Ok(TotpResponse { code, remaining, period })
 }
 
 // ============================================================
@@ -302,17 +405,23 @@ pub fn export_kdbx(path: &str, items_json: &str, password: &str) -> Result<(), S
         }
     }
 
-    const RESERVED: [&str; 10] = [
+    const RESERVED: [&str; 16] = [
         "Title",
         "UserName",
         "Password",
         "URL",
         "Notes",
         "SecureVaultFavorite",
+        "SecureVaultType",
         "otp",
+        "持卡人",
         "卡号",
         "有效期",
         "CVV",
+        "姓名",
+        "邮箱",
+        "电话",
+        "地址",
     ];
 
     for folder in folders {
@@ -351,7 +460,16 @@ pub fn export_kdbx(path: &str, items_json: &str, password: &str) -> Result<(), S
                 .insert("Notes".into(), Value::Unprotected(get_str(item, "notes")));
 
             let item_type = get_str(item, "type");
+            if !item_type.is_empty() {
+                entry
+                    .fields
+                    .insert("SecureVaultType".into(), Value::Unprotected(item_type.clone()));
+            }
             if item_type == "card" {
+                let cn = get_str(item, "cardName");
+                if !cn.is_empty() {
+                    entry.fields.insert("持卡人".into(), Value::Unprotected(cn));
+                }
                 entry.fields.insert(
                     "卡号".into(),
                     Value::Unprotected(get_str(item, "cardNumber")),
@@ -363,6 +481,23 @@ pub fn export_kdbx(path: &str, items_json: &str, password: &str) -> Result<(), S
                 entry
                     .fields
                     .insert("CVV".into(), Value::Unprotected(get_str(item, "cardCvv")));
+            } else if item_type == "identity" {
+                let i_name = get_str(item, "identityName");
+                let i_email = get_str(item, "identityEmail");
+                let i_phone = get_str(item, "identityPhone");
+                let i_addr = get_str(item, "identityAddress");
+                if !i_name.is_empty() {
+                    entry.fields.insert("姓名".into(), Value::Unprotected(i_name));
+                }
+                if !i_email.is_empty() {
+                    entry.fields.insert("邮箱".into(), Value::Unprotected(i_email));
+                }
+                if !i_phone.is_empty() {
+                    entry.fields.insert("电话".into(), Value::Unprotected(i_phone));
+                }
+                if !i_addr.is_empty() {
+                    entry.fields.insert("地址".into(), Value::Unprotected(i_addr));
+                }
             }
             if item
                 .get("isFavorite")
@@ -626,6 +761,7 @@ pub fn normalize_webdav_url(url: &str) -> Result<String, String> {
 
 fn webdav_client() -> Result<reqwest::blocking::Client, String> {
     reqwest::blocking::Client::builder()
+        .connect_timeout(std::time::Duration::from_secs(15))
         .timeout(std::time::Duration::from_secs(45))
         .build()
         .map_err(|e| format!("ERR_WEBDAV_CLIENT: {}", e))
@@ -712,14 +848,42 @@ pub fn webdav_upload(
         fs::read_to_string(&vault_path).map_err(|e| format!("ERR_STORAGE_READ: {}", e))?;
 
     let client = webdav_client()?;
-    let resp = client
+    let mut resp = client
         .put(&target)
         .basic_auth(username, Some(password))
         .header(reqwest::header::CONTENT_TYPE, "text/plain; charset=utf-8")
-        .body(content)
+        .body(content.clone())
         .send()
         .map_err(|e| format!("ERR_WEBDAV_NET: {}", e))?;
-    let code = resp.status().as_u16();
+    let mut code = resp.status().as_u16();
+    // RFC 4918: 409 Conflict (or 404 on some servers) indicates the parent folder does not exist yet.
+    // Attempt a standard WebDAV MKCOL on the parent directory and retry PUT once.
+    if code == 409 || code == 404 {
+        if let Some(slash_idx) = target.rfind('/') {
+            let parent_dir = &target[..=slash_idx];
+            if parent_dir.len() > "https://".len() {
+                if let Ok(mkcol_method) = reqwest::Method::from_bytes(b"MKCOL") {
+                    if let Ok(mk_resp) = client
+                        .request(mkcol_method, parent_dir)
+                        .basic_auth(username, Some(password))
+                        .send()
+                    {
+                        let mk_code = mk_resp.status().as_u16();
+                        if (200..=299).contains(&mk_code) || mk_code == 405 {
+                            resp = client
+                                .put(&target)
+                                .basic_auth(username, Some(password))
+                                .header(reqwest::header::CONTENT_TYPE, "text/plain; charset=utf-8")
+                                .body(content)
+                                .send()
+                                .map_err(|e| format!("ERR_WEBDAV_NET: {}", e))?;
+                            code = resp.status().as_u16();
+                        }
+                    }
+                }
+            }
+        }
+    }
     if !(200..=299).contains(&code) {
         return Err(map_webdav_status(code, "上传"));
     }
@@ -845,9 +1009,25 @@ fn url_decode_simple(s: &str) -> String {
 
 pub fn parse_otpauth_uri(uri: &str) -> Result<ParsedOtpUri, String> {
     let trimmed = uri.trim();
-    let rest = trimmed
-        .strip_prefix("otpauth://totp/")
-        .ok_or_else(|| "ERR_OTP_URI: 仅支持 otpauth://totp/ 格式二维码".to_string())?;
+    if let Some(raw_tail) = strip_prefix_ascii_ci(trimmed, "steam://") {
+        let secret_part = raw_tail.split_once('?').map(|(s, _)| s).unwrap_or(raw_tail);
+        let clean = normalize_totp_secret(&url_decode_simple(secret_part));
+        if clean.is_empty() {
+            return Err("ERR_OTP_NO_SECRET: Steam 令牌中未包含有效密钥".to_string());
+        }
+        totp_rs::Secret::Encoded(clean.clone())
+            .to_bytes()
+            .map_err(|e| format!("ERR_TOTP_KEY: {}", e))?;
+        return Ok(ParsedOtpUri {
+            issuer: "Steam".to_string(),
+            account: String::new(),
+            secret: format!("steam://{}", clean),
+        });
+    }
+    let rest = match strip_prefix_ascii_ci(trimmed, "otpauth://totp/") {
+        Some(r) => r,
+        None => return Err("ERR_OTP_URI: 仅支持 otpauth://totp/ 或 steam:// 格式二维码".to_string()),
+    };
     let (label_part, query_part) = rest.split_once('?').unwrap_or((rest, ""));
     let decoded_label = url_decode_simple(label_part);
     let (mut issuer, account) = match decoded_label.split_once(':') {
@@ -856,11 +1036,19 @@ pub fn parse_otpauth_uri(uri: &str) -> Result<ParsedOtpUri, String> {
     };
 
     let mut secret = String::new();
+    let mut encoder = String::new();
+    let mut digits = String::new();
+    let mut algorithm = String::new();
+    let mut period = String::new();
     for pair in query_part.split('&') {
         if let Some((k, v)) = pair.split_once('=') {
             match k.to_ascii_lowercase().as_str() {
-                "secret" => secret = url_decode_simple(v).trim().to_ascii_uppercase(),
+                "secret" => secret = normalize_totp_secret(&url_decode_simple(v)),
                 "issuer" if issuer.is_empty() => issuer = url_decode_simple(v).trim().to_string(),
+                "encoder" => encoder = url_decode_simple(v).trim().to_ascii_lowercase(),
+                "digits" => digits = url_decode_simple(v).trim().to_string(),
+                "algorithm" => algorithm = url_decode_simple(v).trim().to_ascii_uppercase(),
+                "period" => period = url_decode_simple(v).trim().to_string(),
                 _ => {}
             }
         }
@@ -868,8 +1056,35 @@ pub fn parse_otpauth_uri(uri: &str) -> Result<ParsedOtpUri, String> {
     if secret.is_empty() {
         return Err("ERR_OTP_NO_SECRET: 二维码中未包含有效密钥".to_string());
     }
+    totp_rs::Secret::Encoded(secret.clone())
+        .to_bytes()
+        .map_err(|e| format!("ERR_TOTP_KEY: {}", e))?;
     if issuer.is_empty() {
         issuer = if account.is_empty() { "两步验证".to_string() } else { account.clone() };
+    }
+    let is_steam = encoder == "steam" || (issuer.eq_ignore_ascii_case("steam") && digits == "5");
+    if is_steam {
+        secret = format!("steam://{}", secret);
+    } else {
+        let algo_norm = match algorithm.as_str() {
+            "SHA256" => "SHA256",
+            "SHA512" => "SHA512",
+            _ => "SHA1",
+        };
+        let digits_norm: usize = match digits.parse::<usize>().ok() {
+            Some(8) => 8,
+            _ => 6,
+        };
+        let period_norm: u64 = match period.parse::<u64>().ok() {
+            Some(p) if (10..=120).contains(&p) => p,
+            _ => 30,
+        };
+        if algo_norm != "SHA1" || digits_norm != 6 || period_norm != 30 {
+            secret = format!(
+                "otpauth://totp/?secret={}&algorithm={}&digits={}&period={}",
+                secret, algo_norm, digits_norm, period_norm
+            );
+        }
     }
     Ok(ParsedOtpUri { issuer, account, secret })
 }
@@ -881,44 +1096,47 @@ pub fn generate_random_password(
     numbers: bool,
     symbols: bool,
     exclude_ambiguous: bool,
-) -> String {
-    let mut pool = String::new();
+) -> Result<String, String> {
     let u = if exclude_ambiguous { "ABCDEFGHJKLMNPQRSTUVWXYZ" } else { "ABCDEFGHIJKLMNOPQRSTUVWXYZ" };
     let l = if exclude_ambiguous { "abcdefghijkmnopqrstuvwxyz" } else { "abcdefghijklmnopqrstuvwxyz" };
     let n = if exclude_ambiguous { "23456789" } else { "0123456789" };
     let s = "!@#$%^&*-_+=?";
-    if upper { pool.push_str(u); }
-    if lower { pool.push_str(l); }
-    if numbers { pool.push_str(n); }
-    if symbols { pool.push_str(s); }
-    if pool.is_empty() {
-        pool.push_str(l);
-        pool.push_str(n);
+
+    let mut sets: Vec<Vec<char>> = Vec::with_capacity(4);
+    if upper { sets.push(u.chars().collect()); }
+    if lower { sets.push(l.chars().collect()); }
+    if numbers { sets.push(n.chars().collect()); }
+    if symbols { sets.push(s.chars().collect()); }
+
+    if sets.is_empty() {
+        return Err("ERR_EMPTY_CHARSET: at least one character set must be enabled".to_string());
     }
-    let chars: Vec<char> = pool.chars().collect();
+
+    let pool: Vec<char> = sets.iter().flat_map(|set| set.iter().copied()).collect();
     let len = length.clamp(8, 64);
     let mut rng = rand::thread_rng();
-    (0..len)
-        .map(|_| {
-            let idx = (rng.next_u32() as usize) % chars.len();
-            chars[idx]
-        })
-        .collect()
+    let mut out: Vec<char> = Vec::with_capacity(len);
+
+    // Guarantee at least one character from each enabled set
+    for set in &sets {
+        let idx = rng.gen_range(0..set.len());
+        out.push(set[idx]);
+    }
+    while out.len() < len {
+        let idx = rng.gen_range(0..pool.len());
+        out.push(pool[idx]);
+    }
+    out.shuffle(&mut rng);
+    Ok(out.into_iter().collect())
 }
 
 pub fn generate_bip39_passphrase(words_count: usize, sep: &str, capitalize: bool) -> String {
-    const WORDS: &[&str] = &[
-        "abandon", "anchor", "arrow", "beacon", "bridge", "canyon", "cipher", "cloud",
-        "coral", "crystal", "dawn", "dragon", "echo", "ember", "falcon", "forest",
-        "frost", "glacier", "harbor", "horizon", "island", "jade", "lantern", "matrix",
-        "meadow", "nebula", "oasis", "orbit", "pebble", "phoenix", "prism", "quartz",
-        "raven", "river", "shield", "silver", "summit", "timber", "velvet", "zenith",
-    ];
+    let words = bip39_words::BIP39_WORDS;
     let count = words_count.clamp(3, 12);
     let mut rng = rand::thread_rng();
-    let picked: Vec<String> = (0..count)
-        .map(|_| {
-            let w = WORDS[(rng.next_u32() as usize) % WORDS.len()];
+    let picked: Vec<String> = words
+        .choose_multiple(&mut rng, count)
+        .map(|&w| {
             if capitalize {
                 let mut ch = w.chars();
                 match ch.next() {
@@ -1022,7 +1240,7 @@ fn dispatch_command(cmd: &str, args: &serde_json::Value) -> Result<serde_json::V
                 b("numbers", true),
                 b("symbols", true),
                 b("excludeAmbiguous", true),
-            );
+            )?;
             Ok(serde_json::Value::String(pwd))
         }
         "generate_bip39" => {
@@ -1057,9 +1275,12 @@ pub unsafe extern "C" fn sv_invoke(
     let parsed_args: serde_json::Value =
         serde_json::from_str(args_str).unwrap_or_else(|_| serde_json::json!({}));
 
-    let response = match dispatch_command(cmd, &parsed_args) {
-        Ok(data) => serde_json::json!({ "ok": true, "data": data }),
-        Err(err) => serde_json::json!({ "ok": false, "error": err }),
+    let response = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        dispatch_command(cmd, &parsed_args)
+    })) {
+        Ok(Ok(data)) => serde_json::json!({ "ok": true, "data": data }),
+        Ok(Err(err)) => serde_json::json!({ "ok": false, "error": err }),
+        Err(_) => serde_json::json!({ "ok": false, "error": "ERR_INTERNAL_PANIC" }),
     };
 
     let out_str = response.to_string();
@@ -1131,10 +1352,46 @@ mod tests {
         assert_eq!(parsed.account, "novanjex");
         assert_eq!(parsed.secret, "JBSWY3DPEHPK3PXP");
 
-        let pwd = generate_random_password(20, true, true, true, true, true);
+        let steam_uri = parse_otpauth_uri("otpauth://totp/Steam:novanjex?secret=JBSWY3DPEHPK3PXP&issuer=Steam&digits=5&encoder=steam").unwrap();
+        assert_eq!(steam_uri.issuer, "Steam");
+        assert_eq!(steam_uri.account, "novanjex");
+        assert_eq!(steam_uri.secret, "steam://JBSWY3DPEHPK3PXP");
+
+        let steam_direct = parse_otpauth_uri("steam://jbsw y3dp ehpk 3pxp").unwrap();
+        assert_eq!(steam_direct.issuer, "Steam");
+        assert_eq!(steam_direct.secret, "steam://JBSWY3DPEHPK3PXP");
+
+        let steam_code = generate_totp("steam://JBSWY3DPEHPK3PXP").unwrap();
+        assert_eq!(steam_code.code.len(), 5);
+        assert!(steam_code.code.bytes().all(|b| STEAM_CHARS.contains(&b)));
+        assert!(steam_code.remaining >= 1 && steam_code.remaining <= 30);
+
+        let pwd = generate_random_password(20, true, true, true, true, true).unwrap();
         assert_eq!(pwd.len(), 20);
         let phrase = generate_bip39_passphrase(5, "-", true);
         assert_eq!(phrase.split('-').count(), 5);
+    }
+
+    #[test]
+    fn test_generate_random_password_constraints() {
+        // All sets disabled must return an error instead of silently falling back
+        assert!(generate_random_password(16, false, false, false, false, true).is_err());
+
+        // Single set enabled must only contain characters from that set
+        let digits_only = generate_random_password(32, false, false, true, false, false).unwrap();
+        assert_eq!(digits_only.len(), 32);
+        assert!(digits_only.chars().all(|c| c.is_ascii_digit()));
+
+        // All sets enabled must guarantee at least one char from each set even at min length 8
+        for _ in 0..30 {
+            let p = generate_random_password(8, true, true, true, true, true).unwrap();
+            assert_eq!(p.len(), 8);
+            assert!(p.chars().any(|c| c.is_ascii_uppercase()));
+            assert!(p.chars().any(|c| c.is_ascii_lowercase()));
+            assert!(p.chars().any(|c| c.is_ascii_digit()));
+            assert!(p.chars().any(|c| "!@#$%^&*-_+=?".contains(c)));
+            assert!(!p.chars().any(|c| "0O1lI".contains(c)));
+        }
     }
 
     #[test]
@@ -1156,5 +1413,35 @@ mod tests {
             "https://dav.example.com/vault.enc"
         );
         assert!(normalize_webdav_url("http://192.168.1.2/dav/").is_err());
+    }
+
+    #[test]
+    fn test_totp_utf8_safety_and_non_default_params() {
+        // Non-ASCII UTF-8 input must never panic on prefix slicing
+        assert!(generate_totp("你好世界测试密钥").is_err());
+        assert!(parse_otpauth_uri("你好世界不是合法二维码地址").is_err());
+
+        // Multiline Base32 secret should normalize cleanly
+        let multiline = generate_totp("JBSW Y3DP\r\nEHPK 3PXP\n").unwrap();
+        assert_eq!(multiline.code.len(), 6);
+        assert_eq!(multiline.period, 30);
+
+        // Non-default SHA256 / 8-digit / 60s URI roundtrip
+        let uri = "otpauth://totp/Corp:alice?secret=JBSWY3DPEHPK3PXP&algorithm=SHA256&digits=8&period=60";
+        let parsed = parse_otpauth_uri(uri).unwrap();
+        assert_eq!(parsed.issuer, "Corp");
+        assert!(parsed.secret.starts_with("otpauth://totp/?"));
+        let res = generate_totp(&parsed.secret).unwrap();
+        assert_eq!(res.code.len(), 8);
+        assert_eq!(res.period, 60);
+        assert!(res.remaining <= 60);
+
+        // BIP39 wordlist must have >= 2048 unique words and no duplicate words in a passphrase
+        assert!(bip39_words::BIP39_WORDS.len() >= 2048);
+        let phrase = generate_bip39_passphrase(10, "-", true);
+        let parts: Vec<&str> = phrase.split('-').collect();
+        assert_eq!(parts.len(), 10);
+        let unique: std::collections::HashSet<&str> = parts.iter().copied().collect();
+        assert_eq!(unique.len(), 10);
     }
 }

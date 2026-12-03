@@ -25,6 +25,42 @@ final class VaultStore: ObservableObject {
     @Published var autoLock: AutoLockOption = .fiveMin
     @Published var privacyMask: Bool = true
     @Published var isDark: Bool = false
+    @Published var themePref: String = "system"
+    @Published var navStyle: String = "classic"
+    @Published var isDetailPresented: Bool = false
+    private var systemDark: Bool = false
+
+    var preferredColorScheme: ColorScheme? {
+        switch themePref {
+        case "dark": return .dark
+        case "light": return .light
+        default: return nil
+        }
+    }
+
+    func updateSystemDark(_ dark: Bool) {
+        systemDark = dark
+        applyResolvedTheme()
+    }
+
+    func setThemePreference(_ pref: String) {
+        themePref = pref
+        applyResolvedTheme()
+        saveMeta()
+    }
+
+    func setNavStylePreference(_ style: String) {
+        navStyle = (style == "floating") ? "floating" : "classic"
+        saveMeta()
+    }
+
+    private func applyResolvedTheme() {
+        switch themePref {
+        case "dark": isDark = true
+        case "light": isDark = false
+        default: isDark = systemDark
+        }
+    }
 
     // MARK: - WebDAV Sync State
     @Published var webdavConfigured: Bool = false
@@ -41,8 +77,9 @@ final class VaultStore: ObservableObject {
     // MARK: - Busy State (Off-Main KDF / KDBX)
     @Published var isBusy: Bool = false
 
-    // MARK: - Generator History (max 6)
-    @Published var genHistory: [String] = []
+    // MARK: - Generator History per mode (max 6 each)
+    @Published var genRandomHistory: [String] = []
+    @Published var genBip39History: [String] = []
 
     // MARK: - Toast HUD
     @Published var toastMsg: String? = nil
@@ -126,13 +163,26 @@ final class VaultStore: ObservableObject {
         bioFingerOn = (meta["bioFingerOn"] as? Bool) ?? true
         gestureOn = (meta["gestureOn"] as? Bool) ?? false
         gesturePattern = (meta["gesturePattern"] as? String) ?? ""
+        var upgradedLegacyGesture = false
+        if gesturePattern.count >= 4 && !KeychainAndBiometrics.isHashedGesturePattern(gesturePattern) {
+            gesturePattern = KeychainAndBiometrics.hashGesturePattern(gesturePattern)
+            upgradedLegacyGesture = true
+        }
         if let rawLock = meta["autoLock"] as? String, let opt = AutoLockOption(rawValue: rawLock) {
             autoLock = opt
         } else {
             autoLock = .fiveMin
         }
         privacyMask = (meta["privacyMask"] as? Bool) ?? true
-        isDark = (meta["isDark"] as? Bool) ?? false
+        if let savedPref = meta["themePref"] as? String, ["system", "light", "dark"].contains(savedPref) {
+            themePref = savedPref
+        } else if (meta["isDark"] as? Bool) == true {
+            themePref = "dark"
+        } else {
+            themePref = "system"
+        }
+        applyResolvedTheme()
+        navStyle = ((meta["navStyle"] as? String) == "floating") ? "floating" : "classic"
         webdavAutoSync = (meta["webdavAutoSync"] as? Bool) ?? true
         webdavLastSync = (meta["webdavLastSync"] as? String) ?? ""
         localDirty = (meta["localDirty"] as? Bool) ?? false
@@ -151,6 +201,10 @@ final class VaultStore: ObservableObject {
         let legacyCachedKey = (meta["cachedKeyB64"] as? String) ?? ""
         let keychainKey = KeychainAndBiometrics.loadKeychainValue(account: keychainMasterKeyAccount) ?? ""
         let availableKey = !keychainKey.isEmpty ? keychainKey : legacyCachedKey
+
+        if upgradedLegacyGesture {
+            saveMeta()
+        }
 
         if !requireUnlock && !availableKey.isEmpty {
             masterKeyB64 = availableKey
@@ -192,6 +246,8 @@ final class VaultStore: ObservableObject {
             "autoLock": autoLock.rawValue,
             "privacyMask": privacyMask,
             "isDark": isDark,
+            "themePref": themePref,
+            "navStyle": navStyle,
             "webdavConfigured": webdavConfigured,
             "webdavAutoSync": webdavAutoSync,
             "webdavLastSync": webdavLastSync,
@@ -216,6 +272,22 @@ final class VaultStore: ObservableObject {
 
     // MARK: - Scene Phase & Auto-Lock
 
+    private var lastActivityDate = Date()
+    var suppressNextAutoBio: Bool = false
+
+    func recordUserActivity() {
+        lastActivityDate = Date()
+    }
+
+    func checkForegroundIdleLock() {
+        guard screen == .home, requireUnlock else { return }
+        let limit = autoLock.seconds
+        guard limit > 0 else { return }
+        if Date().timeIntervalSince(lastActivityDate) >= limit {
+            lockNow(showMessage: true, customMessage: t("已自动锁定"), suppressAutoBio: true)
+        }
+    }
+
     func handleScenePhaseChange(_ newPhase: ScenePhase) {
         switch newPhase {
         case .background:
@@ -225,12 +297,13 @@ final class VaultStore: ObservableObject {
                 if requireUnlock, let bg = lastBackgroundDate {
                     let elapsed = Date().timeIntervalSince(bg)
                     if elapsed >= autoLock.seconds {
-                        lockNow(showMessage: false)
+                        lockNow(showMessage: false, suppressAutoBio: false)
                         lastBackgroundDate = nil
                         return
                     }
                 }
                 lastBackgroundDate = nil
+                recordUserActivity()
                 Task { await syncWebDavOnActive() }
             }
         default:
@@ -238,16 +311,22 @@ final class VaultStore: ObservableObject {
         }
     }
 
-    func lockNow(showMessage: Bool = true) {
+    func lockNow(showMessage: Bool = true, customMessage: String? = nil, suppressAutoBio: Bool = true) {
+        suppressNextAutoBio = suppressAutoBio
+        isDetailPresented = false
+        showWebdavConflictSheet = false
+        showRemotePasswordPrompt = false
         debounceUploadTask?.cancel()
         masterKeyB64 = ""
         items = []
         folders = []
         standaloneTotps = []
+        genRandomHistory = []
+        genBip39History = []
         rawPayloadExtras = [:]
         screen = .unlock
         if showMessage {
-            showToast(t("锁匣已锁定"))
+            showToast(customMessage ?? t("锁匣已锁定"))
         }
     }
 
@@ -339,7 +418,6 @@ final class VaultStore: ObservableObject {
         isBusy = false
 
         guard let result else {
-            showToast(t("主密码不正确"), warn: true)
             return false
         }
 
@@ -353,25 +431,42 @@ final class VaultStore: ObservableObject {
         loadWebDavConfigMetadata()
         saveMeta()
         screen = .home
-        showToast(t("锁匣已解锁"))
         Task { await syncWebDavOnActive() }
         return true
     }
 
+    func verifyGesturePattern(_ input: String) -> Bool {
+        guard !gesturePattern.isEmpty else { return false }
+        let matched = KeychainAndBiometrics.verifyGesturePattern(input, stored: gesturePattern)
+        if matched && !KeychainAndBiometrics.isHashedGesturePattern(gesturePattern) {
+            gesturePattern = KeychainAndBiometrics.hashGesturePattern(input)
+            saveMeta()
+        }
+        return matched
+    }
+
+    func setGesturePattern(_ rawPattern: String) {
+        gesturePattern = KeychainAndBiometrics.hashGesturePattern(rawPattern)
+        gestureOn = true
+        saveMeta()
+    }
+
     func unlockWithGesture(_ pattern: String) -> Bool {
-        guard pattern == gesturePattern else {
+        guard verifyGesturePattern(pattern) else {
             showToast(t("手势图案错误，请重试"), warn: true)
             return false
         }
-        return unlockUsingStoredKey(toast: t("手势验证通过"))
+        return unlockUsingStoredKey()
     }
 
-    func unlockWithBiometrics() {
+    func unlockWithBiometrics(onKeyUnavailable: (() -> Void)? = nil) {
         KeychainAndBiometrics.authenticate(reason: t("验证身份以解锁锁匣")) { [weak self] ok in
             guard let self else { return }
             Task { @MainActor in
                 if ok {
-                    _ = self.unlockUsingStoredKey(toast: t("生物识别验证通过"))
+                    if !self.unlockUsingStoredKey() {
+                        onKeyUnavailable?()
+                    }
                 } else {
                     self.showToast(t("生物识别验证失败"), warn: true)
                 }
@@ -379,7 +474,7 @@ final class VaultStore: ObservableObject {
         }
     }
 
-    private func unlockUsingStoredKey(toast: String) -> Bool {
+    private func unlockUsingStoredKey() -> Bool {
         if masterKeyB64.isEmpty, let kc = KeychainAndBiometrics.loadKeychainValue(account: keychainMasterKeyAccount) {
             masterKeyB64 = kc
         }
@@ -389,7 +484,6 @@ final class VaultStore: ObservableObject {
         }
         loadWebDavConfigMetadata()
         screen = .home
-        showToast(toast)
         Task { await syncWebDavOnActive() }
         return true
     }
@@ -417,6 +511,10 @@ final class VaultStore: ObservableObject {
         guard !isBusy else { return false }
         guard newPassword.count >= 8 else {
             showToast(t("主密码至少 8 位"), warn: true)
+            return false
+        }
+        guard newPassword != current else {
+            showToast(t("新主密码不能与当前主密码相同"), warn: true)
             return false
         }
         isBusy = true
@@ -467,7 +565,7 @@ final class VaultStore: ObservableObject {
 
             persistVault(markDirty: true)
             saveMeta()
-            showToast(t("主密码已更新"))
+            showToast(t("主密码已更新，下次解锁请使用新密码"))
             return true
         case .failure:
             showToast(t("创建失败"), warn: true)
@@ -563,6 +661,34 @@ final class VaultStore: ObservableObject {
         } else {
             standaloneTotps = []
         }
+        purgeExpiredTrashItems()
+    }
+
+    private func purgeExpiredTrashItems() {
+        let thirtyDaysSec: TimeInterval = 30 * 24 * 60 * 60
+        let now = Date()
+        let dfDate = DateFormatter()
+        dfDate.locale = Locale(identifier: "en_US_POSIX")
+        dfDate.dateFormat = "yyyy-MM-dd"
+        let dfIso = ISO8601DateFormatter()
+        var purged = 0
+        let kept = items.filter { item in
+            guard let del = item.deletedAt, !del.isEmpty else { return true }
+            let parsedDate: Date? = del.contains("T")
+                ? (dfIso.date(from: del) ?? dfDate.date(from: String(del.prefix(10))))
+                : dfDate.date(from: String(del.prefix(10)))
+            if let d = parsedDate, now.timeIntervalSince(d) >= thirtyDaysSec {
+                purged += 1
+                return false
+            }
+            return true
+        }
+        if purged > 0 {
+            items = kept
+            if !masterKeyB64.isEmpty {
+                persistVault(markDirty: true)
+            }
+        }
     }
 
     private func buildPayloadJSONString() -> String? {
@@ -650,6 +776,9 @@ final class VaultStore: ObservableObject {
                 PasswordHistoryEntry(password: current, changedAt: VaultHelpers.todayDateString()),
                 at: 0
             )
+            if items[idx].passwordHistory.count > 10 {
+                items[idx].passwordHistory = Array(items[idx].passwordHistory.prefix(10))
+            }
         }
         items[idx].password = oldPassword
         items[idx].strength = VaultHelpers.computePasswordStrength(oldPassword)
@@ -719,21 +848,74 @@ final class VaultStore: ObservableObject {
 
     // MARK: - Standalone 2FA
 
-    func addStandaloneTotp(issuer: String, account: String, secret: String, fromScan: Bool = false) {
-        let cleaned = secret.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !issuer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, !cleaned.isEmpty else {
+    @discardableResult
+    func addStandaloneTotp(issuer: String, account: String, secret: String, fromScan: Bool = false) -> Bool {
+        var iss = issuer.trimmingCharacters(in: .whitespacesAndNewlines)
+        var acc = account.trimmingCharacters(in: .whitespacesAndNewlines)
+        var cleaned = secret.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleaned.isEmpty else {
             showToast(t("请填写服务名称和密钥"), warn: true)
-            return
+            return false
+        }
+        let lowerSec = cleaned.lowercased()
+        if lowerSec.hasPrefix("otpauth://") || lowerSec.hasPrefix("steam://") {
+            guard let parsed = try? SecureVaultCore.parseOtpauthUri(cleaned), !parsed.secret.isEmpty else {
+                showToast(t("验证密钥格式无效"), warn: true)
+                return false
+            }
+            cleaned = parsed.secret
+            if iss.isEmpty { iss = parsed.issuer }
+            if acc.isEmpty { acc = parsed.account }
+        }
+        guard !iss.isEmpty else {
+            showToast(t("请填写服务名称和密钥"), warn: true)
+            return false
+        }
+        guard (try? SecureVaultCore.generateTotp(secret: cleaned)) != nil else {
+            showToast(t("验证密钥格式无效"), warn: true)
+            return false
+        }
+        let normNew = cleaned.uppercased().replacingOccurrences(of: "[\\s\\-=]", with: "", options: .regularExpression)
+        if standaloneTotps.contains(where: {
+            $0.secret.trimmingCharacters(in: .whitespacesAndNewlines)
+                .uppercased()
+                .replacingOccurrences(of: "[\\s\\-=]", with: "", options: .regularExpression) == normNew
+        }) {
+            showToast(t("该验证令牌已存在"), warn: true)
+            return false
         }
         let token = StandaloneTotp(
-            id: "t_\(Int(Date().timeIntervalSince1970 * 1000))",
-            issuer: issuer.trimmingCharacters(in: .whitespacesAndNewlines),
-            account: account.trimmingCharacters(in: .whitespacesAndNewlines),
+            id: "t_\(UUID().uuidString)",
+            issuer: iss,
+            account: acc,
             secret: cleaned
         )
         standaloneTotps.insert(token, at: 0)
         persistVault(markDirty: true)
         showToast(fromScan ? t("已扫码添加动态令牌") : t("已添加动态令牌"))
+        return true
+    }
+
+    @discardableResult
+    func updateStandaloneTotp(id: String, issuer: String, account: String, secret: String) -> Bool {
+        let iss = issuer.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleaned = secret.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !iss.isEmpty, !cleaned.isEmpty, (try? SecureVaultCore.generateTotp(secret: cleaned)) != nil else {
+            showToast(t("验证密钥格式无效"), warn: true)
+            return false
+        }
+        if let idx = standaloneTotps.firstIndex(where: { $0.id == id }) {
+            standaloneTotps[idx] = StandaloneTotp(
+                id: id,
+                issuer: iss,
+                account: account.trimmingCharacters(in: .whitespacesAndNewlines),
+                secret: cleaned
+            )
+            persistVault(markDirty: true)
+            showToast(t("已更新动态令牌"))
+            return true
+        }
+        return false
     }
 
     func deleteStandaloneTotp(id: String) {
@@ -744,16 +926,31 @@ final class VaultStore: ObservableObject {
 
     // MARK: - Generator History
 
-    func recordGeneratedPassword(_ pwd: String) {
-        guard !pwd.isEmpty else { return }
-        var next = genHistory.filter { $0 != pwd }
-        next.insert(pwd, at: 0)
-        if next.count > 6 { next = Array(next.prefix(6)) }
-        genHistory = next
+    func genHistory(for mode: String) -> [String] {
+        mode == "bip39" ? genBip39History : genRandomHistory
     }
 
-    func clearGenHistory() {
-        genHistory = []
+    func recordGeneratedPassword(_ pwd: String, mode: String) {
+        guard !pwd.isEmpty else { return }
+        if mode == "bip39" {
+            var next = genBip39History.filter { $0 != pwd }
+            next.insert(pwd, at: 0)
+            if next.count > 6 { next = Array(next.prefix(6)) }
+            genBip39History = next
+        } else {
+            var next = genRandomHistory.filter { $0 != pwd }
+            next.insert(pwd, at: 0)
+            if next.count > 6 { next = Array(next.prefix(6)) }
+            genRandomHistory = next
+        }
+    }
+
+    func clearGenHistory(mode: String) {
+        if mode == "bip39" {
+            genBip39History = []
+        } else {
+            genRandomHistory = []
+        }
         showToast(t("已清空生成记录"))
     }
 
@@ -783,10 +980,71 @@ final class VaultStore: ObservableObject {
         return stat.size != snap.size
     }
 
+    @Published var webdavTesting: Bool = false
+
+    private func isWebDavAuthError(_ err: Error) -> Bool {
+        let lower = err.localizedDescription.lowercased()
+        return lower.contains("err_webdav_auth") || lower.contains("http 401") || lower.contains("http 403")
+    }
+
+    private func formatWebDavError(_ err: Error, isDownload: Bool = false) -> String {
+        let lower = err.localizedDescription.lowercased()
+        if lower.contains("err_webdav_auth") || lower.contains("http 401") || lower.contains("http 403") {
+            return t("账号或应用专用密码错误，请检查授权信息")
+        }
+        if lower.contains("dns") || lower.contains("failed to lookup") || lower.contains("name or service not known") || lower.contains("no such host") {
+            return t("无法解析服务器域名，请检查地址是否正确")
+        }
+        if lower.contains("timed out") || lower.contains("timeout") {
+            return t("连接超时，请检查网络或服务器状态")
+        }
+        if lower.contains("certificate") || lower.contains("tls") || lower.contains("ssl") || lower.contains("handshake") {
+            return t("服务器 HTTPS 证书异常，无法建立安全连接")
+        }
+        if lower.contains("connection refused") || lower.contains("connection reset") || lower.contains("connect error") || lower.contains("error trying to connect") || lower.contains("client error (connect)") {
+            return t("无法连接到服务器，请确认地址与端口已开启")
+        }
+        if lower.contains("http 404") || lower.contains("err_webdav_not_found") {
+            return isDownload
+                ? t("云端未找到备份文件，请确认路径或先在其他设备上传")
+                : t("目标路径不存在，请先在网盘创建对应文件夹")
+        }
+        if lower.contains("http 405") || lower.contains("http 409") {
+            return t("目标文件夹不存在或无写入权限，请先在网盘创建目录")
+        }
+        if lower.contains("http 500") || lower.contains("http 502") || lower.contains("http 503") || lower.contains("http 504") {
+            return t("网盘服务器暂时不可用，请稍后重试")
+        }
+        if lower.contains("err_webdav_url") {
+            return t("服务器地址格式不正确，请使用 https:// 开头")
+        }
+        if lower.contains("err_webdav_empty") {
+            return t("本地保险箱尚未创建，无法上传")
+        }
+        if lower.contains("err_webdav_net") || lower.contains("error sending request") {
+            return t("网络连接失败，请检查网络与服务器地址")
+        }
+        return t("连接失败，请检查网络与配置")
+    }
+
+    private func formatSyncClock() -> String {
+        let fmt = DateFormatter()
+        fmt.dateFormat = "MM-dd HH:mm"
+        return fmt.string(from: Date())
+    }
+
+    func setWebDavAutoSync(_ on: Bool) {
+        webdavAutoSync = on
+        saveMeta()
+        showToast(on ? t("已开启自动同步") : t("已关闭自动同步"))
+        if on && webdavConfigured && localDirty {
+            Task { await self.performBidirectionalSync(manual: false) }
+        }
+    }
+
     private func updateSnapshot(_ stat: WebDavStat) {
         syncSnapshot = WebDavSyncSnapshot(etag: stat.etag, lastModified: stat.lastModified, size: stat.size)
-        let prefix = AppI18n.isChinese ? "今天 " : "Today "
-        webdavLastSync = "\(prefix)\(VaultHelpers.currentHHMM())"
+        webdavLastSync = formatSyncClock()
         saveMeta()
     }
 
@@ -802,17 +1060,17 @@ final class VaultStore: ObservableObject {
             showToast(t("请使用 https:// 开头的加密地址"), warn: true)
             return
         }
-        webdavSyncing = true
+        webdavTesting = true
         let result = await Task.detached(priority: .userInitiated) {
             Result { try SecureVaultCore.webdavTest(url: u, username: user, password: pass) }
         }.value
-        webdavSyncing = false
+        webdavTesting = false
 
         switch result {
-        case .success(let msg):
-            showToast(msg)
+        case .success:
+            showToast(t("连接测试成功"))
         case .failure(let err):
-            showToast(err.localizedDescription, warn: true)
+            showToast(formatWebDavError(err, isDownload: false), warn: true)
         }
     }
 
@@ -831,15 +1089,21 @@ final class VaultStore: ObservableObject {
         do {
             let passEnc = try SecureVaultCore.encryptVault(plaintext: pass, keyB64: masterKeyB64)
             try SecureVaultCore.saveWebdavConfig(dataDir: dataDir, url: u, username: user, passwordEnc: passEnc)
-            webdavUrl = SecureVaultCore.normalizeWebDavUrl(u)
+            let normalized = SecureVaultCore.normalizeWebDavUrl(u)
+            let urlChanged = !webdavUrl.isEmpty && normalized != webdavUrl
+            webdavUrl = normalized
             webdavUser = user
             webdavHasSavedPass = true
             webdavConfigured = true
+            if urlChanged {
+                syncSnapshot = nil
+                webdavLastSync = ""
+            }
             saveMeta()
             showToast(t("WebDAV 配置已加密保存"))
             return true
         } catch {
-            showToast(error.localizedDescription, warn: true)
+            showToast(formatWebDavError(error, isDownload: false), warn: true)
             return false
         }
     }
@@ -909,11 +1173,15 @@ final class VaultStore: ObservableObject {
                 localDirty = false
                 updateSnapshot(newStat)
             case .failure(let err):
-                showToast(err.localizedDescription, warn: true)
+                if isWebDavAuthError(err) {
+                    showToast(formatWebDavError(err, isDownload: false), warn: true)
+                }
             }
         case .failure(let err):
             webdavSyncing = false
-            showToast(err.localizedDescription, warn: true)
+            if isWebDavAuthError(err) {
+                showToast(formatWebDavError(err, isDownload: false), warn: true)
+            }
         }
     }
 
@@ -934,7 +1202,9 @@ final class VaultStore: ObservableObject {
         switch statRes {
         case .failure(let err):
             webdavSyncing = false
-            showToast(err.localizedDescription, warn: true)
+            if manual || isWebDavAuthError(err) {
+                showToast(formatWebDavError(err, isDownload: false), warn: true)
+            }
         case .success(let stat):
             let remoteChanged = hasRemoteChanged(stat)
             if !stat.exists {
@@ -949,7 +1219,9 @@ final class VaultStore: ObservableObject {
                     updateSnapshot(newStat)
                     if manual { showToast(t("已同步至云端")) }
                 case .failure(let err):
-                    showToast(err.localizedDescription, warn: true)
+                    if manual || isWebDavAuthError(err) {
+                        showToast(formatWebDavError(err, isDownload: false), warn: true)
+                    }
                 }
             } else if remoteChanged && localDirty {
                 webdavSyncing = false
@@ -963,7 +1235,9 @@ final class VaultStore: ObservableObject {
                 case .success(let dl):
                     applyDownloadedVault(dl, webdavPass: pass, showToastOnSuccess: manual)
                 case .failure(let err):
-                    showToast(err.localizedDescription, warn: true)
+                    if manual || isWebDavAuthError(err) {
+                        showToast(formatWebDavError(err, isDownload: true), warn: true)
+                    }
                 }
             } else if !remoteChanged && localDirty {
                 let upRes = await Task.detached(priority: .userInitiated) {
@@ -976,11 +1250,17 @@ final class VaultStore: ObservableObject {
                     updateSnapshot(newStat)
                     if manual { showToast(t("已同步至云端")) }
                 case .failure(let err):
-                    showToast(err.localizedDescription, warn: true)
+                    if manual || isWebDavAuthError(err) {
+                        showToast(formatWebDavError(err, isDownload: false), warn: true)
+                    }
                 }
             } else {
                 webdavSyncing = false
-                if manual { showToast(t("云端与本机已一致")) }
+                if manual {
+                    webdavLastSync = formatSyncClock()
+                    saveMeta()
+                    showToast(t("云端与本机已是最新"))
+                }
             }
         }
     }
@@ -1002,7 +1282,7 @@ final class VaultStore: ObservableObject {
             updateSnapshot(newStat)
             showToast(t("已用本机数据覆盖云端"))
         case .failure(let err):
-            showToast(err.localizedDescription, warn: true)
+            showToast(formatWebDavError(err, isDownload: false), warn: true)
         }
     }
 
@@ -1020,7 +1300,7 @@ final class VaultStore: ObservableObject {
         case .success(let dl):
             applyDownloadedVault(dl, webdavPass: pass, showToastOnSuccess: true)
         case .failure(let err):
-            showToast(err.localizedDescription, warn: true)
+            showToast(formatWebDavError(err, isDownload: true), warn: true)
         }
     }
 
@@ -1116,7 +1396,7 @@ final class VaultStore: ObservableObject {
 
         switch dlRes {
         case .failure(let err):
-            showToast(err.localizedDescription, warn: true)
+            showToast(formatWebDavError(err, isDownload: true), warn: true)
             return false
         case .success(let dl):
             let parsed = Self.splitVaultFileContent(dl.content)
@@ -1159,6 +1439,9 @@ final class VaultStore: ObservableObject {
         guard !masterKeyB64.isEmpty, !saltB64.isEmpty else {
             throw RustCoreError.message("Vault locked")
         }
+        guard !activeItems.isEmpty || !standaloneTotps.isEmpty else {
+            throw RustCoreError.message(t("当前保险箱暂无可导出的凭证"))
+        }
         let iso = ISO8601DateFormatter().string(from: Date())
         let plainObj: [String: Any] = [
             "version": "1.0.0",
@@ -1188,6 +1471,9 @@ final class VaultStore: ObservableObject {
 
     func buildKdbxExport(password: String) async throws -> Data {
         guard !isBusy else { throw RustCoreError.message("Busy") }
+        guard !activeItems.isEmpty || !standaloneTotps.isEmpty else {
+            throw RustCoreError.message(t("当前保险箱暂无可导出的凭证"))
+        }
         isBusy = true
         defer { isBusy = false }
 
@@ -1248,14 +1534,43 @@ final class VaultStore: ObservableObject {
                 let rawItems = (obj["items"] as? [[String: Any]]) ?? []
                 let parsedItems = rawItems.map { raw -> VaultItem in
                     var item = VaultItem.fromJSON(raw)
-                    // Extract otpauth:// from custom fields if present
-                    if item.otpSecret.isEmpty,
-                       let custom = raw["custom"] as? [String: Any],
-                       let otpUri = custom["otp"] as? String,
-                       let parsedOtp = try? SecureVaultCore.parseOtpauthUri(otpUri) {
-                        item.otpSecret = parsedOtp.secret
+                    if let custom = raw["custom"] as? [String: Any] {
+                        let svType = ((custom["SecureVaultType"] as? String) ?? "").lowercased()
+                        let cCardNum = (custom["CardNumber"] as? String) ?? ""
+                        let cCardHolder = (custom["CardHolder"] as? String) ?? ""
+                        let cCardExp = (custom["CardExpiry"] as? String) ?? ""
+                        let cCardCvv = (custom["CardCVV"] as? String) ?? ""
+                        let cIdName = (custom["IdentityName"] as? String) ?? ""
+                        let cIdEmail = (custom["IdentityEmail"] as? String) ?? ""
+                        let cIdPhone = (custom["IdentityPhone"] as? String) ?? ""
+                        let cIdAddr = (custom["IdentityAddress"] as? String) ?? ""
+
+                        if svType == "card" || !cCardNum.isEmpty {
+                            item.type = .card
+                            if item.cardNumber.isEmpty { item.cardNumber = cCardNum }
+                            if item.cardName.isEmpty { item.cardName = cCardHolder }
+                            if item.cardExpiry.isEmpty { item.cardExpiry = cCardExp }
+                            if item.cardCvv.isEmpty { item.cardCvv = cCardCvv }
+                        } else if svType == "identity" || !cIdName.isEmpty || !cIdEmail.isEmpty || !cIdPhone.isEmpty || !cIdAddr.isEmpty {
+                            item.type = .identity
+                            if item.identityName.isEmpty { item.identityName = cIdName }
+                            if item.identityEmail.isEmpty { item.identityEmail = cIdEmail }
+                            if item.identityPhone.isEmpty { item.identityPhone = cIdPhone }
+                            if item.identityAddress.isEmpty { item.identityAddress = cIdAddr }
+                        } else if svType == "note" || (item.username.isEmpty && item.password.isEmpty && item.url.isEmpty && !item.notes.isEmpty) {
+                            item.type = .note
+                        }
+
+                        if item.otpSecret.isEmpty,
+                           let otpUri = custom["otp"] as? String,
+                           let parsedOtp = try? SecureVaultCore.parseOtpauthUri(otpUri) {
+                            item.otpSecret = parsedOtp.secret
+                        }
                     }
                     return item
+                }
+                if parsedItems.isEmpty {
+                    throw RustCoreError.message(t("未在文件中识别到有效凭证"))
                 }
                 let folderNames = (obj["folders"] as? [String]) ?? []
                 let parsedFolders = folderNames.compactMap { name -> VaultFolderRecord? in
@@ -1265,8 +1580,9 @@ final class VaultStore: ObservableObject {
                 return ParsedImportResult(badge: "KeePass (.kdbx)", fileName: fileName, items: parsedItems, folders: parsedFolders, standaloneTotps: [])
             }
 
-            // 2. Read text content for JSON or CSV
-            let content = try SecureVaultCore.readExportFile(path: filePath)
+            // 2. Read text content for JSON or CSV (strip UTF-8 BOM if present)
+            let rawContent = try SecureVaultCore.readExportFile(path: filePath)
+            let content = rawContent.hasPrefix("\u{FEFF}") ? String(rawContent.dropFirst()) : rawContent
 
             // 3. Try JSON
             if let data = content.data(using: .utf8),
@@ -1299,9 +1615,17 @@ final class VaultStore: ObservableObject {
                           let pRoot = try? JSONSerialization.jsonObject(with: pData) as? [String: Any] else {
                         throw RustCoreError.message(t("文件解析失败"))
                     }
-                    return Self.parsePlainJsonObject(pRoot, badge: t("锁匣加密备份"), fileName: fileName)
+                    let parsed = Self.parsePlainJsonObject(pRoot, badge: t("锁匣加密备份"), fileName: fileName)
+                    if parsed.items.isEmpty && parsed.standaloneTotps.isEmpty {
+                        throw RustCoreError.message(t("未在文件中识别到有效凭证"))
+                    }
+                    return parsed
                 } else {
-                    return Self.parsePlainJsonObject(root, badge: "JSON", fileName: fileName)
+                    let parsed = Self.parsePlainJsonObject(root, badge: "JSON", fileName: fileName)
+                    if parsed.items.isEmpty && parsed.standaloneTotps.isEmpty {
+                        throw RustCoreError.message(t("未在文件中识别到有效凭证"))
+                    }
+                    return parsed
                 }
             }
 
@@ -1351,6 +1675,9 @@ final class VaultStore: ObservableObject {
                     updatedAt: VaultHelpers.currentUpdatedAtString(),
                     strength: VaultHelpers.computePasswordStrength(passVal)
                 ))
+            }
+            if parsedItems.isEmpty {
+                throw RustCoreError.message(t("未在文件中识别到有效凭证"))
             }
             return ParsedImportResult(badge: "CSV", fileName: fileName, items: parsedItems, folders: [], standaloneTotps: [])
         }.value
@@ -1478,16 +1805,28 @@ final class VaultStore: ObservableObject {
             addedCount = incoming.count
         case .skip:
             let unique = incoming.filter { !existingKeys.contains("\($0.title)|\($0.username.isEmpty ? $0.cardNumber : $0.username)") }
+            let existingSecrets = Set(standaloneTotps.map { $0.secret.trimmingCharacters(in: .whitespacesAndNewlines).uppercased() })
+            let uniqueTotps = parsed.standaloneTotps.filter {
+                let norm = $0.secret.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+                return !norm.isEmpty && !existingSecrets.contains(norm)
+            }
+            if unique.isEmpty && uniqueTotps.isEmpty {
+                showToast(t("所有条目均已存在，无需重复导入"), warn: true)
+                return false
+            }
             items.insert(contentsOf: unique, at: 0)
             addedCount = unique.count
-            for tk in parsed.standaloneTotps where !standaloneTotps.contains(where: { $0.secret == tk.secret }) {
-                standaloneTotps.append(tk)
-            }
+            standaloneTotps.append(contentsOf: uniqueTotps)
         case .merge:
             items.insert(contentsOf: incoming, at: 0)
             addedCount = incoming.count
-            for tk in parsed.standaloneTotps where !standaloneTotps.contains(where: { $0.secret == tk.secret }) {
-                standaloneTotps.append(tk)
+            var seenSecrets = Set(standaloneTotps.map { $0.secret.trimmingCharacters(in: .whitespacesAndNewlines).uppercased() })
+            for tk in parsed.standaloneTotps {
+                let norm = tk.secret.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+                if !norm.isEmpty && !seenSecrets.contains(norm) {
+                    seenSecrets.insert(norm)
+                    standaloneTotps.append(tk)
+                }
             }
         }
 

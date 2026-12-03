@@ -7,7 +7,7 @@ struct SuoxiaApp: App {
     var body: some Scene {
         WindowGroup {
             RootContainerView(store: store)
-                .preferredColorScheme(store.isDark ? .dark : .light)
+                .preferredColorScheme(store.preferredColorScheme)
         }
     }
 }
@@ -15,28 +15,51 @@ struct SuoxiaApp: App {
 struct RootContainerView: View {
     @ObservedObject var store: VaultStore
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.colorScheme) private var colorScheme
+    private let idleLockTimer = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
 
     var body: some View {
         ZStack(alignment: .bottom) {
-            switch store.screen {
-            case .onboarding:
-                OnboardingView(store: store)
-            case .unlock:
-                UnlockView(store: store)
-            case .home:
-                MainTabView(store: store)
+            ZStack {
+                switch store.screen {
+                case .onboarding:
+                    OnboardingView(store: store)
+                        .transition(.opacity)
+                case .unlock:
+                    UnlockView(store: store)
+                        .transition(
+                            .asymmetric(
+                                insertion: .opacity,
+                                removal: .opacity.combined(with: .scale(scale: 1.04))
+                            )
+                        )
+                case .home:
+                    MainTabView(store: store)
+                        .transition(
+                            .asymmetric(
+                                insertion: .opacity.combined(with: .scale(scale: 0.97)),
+                                removal: .opacity
+                            )
+                        )
+                }
             }
+            .animation(.easeOut(duration: 0.28), value: store.screen)
 
             // Background Privacy Blur Overlay
-            if store.privacyMask && scenePhase != .active {
+            if store.privacyMask && store.screen == .home && scenePhase != .active {
                 ZStack {
                     Rectangle()
                         .fill(.ultraThinMaterial)
                         .ignoresSafeArea()
-                    VStack(spacing: 10) {
-                        Image(systemName: "shield.fill")
-                            .font(.system(size: 40))
-                            .foregroundColor(AppTheme.brand)
+                    VStack(spacing: 14) {
+                        ZStack {
+                            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                                .fill(AppTheme.brand)
+                                .frame(width: 64, height: 64)
+                                .shadow(color: AppTheme.brand.opacity(0.28), radius: 12, y: 4)
+                            SuoxiaBrandShieldLockIcon(color: .white)
+                                .frame(width: 38, height: 38)
+                        }
                         Text(t("锁匣隐私保护中"))
                             .font(.subheadline.weight(.medium))
                             .foregroundColor(.secondary)
@@ -46,6 +69,32 @@ struct RootContainerView: View {
             }
         }
         .svToastOverlay(store: store, bottomPadding: 78)
+        .simultaneousGesture(
+            DragGesture(minimumDistance: 0)
+                .onChanged { _ in
+                    store.recordUserActivity()
+                }
+        )
+        .onReceive(idleLockTimer) { _ in
+            if scenePhase == .active {
+                store.checkForegroundIdleLock()
+            }
+        }
+        .onChange(of: store.screen) { newScreen in
+            if newScreen == .home {
+                store.recordUserActivity()
+            }
+        }
+        .onAppear {
+            if store.themePref == "system" {
+                store.updateSystemDark(colorScheme == .dark)
+            }
+        }
+        .onChange(of: colorScheme) { newScheme in
+            if store.themePref == "system" {
+                store.updateSystemDark(newScheme == .dark)
+            }
+        }
         .onChange(of: scenePhase) { newPhase in
             store.handleScenePhaseChange(newPhase)
         }
@@ -84,31 +133,172 @@ struct MainTabView: View {
     @ObservedObject var store: VaultStore
 
     var body: some View {
-        TabView(selection: $store.activeTab) {
-            VaultListView(store: store)
-                .tabItem {
-                    Label(HomeTab.vault.label, systemImage: store.activeTab == .vault ? "lock.fill" : "lock")
-                }
-                .tag(HomeTab.vault)
+        if store.navStyle == "floating" {
+            ZStack(alignment: .bottom) {
+                ZStack {
+                    VaultListView(store: store)
+                        .opacity(store.activeTab == .vault ? 1 : 0)
+                        .allowsHitTesting(store.activeTab == .vault)
+                        .zIndex(store.activeTab == .vault ? 1 : 0)
 
-            TotpListView(store: store)
-                .tabItem {
-                    Label(HomeTab.totp.label, systemImage: store.activeTab == .totp ? "checkmark.shield.fill" : "checkmark.shield")
-                }
-                .tag(HomeTab.totp)
+                    TotpListView(store: store)
+                        .opacity(store.activeTab == .totp ? 1 : 0)
+                        .allowsHitTesting(store.activeTab == .totp)
+                        .zIndex(store.activeTab == .totp ? 1 : 0)
 
-            GeneratorView(store: store)
-                .tabItem {
-                    Label(HomeTab.generator.label, systemImage: store.activeTab == .generator ? "key.fill" : "key")
-                }
-                .tag(HomeTab.generator)
+                    GeneratorView(store: store)
+                        .opacity(store.activeTab == .generator ? 1 : 0)
+                        .allowsHitTesting(store.activeTab == .generator)
+                        .zIndex(store.activeTab == .generator ? 1 : 0)
 
-            PreferencesView(store: store)
-                .tabItem {
-                    Label(HomeTab.settings.label, systemImage: store.activeTab == .settings ? "gearshape.fill" : "gearshape")
+                    PreferencesView(store: store)
+                        .opacity(store.activeTab == .settings ? 1 : 0)
+                        .allowsHitTesting(store.activeTab == .settings)
+                        .zIndex(store.activeTab == .settings ? 1 : 0)
                 }
-                .tag(HomeTab.settings)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+                floatingNavBar
+                    .offset(y: store.isDetailPresented ? 120 : 0)
+                    .opacity(store.isDetailPresented ? 0 : 1)
+                    .allowsHitTesting(!store.isDetailPresented)
+                    .animation(.easeInOut(duration: 0.22), value: store.isDetailPresented)
+            }
+            .ignoresSafeArea(.keyboard, edges: .bottom)
+            .tint(AppTheme.brand)
+        } else {
+            TabView(selection: $store.activeTab) {
+                VaultListView(store: store)
+                    .tabItem {
+                        Label(HomeTab.vault.label, systemImage: store.activeTab == .vault ? "lock.fill" : "lock")
+                    }
+                    .tag(HomeTab.vault)
+
+                TotpListView(store: store)
+                    .tabItem {
+                        Label(HomeTab.totp.label, systemImage: store.activeTab == .totp ? "checkmark.shield.fill" : "checkmark.shield")
+                    }
+                    .tag(HomeTab.totp)
+
+                GeneratorView(store: store)
+                    .tabItem {
+                        Label(HomeTab.generator.label, systemImage: store.activeTab == .generator ? "key.fill" : "key")
+                    }
+                    .tag(HomeTab.generator)
+
+                PreferencesView(store: store)
+                    .tabItem {
+                        Label(HomeTab.settings.label, systemImage: store.activeTab == .settings ? "gearshape.fill" : "gearshape")
+                    }
+                    .tag(HomeTab.settings)
+            }
+            .tint(AppTheme.brand)
         }
-        .tint(AppTheme.brand)
+    }
+
+    private var floatingNavBar: some View {
+        ZStack(alignment: .bottom) {
+            LinearGradient(
+                colors: store.isDark
+                    ? [Color(red: 11 / 255, green: 15 / 255, blue: 25 / 255).opacity(0), Color(red: 11 / 255, green: 15 / 255, blue: 25 / 255).opacity(0.45), Color(red: 11 / 255, green: 15 / 255, blue: 25 / 255).opacity(0.75)]
+                    : [Color(red: 242 / 255, green: 242 / 255, blue: 247 / 255).opacity(0), Color(red: 242 / 255, green: 242 / 255, blue: 247 / 255).opacity(0.42), Color(red: 242 / 255, green: 242 / 255, blue: 247 / 255).opacity(0.72)],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+            .frame(height: 82)
+            .allowsHitTesting(false)
+            .ignoresSafeArea(edges: .bottom)
+
+            HStack(spacing: 4) {
+                floatingTabButton(.vault, icon: "lock", activeIcon: "lock.fill")
+                floatingTabButton(.totp, icon: "checkmark.shield", activeIcon: "checkmark.shield.fill")
+                floatingTabButton(.generator, icon: "key", activeIcon: "key.fill")
+                floatingTabButton(.settings, icon: "gearshape", activeIcon: "gearshape.fill")
+            }
+            .padding(.horizontal, 6)
+            .padding(.vertical, 4)
+            .frame(height: 56)
+            .background(.ultraThinMaterial, in: Capsule())
+            .overlay(
+                Capsule()
+                    .stroke(
+                        store.isDark ? Color.white.opacity(0.16) : Color.white.opacity(0.75),
+                        lineWidth: 0.7
+                    )
+            )
+            .shadow(color: Color.black.opacity(store.isDark ? 0.34 : 0.10), radius: 14, y: 4)
+            .padding(.horizontal, 20)
+            .padding(.bottom, 6)
+        }
+    }
+
+    private func floatingTabButton(_ tab: HomeTab, icon: String, activeIcon: String) -> some View {
+        let selected = store.activeTab == tab
+        return Button {
+            store.activeTab = tab
+        } label: {
+            VStack(spacing: 2) {
+                Image(systemName: selected ? activeIcon : icon)
+                    .font(.system(size: 17, weight: selected ? .semibold : .regular))
+                Text(tab.label)
+                    .font(.system(size: 10, weight: selected ? .semibold : .regular))
+                    .lineLimit(1)
+            }
+            .foregroundColor(selected ? AppTheme.brand : .primary.opacity(0.50))
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(
+                Capsule()
+                    .fill(selected ? AppTheme.brand.opacity(store.isDark ? 0.22 : 0.12) : Color.clear)
+            )
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+struct SuoxiaBrandShieldLockIcon: View {
+    let color: Color
+
+    var body: some View {
+        GeometryReader { geo in
+            let s = min(geo.size.width, geo.size.height) / 64.0
+            let pt: (CGFloat, CGFloat) -> CGPoint = { x, y in
+                CGPoint(x: x * s, y: y * s)
+            }
+
+            ZStack {
+                Path { p in
+                    p.move(to: pt(32, 6))
+                    p.addLine(to: pt(54, 14.5))
+                    p.addLine(to: pt(54, 30.5))
+                    p.addCurve(to: pt(32, 58.5), control1: pt(54, 44.5), control2: pt(44.6, 54.4))
+                    p.addCurve(to: pt(10, 30.5), control1: pt(19.4, 54.4), control2: pt(10, 44.5))
+                    p.addLine(to: pt(10, 14.5))
+                    p.closeSubpath()
+                }
+                .stroke(color, style: StrokeStyle(lineWidth: 5.2 * s, lineJoin: .round))
+
+                Path { p in
+                    p.move(to: pt(26.8, 30.0))
+                    p.addLine(to: pt(26.8, 26.2))
+                    p.addCurve(to: pt(32, 20.8), control1: pt(26.8, 23.2), control2: pt(29.2, 20.8))
+                    p.addCurve(to: pt(37.2, 26.2), control1: pt(34.8, 20.8), control2: pt(37.2, 23.2))
+                    p.addLine(to: pt(37.2, 30.0))
+                }
+                .stroke(color, style: StrokeStyle(lineWidth: 3.8 * s, lineCap: .round))
+
+                Path { p in
+                    p.addRoundedRect(
+                        in: CGRect(x: 22.8 * s, y: 29.6 * s, width: 18.4 * s, height: 13.8 * s),
+                        cornerSize: CGSize(width: 2.8 * s, height: 2.8 * s)
+                    )
+                    p.addRoundedRect(
+                        in: CGRect(x: 27.2 * s, y: 34.1 * s, width: 9.6 * s, height: 4.8 * s),
+                        cornerSize: CGSize(width: 1.1 * s, height: 1.1 * s)
+                    )
+                }
+                .fill(color, style: FillStyle(eoFill: true))
+            }
+        }
     }
 }

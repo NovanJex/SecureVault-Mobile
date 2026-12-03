@@ -6,6 +6,8 @@ import android.content.ClipDescription
 import android.content.ClipboardManager
 import android.content.Context
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.os.PersistableBundle
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
@@ -17,6 +19,8 @@ import androidx.core.content.ContextCompat
 import androidx.fragment.app.FragmentActivity
 import app.suoxia.vault.i18n.t
 import java.security.KeyStore
+import java.security.MessageDigest
+import java.security.SecureRandom
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
@@ -76,6 +80,38 @@ object BiometricAndKeystoreManager {
         }.getOrNull()
     }
 
+    fun isHashedGesturePattern(stored: String): Boolean = stored.startsWith("gh1:")
+
+    fun hashGesturePattern(rawPattern: String): String {
+        if (rawPattern.isEmpty()) return ""
+        val salt = ByteArray(16)
+        SecureRandom().nextBytes(salt)
+        val saltHex = salt.joinToString("") { "%02x".format(it) }
+        val digest = MessageDigest.getInstance("SHA-256")
+            .digest("suoxia_gesture_v1:$saltHex:$rawPattern".toByteArray(Charsets.UTF_8))
+        val hashHex = digest.joinToString("") { "%02x".format(it) }
+        return "gh1:$saltHex:$hashHex"
+    }
+
+    fun verifyGesturePattern(input: String, stored: String): Boolean {
+        if (input.isEmpty() || stored.isEmpty()) return false
+        if (stored.startsWith("gh1:")) {
+            val parts = stored.split(":")
+            if (parts.size != 3 || parts[1].isEmpty() || parts[2].isEmpty()) return false
+            val expected = MessageDigest.getInstance("SHA-256")
+                .digest("suoxia_gesture_v1:${parts[1]}:$input".toByteArray(Charsets.UTF_8))
+            val actualHex = expected.joinToString("") { "%02x".format(it) }
+            return MessageDigest.isEqual(
+                actualHex.toByteArray(Charsets.UTF_8),
+                parts[2].toByteArray(Charsets.UTF_8)
+            )
+        }
+        return MessageDigest.isEqual(
+            input.toByteArray(Charsets.UTF_8),
+            stored.toByteArray(Charsets.UTF_8)
+        )
+    }
+
     fun setPrivacyScreen(activity: Activity, enabled: Boolean) {
         if (enabled) {
             activity.window.setFlags(
@@ -87,8 +123,12 @@ object BiometricAndKeystoreManager {
         }
     }
 
+    private val clipboardHandler = Handler(Looper.getMainLooper())
+    private var pendingClipboardClear: Runnable? = null
+
     fun copySensitive(context: Context, label: String, text: String) {
-        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        val appCtx = context.applicationContext
+        val cm = appCtx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
         val clip = ClipData.newPlainText(label, text)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             clip.description.extras = PersistableBundle().apply {
@@ -96,6 +136,22 @@ object BiometricAndKeystoreManager {
             }
         }
         cm.setPrimaryClip(clip)
+        pendingClipboardClear?.let { clipboardHandler.removeCallbacks(it) }
+        val clearTask = Runnable {
+            runCatching {
+                val current = cm.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.text?.toString()
+                if (current == text) {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                        cm.clearPrimaryClip()
+                    } else {
+                        cm.setPrimaryClip(ClipData.newPlainText("", ""))
+                    }
+                }
+            }
+            pendingClipboardClear = null
+        }
+        pendingClipboardClear = clearTask
+        clipboardHandler.postDelayed(clearTask, 60_000L)
     }
 
     fun authenticate(

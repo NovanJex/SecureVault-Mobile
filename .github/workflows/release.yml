@@ -52,11 +52,15 @@ jobs:
         env:
           ANDROID_NDK_HOME: ${{ env.ANDROID_HOME }}/ndk/27.1.12297006
           RUSTFLAGS: "-C link-arg=-Wl,-soname,libsecurevault_core.so"
-        run: gradle -p apps/android assembleDebug --stacktrace
+        run: |
+          gradle -p apps/android assembleDebug --stacktrace
+          VER="${GITHUB_REF_NAME#refs/tags/}"
+          mkdir -p apps/android/dist
+          cp apps/android/app/build/outputs/apk/debug/*.apk "apps/android/dist/SecureVault_${VER}_Android.apk"
       - uses: actions/upload-artifact@v4
         with:
           name: release-android-apk
-          path: apps/android/app/build/outputs/apk/debug/*.apk
+          path: apps/android/dist/SecureVault_*_Android.apk
 
   build-ios:
     name: Build iOS SwiftUI (Unsigned IPA)
@@ -93,11 +97,12 @@ jobs:
           mkdir -p apps/ios/dist/Payload
           cp -R apps/ios/build/Build/Products/Release-iphoneos/Suoxia.app apps/ios/dist/Payload/
           cd apps/ios/dist
-          zip -qry SecureVault-iOS-Unsigned.ipa Payload
+          VER="${GITHUB_REF_NAME#refs/tags/}"
+          zip -qry "SecureVault_${VER}_iOS_Unsigned.ipa" Payload
       - uses: actions/upload-artifact@v4
         with:
           name: release-ios-ipa
-          path: apps/ios/dist/SecureVault-iOS-Unsigned.ipa
+          path: apps/ios/dist/SecureVault_*_iOS_Unsigned.ipa
 
   build-harmonyos:
     name: Build HarmonyOS NEXT Unsigned HAP
@@ -140,10 +145,13 @@ jobs:
         run: |
           ohpm install --all
           hvigorw assembleHap --mode module -p product=default -p buildMode=release --no-daemon
+          VER="${GITHUB_REF_NAME#refs/tags/}"
+          mkdir -p dist
+          cp entry/build/default/outputs/default/*.hap "dist/SecureVault_${VER}_HarmonyOS_Unsigned.hap"
       - uses: actions/upload-artifact@v4
         with:
           name: release-harmonyos-hap
-          path: apps/harmonyos/entry/build/default/outputs/default/*.hap
+          path: apps/harmonyos/dist/SecureVault_*_HarmonyOS_Unsigned.hap
 
   publish-release:
     name: Publish GitHub Release

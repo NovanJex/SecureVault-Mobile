@@ -30,7 +30,9 @@ import app.suoxia.vault.i18n.t
 import com.google.mlkit.vision.barcode.BarcodeScanning
 import com.google.mlkit.vision.common.InputImage
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 
+@androidx.annotation.OptIn(androidx.camera.core.ExperimentalGetImage::class)
 @Composable
 fun QrScannerScreen(
     onScanned: (String) -> Unit,
@@ -42,13 +44,13 @@ fun QrScannerScreen(
     val lifecycleOwner = LocalLifecycleOwner.current
     val executor = remember { Executors.newSingleThreadExecutor() }
     val scanner = remember { BarcodeScanning.getClient() }
-    val handled = remember { mutableStateOf(false) }
-    val disposed = remember { mutableStateOf(false) }
+    val handled = remember { AtomicBoolean(false) }
+    val disposed = remember { AtomicBoolean(false) }
     val cameraProviderRef = remember { mutableStateOf<ProcessCameraProvider?>(null) }
 
     DisposableEffect(Unit) {
         onDispose {
-            disposed.value = true
+            disposed.set(true)
             runCatching { cameraProviderRef.value?.unbindAll() }
             cameraProviderRef.value = null
             executor.shutdown()
@@ -62,7 +64,7 @@ fun QrScannerScreen(
                 val previewView = PreviewView(ctx)
                 val future = ProcessCameraProvider.getInstance(ctx)
                 future.addListener({
-                    if (disposed.value) return@addListener
+                    if (disposed.get()) return@addListener
                     try {
                         val provider = future.get()
                         cameraProviderRef.value = provider
@@ -76,13 +78,12 @@ fun QrScannerScreen(
                             .build()
                         analysis.setAnalyzer(executor) { proxy ->
                             val mediaImage = proxy.image
-                            if (mediaImage != null && !handled.value && !disposed.value) {
+                            if (mediaImage != null && !handled.get() && !disposed.get()) {
                                 val img = InputImage.fromMediaImage(mediaImage, proxy.imageInfo.rotationDegrees)
                                 scanner.process(img)
                                     .addOnSuccessListener { codes ->
                                         val hit = codes.firstOrNull()?.rawValue
-                                        if (!hit.isNullOrBlank() && !handled.value && !disposed.value) {
-                                            handled.value = true
+                                        if (!hit.isNullOrBlank() && !disposed.get() && handled.compareAndSet(false, true)) {
                                             onScanned(hit)
                                         }
                                     }

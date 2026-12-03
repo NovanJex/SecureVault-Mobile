@@ -80,6 +80,78 @@ struct CredentialDetailView: View {
                             .overlay(RoundedRectangle(cornerRadius: 16).stroke(AppTheme.borderColor(store.isDark), lineWidth: 0.8))
                         }
 
+                        // Expiry Date Card
+                        if !it.expiresAt.isEmpty {
+                            let expBadge = VaultHelpers.expiryBadge(for: it.expiresAt)
+                            HStack {
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text(t("到期提醒"))
+                                        .font(.system(size: 12))
+                                        .foregroundColor(.primary.opacity(0.55))
+                                    Text(it.expiresAt)
+                                        .font(.system(size: 14, weight: .semibold, design: .monospaced))
+                                }
+                                Spacer()
+                                if expBadge.show {
+                                    let col = expBadge.expired ? AppTheme.danger : AppTheme.amber
+                                    Text(expBadge.label)
+                                        .font(.system(size: 11, weight: .semibold))
+                                        .foregroundColor(col)
+                                        .padding(.horizontal, 8)
+                                        .padding(.vertical, 3)
+                                        .background(col.opacity(0.13))
+                                        .cornerRadius(8)
+                                }
+                            }
+                            .padding(16)
+                            .background(AppTheme.cardBackground(store.isDark))
+                            .cornerRadius(16)
+                            .overlay(RoundedRectangle(cornerRadius: 16).stroke(AppTheme.borderColor(store.isDark), lineWidth: 0.8))
+                        }
+
+                        // Custom Fields Card
+                        if !it.customFields.isEmpty {
+                            VStack(spacing: 0) {
+                                HStack {
+                                    Text(t("自定义字段"))
+                                        .font(.system(size: 12, weight: .semibold))
+                                        .foregroundColor(.primary.opacity(0.6))
+                                    Spacer()
+                                }
+                                .padding(.horizontal, 16)
+                                .padding(.vertical, 10)
+
+                                ForEach(it.customFields.keys.sorted(), id: \.self) { cfKey in
+                                    let cfVal = it.customFields[cfKey] ?? ""
+                                    InsetDivider(isDark: store.isDark)
+                                    HStack(spacing: 8) {
+                                        VStack(alignment: .leading, spacing: 3) {
+                                            Text(cfKey)
+                                                .font(.system(size: 12))
+                                                .foregroundColor(.primary.opacity(0.55))
+                                            Text(cfVal.isEmpty ? "-" : cfVal)
+                                                .font(.system(size: 14, weight: .medium))
+                                                .lineLimit(2)
+                                        }
+                                        Spacer()
+                                        if !cfVal.isEmpty {
+                                            Button(t("复制")) {
+                                                KeychainAndBiometrics.copySensitive(cfVal)
+                                                store.showToast(t("已复制"))
+                                            }
+                                            .font(.system(size: 12, weight: .semibold))
+                                            .foregroundColor(AppTheme.brand)
+                                        }
+                                    }
+                                    .padding(.horizontal, 16)
+                                    .padding(.vertical, 12)
+                                }
+                            }
+                            .background(AppTheme.cardBackground(store.isDark))
+                            .cornerRadius(16)
+                            .overlay(RoundedRectangle(cornerRadius: 16).stroke(AppTheme.borderColor(store.isDark), lineWidth: 0.8))
+                        }
+
                         // Password History
                         if !it.passwordHistory.isEmpty {
                             VStack(spacing: 0) {
@@ -205,6 +277,12 @@ struct CredentialDetailView: View {
                 Color.clear.onAppear { dismiss() }
             }
         }
+        .onAppear {
+            store.isDetailPresented = true
+        }
+        .onDisappear {
+            store.isDetailPresented = false
+        }
     }
 
     @ViewBuilder
@@ -281,9 +359,22 @@ struct CredentialDetailView: View {
                     }
                     Spacer()
                     Button(t("打开")) {
-                        let raw = it.url.contains("://") ? it.url : "https://\(it.url)"
+                        let trimmed = it.url.trimmingCharacters(in: .whitespacesAndNewlines)
+                        guard !trimmed.isEmpty else { return }
+                        let lower = trimmed.lowercased()
+                        let raw: String
+                        if lower.hasPrefix("http://") || lower.hasPrefix("https://") {
+                            raw = trimmed
+                        } else if trimmed.contains("://") {
+                            store.showToast(t("无效的网址格式"), warn: true)
+                            return
+                        } else {
+                            raw = "https://\(trimmed)"
+                        }
                         if let url = URL(string: raw) {
                             openURL(url)
+                        } else {
+                            store.showToast(t("无效的网址格式"), warn: true)
                         }
                     }
                     .font(.system(size: 12, weight: .medium))
@@ -446,7 +537,7 @@ struct CredentialDetailView: View {
 
     private func liveTotpCard(secret: String) -> some View {
         TimelineView(.periodic(from: .now, by: 1)) { _ in
-            let res = (try? SecureVaultCore.generateTotp(secret: secret)) ?? (code: "------", remaining: 30)
+            let res = (try? SecureVaultCore.generateTotp(secret: secret)) ?? (code: "------", remaining: 30, period: 30)
             let urgent = res.remaining <= 5
             HStack {
                 VStack(alignment: .leading, spacing: 4) {
@@ -488,6 +579,12 @@ struct CredentialDetailView: View {
 
 // MARK: - New / Edit Credential Sheet
 
+private struct CustomFieldDraft: Identifiable {
+    let id = UUID()
+    var key: String
+    var value: String
+}
+
 private enum ActiveEditSubSheet: Identifiable {
     case quickGen, qrScanner
 
@@ -522,8 +619,13 @@ struct CredentialEditSheet: View {
     @State private var identityPhone = ""
     @State private var identityAddress = ""
     @State private var notes = ""
+    @State private var expiresAt = ""
+    @State private var showDatePicker = false
+    @State private var pickerDate = Date()
+    @State private var customRows: [CustomFieldDraft] = []
 
     @State private var activeSubSheet: ActiveEditSubSheet? = nil
+    @State private var didInit: Bool = false
 
     private var allFolderChoices: [String] {
         [VaultHelpers.defaultFolderKey] + store.folders.map { $0.name }
@@ -642,7 +744,8 @@ struct CredentialEditSheet: View {
                                 placeholder: t("输入登录密码"),
                                 text: $password,
                                 isDark: store.isDark,
-                                isSecure: editItem != nil,
+                                isSecure: true,
+                                initiallyRevealed: editItem == nil,
                                 isMonospace: true,
                                 showEyeToggle: true,
                                 trailingLabelText: t("生成强密码"),
@@ -761,6 +864,138 @@ struct CredentialEditSheet: View {
                         }
                     }
                     .frame(minHeight: 320, alignment: .top)
+
+                    // Expiry Date Picker (Optional)
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(t("到期提醒（可选）"))
+                            .font(.system(size: 12))
+                            .foregroundColor(.primary.opacity(0.6))
+                            .padding(.horizontal, 4)
+
+                        Button {
+                            if let parsed = VaultHelpers.parseDateYMD(expiresAt) {
+                                pickerDate = parsed
+                            } else {
+                                pickerDate = Date()
+                            }
+                            withAnimation(.easeInOut(duration: 0.2)) {
+                                showDatePicker.toggle()
+                            }
+                        } label: {
+                            HStack {
+                                Text(expiresAt.isEmpty ? t("选择到期日期") : expiresAt)
+                                    .font(expiresAt.isEmpty ? .system(size: 14) : .system(size: 14, design: .monospaced))
+                                    .foregroundColor(expiresAt.isEmpty ? .primary.opacity(0.4) : .primary)
+                                Spacer()
+                                if !expiresAt.isEmpty {
+                                    Button {
+                                        expiresAt = ""
+                                        showDatePicker = false
+                                    } label: {
+                                        Image(systemName: "xmark.circle.fill")
+                                            .font(.system(size: 15))
+                                            .foregroundColor(.primary.opacity(0.35))
+                                    }
+                                    .buttonStyle(.plain)
+                                } else {
+                                    Image(systemName: "chevron.right")
+                                        .font(.system(size: 12, weight: .semibold))
+                                        .foregroundColor(.primary.opacity(0.35))
+                                }
+                            }
+                            .padding(.horizontal, 14)
+                            .frame(height: 46)
+                            .background(AppTheme.cardBackground(store.isDark))
+                            .cornerRadius(12)
+                            .overlay(RoundedRectangle(cornerRadius: 12).stroke(AppTheme.borderColor(store.isDark), lineWidth: 0.8))
+                        }
+                        .buttonStyle(.plain)
+
+                        if showDatePicker {
+                            DatePicker(
+                                "",
+                                selection: Binding(
+                                    get: { pickerDate },
+                                    set: { newDate in
+                                        pickerDate = newDate
+                                        expiresAt = VaultHelpers.formatDateYMD(newDate)
+                                    }
+                                ),
+                                displayedComponents: .date
+                            )
+                            .datePickerStyle(.graphical)
+                            .tint(AppTheme.brand)
+                            .padding(8)
+                            .background(AppTheme.cardBackground(store.isDark))
+                            .cornerRadius(14)
+                            .overlay(RoundedRectangle(cornerRadius: 14).stroke(AppTheme.borderColor(store.isDark), lineWidth: 0.8))
+                        }
+                    }
+
+                    // Custom Fields (Optional)
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack {
+                            Text(t("自定义字段（可选）"))
+                                .font(.system(size: 12))
+                                .foregroundColor(.primary.opacity(0.6))
+                            Spacer()
+                            if !customRows.isEmpty {
+                                Button(t("+ 添加字段")) {
+                                    customRows.append(CustomFieldDraft(key: "", value: ""))
+                                }
+                                .font(.system(size: 12, weight: .medium))
+                                .foregroundColor(AppTheme.brand)
+                            }
+                        }
+                        .padding(.horizontal, 4)
+
+                        if customRows.isEmpty {
+                            Button {
+                                customRows.append(CustomFieldDraft(key: "", value: ""))
+                            } label: {
+                                Text(t("+ 添加自定义字段"))
+                                    .font(.system(size: 13, weight: .medium))
+                                    .foregroundColor(AppTheme.brand)
+                                    .frame(maxWidth: .infinity)
+                                    .frame(height: 44)
+                                    .background(AppTheme.cardBackground(store.isDark))
+                                    .cornerRadius(12)
+                                    .overlay(RoundedRectangle(cornerRadius: 12).stroke(AppTheme.borderColor(store.isDark), lineWidth: 0.8))
+                            }
+                            .buttonStyle(.plain)
+                        } else {
+                            ForEach($customRows) { $row in
+                                HStack(spacing: 8) {
+                                    TextField(t("字段名"), text: $row.key)
+                                        .font(.system(size: 14))
+                                        .padding(.horizontal, 12)
+                                        .frame(height: 44)
+                                        .frame(maxWidth: .infinity)
+                                        .background(AppTheme.cardBackground(store.isDark))
+                                        .cornerRadius(12)
+                                        .overlay(RoundedRectangle(cornerRadius: 12).stroke(AppTheme.borderColor(store.isDark), lineWidth: 0.8))
+
+                                    TextField(t("字段值"), text: $row.value)
+                                        .font(.system(size: 14))
+                                        .padding(.horizontal, 12)
+                                        .frame(height: 44)
+                                        .frame(maxWidth: .infinity)
+                                        .background(AppTheme.cardBackground(store.isDark))
+                                        .cornerRadius(12)
+                                        .overlay(RoundedRectangle(cornerRadius: 12).stroke(AppTheme.borderColor(store.isDark), lineWidth: 0.8))
+
+                                    Button {
+                                        customRows.removeAll { $0.id == row.id }
+                                    } label: {
+                                        Image(systemName: "xmark.circle.fill")
+                                            .font(.system(size: 16))
+                                            .foregroundColor(.primary.opacity(0.35))
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                        }
+                    }
                 }
                 .padding(16)
             }
@@ -768,6 +1003,8 @@ struct CredentialEditSheet: View {
         .background(AppTheme.pageBackground(store.isDark).ignoresSafeArea())
         .svToastOverlay(store: store)
         .onAppear {
+            guard !didInit else { return }
+            didInit = true
             if let it = editItem {
                 itemType = it.type
                 title = it.title
@@ -785,6 +1022,10 @@ struct CredentialEditSheet: View {
                 identityPhone = it.identityPhone
                 identityAddress = it.identityAddress
                 notes = it.notes
+                expiresAt = it.expiresAt
+                customRows = it.customFields.keys.sorted().map { k in
+                    CustomFieldDraft(key: k, value: it.customFields[k] ?? "")
+                }
             } else {
                 folder = store.activeFolder != VaultHelpers.allFoldersKey
                     ? VaultHelpers.normalizeFolderName(store.activeFolder)
@@ -818,6 +1059,52 @@ struct CredentialEditSheet: View {
             store.showToast(t("请填写标题"), warn: true)
             return
         }
+        if itemType == .login
+            && username.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && password.isEmpty
+            && url.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && otpSecret.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            store.showToast(t("请至少填写账号、密码、网址或两步验证密钥中的一项"), warn: true)
+            return
+        }
+        if itemType == .card && cardNumber.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            store.showToast(t("请填写卡号"), warn: true)
+            return
+        }
+        if itemType == .note && notes.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            store.showToast(t("请填写备忘内容"), warn: true)
+            return
+        }
+        if itemType == .identity
+            && identityName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && identityEmail.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && identityPhone.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && identityAddress.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            store.showToast(t("请至少填写一项身份信息"), warn: true)
+            return
+        }
+        var cleanOtp = itemType == .login ? otpSecret.trimmingCharacters(in: .whitespacesAndNewlines) : ""
+        if !cleanOtp.isEmpty {
+            let lowerOtp = cleanOtp.lowercased()
+            if lowerOtp.hasPrefix("otpauth://") || lowerOtp.hasPrefix("steam://") {
+                guard let parsed = try? SecureVaultCore.parseOtpauthUri(cleanOtp), !parsed.secret.isEmpty else {
+                    store.showToast(t("验证密钥格式无效"), warn: true)
+                    return
+                }
+                cleanOtp = parsed.secret
+            }
+            guard (try? SecureVaultCore.generateTotp(secret: cleanOtp)) != nil else {
+                store.showToast(t("验证密钥格式无效"), warn: true)
+                return
+            }
+        }
+        var customDict: [String: String] = [:]
+        for row in customRows {
+            let k = row.key.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !k.isEmpty {
+                customDict[k] = row.value.trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+        }
         let item = VaultItem(
             id: editItem?.id ?? UUID().uuidString,
             type: itemType,
@@ -835,12 +1122,14 @@ struct CredentialEditSheet: View {
             identityPhone: identityPhone,
             identityAddress: identityAddress,
             notes: notes,
-            otpSecret: otpSecret,
+            otpSecret: cleanOtp,
             passwordHistory: editItem?.passwordHistory ?? [],
             deletedAt: editItem?.deletedAt,
             updatedAt: VaultHelpers.currentUpdatedAtString(),
             strength: VaultHelpers.computePasswordStrength(password),
             isFavorite: editItem?.isFavorite ?? false,
+            expiresAt: expiresAt.trimmingCharacters(in: .whitespacesAndNewlines),
+            customFields: customDict,
             rawJSON: editItem?.rawJSON ?? [:]
         )
         store.saveItem(item)

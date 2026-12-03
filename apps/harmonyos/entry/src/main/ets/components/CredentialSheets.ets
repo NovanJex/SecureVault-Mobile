@@ -9,15 +9,22 @@ import {
   LiveTotpDisplay,
   normalizeFolderName,
   PasswordHistoryEntry,
+  StandaloneTotp,
   VaultItem
 } from '../models/VaultModels';
 import { SecurityService } from '../services/SecurityService';
 import { vaultStore } from '../state/VaultStore';
-import { ColoredCharSegment, colorizePasswordSegments, getPalette, ThemePalette } from './UiTheme';
+import { ColoredCharSegment, colorizePasswordSegments, getPalette, sheetScrollMaxHeight, ThemePalette } from './UiTheme';
 
 interface ItemTypeOption {
   type: ItemType;
   label: string;
+}
+
+interface CustomFieldDraft {
+  id: string;
+  key: string;
+  value: string;
 }
 
 const TYPE_OPTIONS: ItemTypeOption[] = [
@@ -31,12 +38,27 @@ const TYPE_OPTIONS: ItemTypeOption[] = [
 export struct DetailView {
   @Param itemId: string = '';
   @Param tickNow: number = 0;
+  @Param closeLargeTypeTick: number = 0;
+  @Param onLargeTypeChange: (open: boolean) => void = () => {};
   @Param onBack: () => void = () => {};
   @Param onEdit: (item: VaultItem) => void = () => {};
   @Param onRequestConfirm: (req: ConfirmDialogRequest) => void = () => {};
   @Local showSecret: boolean = false;
   @Local showMoreSheet: boolean = false;
   @Local showLargeType: boolean = false;
+  @Local revealedHistIdx: number = -1;
+
+  @Monitor('closeLargeTypeTick')
+  onExternalCloseLargeType(): void {
+    if (this.showLargeType) {
+      this.showLargeType = false;
+    }
+  }
+
+  @Monitor('showLargeType')
+  onLargeTypeToggle(): void {
+    this.onLargeTypeChange(this.showLargeType);
+  }
 
   private p(): ThemePalette {
     return getPalette(vaultStore.theme);
@@ -51,64 +73,137 @@ export struct DetailView {
     return null;
   }
 
+  private cur(): VaultItem {
+    const found = this.currentItem();
+    if (found !== null) {
+      return found;
+    }
+    return {
+      id: '',
+      type: 'login',
+      title: '',
+      folder: DEFAULT_FOLDER,
+      updatedAt: '',
+    };
+  }
+
+  private customFieldKeys(): string[] {
+    const cf = this.cur().customFields;
+    if (!cf) {
+      return [];
+    }
+    return Object.keys(cf).filter((k: string) => (cf[k] ?? '').length > 0);
+  }
+
+  private expiryDiffDays(dateStr: string): number | null {
+    if (dateStr.length < 10) {
+      return null;
+    }
+    const parts = dateStr.slice(0, 10).split('-');
+    if (parts.length !== 3) {
+      return null;
+    }
+    const y = parseInt(parts[0], 10);
+    const m = parseInt(parts[1], 10);
+    const d = parseInt(parts[2], 10);
+    if (Number.isNaN(y) || Number.isNaN(m) || Number.isNaN(d)) {
+      return null;
+    }
+    const now = new Date();
+    const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+    const targetStart = new Date(y, m - 1, d).getTime();
+    return Math.round((targetStart - todayStart) / 86400000);
+  }
+
+  private isExpiredDate(dateStr: string): boolean {
+    const diff = this.expiryDiffDays(dateStr);
+    return diff !== null && diff < 0;
+  }
+
+  private isDueToday(dateStr: string): boolean {
+    const diff = this.expiryDiffDays(dateStr);
+    return diff === 0;
+  }
+
+  private typeLabel(itemType: ItemType): string {
+    for (let i = 0; i < TYPE_OPTIONS.length; i++) {
+      if (TYPE_OPTIONS[i].type === itemType) {
+        return t(TYPE_OPTIONS[i].label);
+      }
+    }
+    return t('登录');
+  }
+
   private liveTotp(secret: string): LiveTotpDisplay {
     void this.tickNow;
     try {
       const res = RustCoreBridge.generateTotp(secret);
-      const fmt = res.code.length === 6 ? `${res.code.slice(0, 3)} ${res.code.slice(3)}` : res.code;
-      return { fmt: fmt, raw: res.code, rem: res.remaining };
+      const code = res.code;
+      const fmt =
+        code.length === 6
+          ? `${code.slice(0, 3)} ${code.slice(3)}`
+          : code.length === 8
+            ? `${code.slice(0, 4)} ${code.slice(4)}`
+            : code;
+      const period = res.period && res.period > 0 ? res.period : 30;
+      return { fmt: fmt, raw: code, rem: res.remaining, period: period };
     } catch (_) {
-      return { fmt: '--- ---', raw: '', rem: 30 };
+      return { fmt: '--- ---', raw: '', rem: 30, period: 30 };
     }
   }
 
   @Builder
-  MoreActionSheet(item: VaultItem) {
-    Column({ space: 12 }) {
-      Text(item.title)
-        .fontSize(14)
-        .fontWeight(FontWeight.Bold)
+  MoreActionSheet() {
+    Column({ space: 10 }) {
+      Text(this.cur().title)
+        .fontSize(13)
+        .fontWeight(FontWeight.Medium)
         .fontColor(this.p().fgMain)
+        .opacity(0.6)
         .maxLines(1)
         .textOverflow({ overflow: TextOverflow.Ellipsis })
+        .padding({ bottom: 2 })
 
       Column() {
         Row() {
-          Text(item.isFavorite ? t('取消星标') : t('设为星标'))
-            .fontSize(14)
+          Text(this.cur().isFavorite ? t('取消收藏') : t('加入收藏'))
+            .fontSize(15)
+            .fontWeight(FontWeight.Medium)
             .fontColor(this.p().fgMain)
         }
         .width('100%')
-        .height(48)
-        .padding({ left: 16, right: 16 })
+        .height(52)
+        .justifyContent(FlexAlign.Center)
+        .alignItems(VerticalAlign.Center)
         .onClick(() => {
-          vaultStore.toggleFavorite(item.id);
+          vaultStore.toggleFavorite(this.cur().id);
           this.showMoreSheet = false;
         })
 
         Divider()
           .strokeWidth(0.5)
           .color(this.p().divider)
-          .margin({ left: 16 })
+          .margin({ left: 16, right: 16 })
 
         Row() {
           Text(t('移入回收站'))
-            .fontSize(14)
+            .fontSize(15)
             .fontWeight(FontWeight.Medium)
             .fontColor(this.p().danger)
         }
         .width('100%')
-        .height(48)
-        .padding({ left: 16, right: 16 })
+        .height(52)
+        .justifyContent(FlexAlign.Center)
+        .alignItems(VerticalAlign.Center)
         .onClick(() => {
           this.showMoreSheet = false;
           this.onRequestConfirm({
-            title: tf('将「{name}」移入回收站？', 'Move "{name}" to Trash?', { 'name': item.title }),
+            title: tf('将「{name}」移入回收站？', 'Move "{name}" to Trash?', { 'name': this.cur().title }),
             message: t('移入后该凭证将从列表隐藏，30 天内可在回收站随时恢复。'),
             confirmLabel: t('确认移入'),
             isDanger: true,
             onConfirm: () => {
-              vaultStore.moveToTrash(item.id);
+              vaultStore.moveToTrash(this.cur().id);
               this.onBack();
             },
           });
@@ -117,20 +212,27 @@ export struct DetailView {
       .width('100%')
       .borderRadius(16)
       .backgroundColor(this.p().bgCard)
-      .border({ width: 1, color: this.p().border })
+      .border({ width: 0.8, color: this.p().border })
 
-      Button(t('取消'))
-        .width('100%')
-        .height(44)
-        .borderRadius(14)
-        .fontSize(14)
-        .backgroundColor(this.p().bgSub)
-        .fontColor(this.p().fgMain)
-        .onClick(() => {
-          this.showMoreSheet = false;
-        })
+      Row() {
+        Text(t('取消'))
+          .fontSize(15)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(this.p().fgMain)
+          .opacity(0.75)
+      }
+      .width('100%')
+      .height(50)
+      .borderRadius(16)
+      .backgroundColor(this.p().bgCard)
+      .border({ width: 0.8, color: this.p().border })
+      .justifyContent(FlexAlign.Center)
+      .alignItems(VerticalAlign.Center)
+      .onClick(() => {
+        this.showMoreSheet = false;
+      })
     }
-    .padding(16)
+    .padding({ left: 16, right: 16, top: 12, bottom: 16 })
     .width('100%')
     .backgroundColor(this.p().bgPage)
   }
@@ -138,51 +240,127 @@ export struct DetailView {
   build() {
     Stack() {
       if (this.currentItem() !== null) {
-        this.DetailBody(this.currentItem() as VaultItem)
+        this.DetailBody()
+      } else {
+        Row()
+          .width(0)
+          .height(0)
+          .onAppear(() => {
+            this.onBack();
+          })
       }
 
       if (this.showLargeType && this.currentItem() !== null) {
         Stack() {
-          Column({ space: 18 }) {
+          Column({ space: 16 }) {
             Text(t('大字查看'))
-              .fontSize(13)
-              .fontColor('#94A3B8')
-            Text() {
-              ForEach(
-                colorizePasswordSegments((this.currentItem() as VaultItem).password ?? ''),
-                (seg: ColoredCharSegment) => {
-                  Span(seg.text)
-                    .fontColor(seg.color)
-                    .fontSize(26)
-                    .fontWeight(FontWeight.Bold)
-                    .fontFamily('monospace')
-                }
-              )
-            }
-            .textAlign(TextAlign.Center)
-            .lineHeight(36)
-            .width('100%')
+              .fontSize(15)
+              .fontWeight(FontWeight.Bold)
+              .fontColor(this.p().fgMain)
 
-            Button(t('关闭'))
-              .width(120)
-              .height(40)
-              .borderRadius(20)
-              .fontSize(13)
-              .backgroundColor('#334155')
-              .fontColor('#FFFFFF')
-              .onClick(() => {
-                this.showLargeType = false;
-              })
+            // Large colorized monospace display box
+            Column({ space: 10 }) {
+              Text() {
+                ForEach(
+                  colorizePasswordSegments(
+                    (this.currentItem() as VaultItem).password ?? '',
+                    vaultStore.theme === 'dark'
+                  ),
+                  (seg: ColoredCharSegment) => {
+                    Span(seg.text)
+                      .fontColor(seg.color)
+                      .fontSize(28)
+                      .fontWeight(FontWeight.Bold)
+                      .fontFamily('monospace')
+                      .letterSpacing(2.5)
+                  }
+                )
+              }
+              .textAlign(TextAlign.Center)
+              .lineHeight(38)
+              .width('100%')
+
+              // Color legend (Letters / Digits / Symbols)
+              Row({ space: 14 }) {
+                Row({ space: 4 }) {
+                  Circle({ width: 6, height: 6 })
+                    .fill(vaultStore.theme === 'dark' ? '#FFFFFF' : '#0F172A')
+                  Text(t('字母'))
+                    .fontSize(11)
+                    .fontColor(this.p().fgMain)
+                    .opacity(0.55)
+                }
+                Row({ space: 4 }) {
+                  Circle({ width: 6, height: 6 })
+                    .fill(vaultStore.theme === 'dark' ? '#38BDF8' : '#0284C7')
+                  Text(t('数字'))
+                    .fontSize(11)
+                    .fontColor(this.p().fgMain)
+                    .opacity(0.55)
+                }
+                Row({ space: 4 }) {
+                  Circle({ width: 6, height: 6 })
+                    .fill(vaultStore.theme === 'dark' ? '#FBBF24' : '#D97706')
+                  Text(t('符号'))
+                    .fontSize(11)
+                    .fontColor(this.p().fgMain)
+                    .opacity(0.55)
+                }
+              }
+              .justifyContent(FlexAlign.Center)
+            }
+            .width('100%')
+            .padding({ left: 16, right: 16, top: 20, bottom: 14 })
+            .borderRadius(14)
+            .backgroundColor(vaultStore.theme === 'dark' ? '#0B0F19' : this.p().bgSub)
+            .border({ width: 0.8, color: this.p().border })
+
+            Row({ space: 10 }) {
+              Button(t('复制密码'), { type: ButtonType.Normal })
+                .layoutWeight(1)
+                .height(42)
+                .borderRadius(12)
+                .fontSize(13)
+                .fontWeight(FontWeight.Medium)
+                .backgroundColor(this.p().brandSoft)
+                .fontColor(this.p().brand)
+                .onClick(() => {
+                  const pwd = (this.currentItem() as VaultItem).password ?? '';
+                  if (pwd.length > 0) {
+                    SecurityService.copySensitive(pwd);
+                    vaultStore.showToast(t('已复制密码'));
+                  }
+                })
+
+              Button(t('关闭'), { type: ButtonType.Normal })
+                .layoutWeight(1)
+                .height(42)
+                .borderRadius(12)
+                .fontSize(13)
+                .fontWeight(FontWeight.Medium)
+                .backgroundColor(this.p().bgSub)
+                .fontColor(this.p().fgMain)
+                .border({ width: 0.8, color: this.p().border, radius: 12 })
+                .onClick(() => {
+                  this.showLargeType = false;
+                })
+            }.width('100%')
           }
-          .padding(24)
-          .width('88%')
-          .borderRadius(24)
-          .backgroundColor('#0F172A')
-          .border({ width: 1, color: '#334155' })
+          .padding(20)
+          .width('86%')
+          .constraintSize({ maxWidth: 340 })
+          .borderRadius(20)
+          .backgroundColor(this.p().bgCard)
+          .border({ width: 0.8, color: this.p().border })
+          .shadow({ radius: 24, color: '#33000000', offsetY: 8 })
+          .onClick(() => {
+            // Stop backdrop dismissal when tapping inside card
+          })
         }
         .width('100%')
         .height('100%')
-        .backgroundColor('#B3000000')
+        .backgroundColor('#66000000')
+        .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM])
         .onClick(() => {
           this.showLargeType = false;
         })
@@ -192,60 +370,83 @@ export struct DetailView {
     .height('100%')
     .gesture(
       PanGesture({ direction: PanDirection.Right, distance: 60 }).onActionEnd(() => {
+        if (this.showLargeType) {
+          this.showLargeType = false;
+          return;
+        }
         this.onBack();
       })
     )
   }
 
   @Builder
-  DetailBody(item: VaultItem) {
+  DetailBody() {
     Column() {
-      // Top Nav Bar
-      Row() {
-        Row() {
-          SymbolGlyph($r('sys.symbol.chevron_left'))
-            .fontSize(16)
-            .fontColor([this.p().fgMain])
-            .opacity(0.8)
-        }
-        .width(32)
-        .height(32)
-        .borderRadius(16)
-        .backgroundColor(this.p().bgSub)
-        .border({ width: 0.8, color: this.p().border })
-        .justifyContent(FlexAlign.Center)
-        .alignItems(VerticalAlign.Center)
-        .onClick(() => {
-          this.onBack();
-        })
-
-        Text(item.title)
+      // Top Nav Bar (Stack for true dead-center title)
+      Stack({ alignContent: Alignment.Center }) {
+        Text(this.cur().title)
           .fontSize(15)
           .fontWeight(FontWeight.Bold)
           .fontColor(this.p().fgMain)
           .maxLines(1)
+          .wordBreak(WordBreak.BREAK_ALL)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
-          .layoutWeight(1)
-          .textAlign(TextAlign.Center)
-          .padding({ left: 8, right: 8 })
+          .padding({ left: 100, right: 100 })
 
-        Row({ space: 10 }) {
-          Text(t('编辑'))
-            .fontSize(14)
-            .fontWeight(FontWeight.Medium)
-            .fontColor(this.p().brand)
-            .onClick(() => {
-              this.onEdit(item);
-            })
-          Text('···')
-            .fontSize(16)
-            .fontWeight(FontWeight.Bold)
-            .fontColor(this.p().brand)
-            .padding({ left: 4, right: 4 })
+        Row() {
+          Row() {
+            SymbolGlyph($r('sys.symbol.chevron_left'))
+              .fontSize(16)
+              .fontColor([this.p().fgMain])
+              .opacity(0.8)
+          }
+          .width(32)
+          .height(32)
+          .borderRadius(16)
+          .backgroundColor(this.p().bgCard)
+          .border({ width: 0.8, color: this.p().border })
+          .justifyContent(FlexAlign.Center)
+          .alignItems(VerticalAlign.Center)
+          .onClick(() => {
+            this.onBack();
+          })
+
+          Row({ space: 8 }) {
+            Text(t('编辑'))
+              .fontSize(13)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.p().fgMain)
+              .opacity(0.85)
+              .height(32)
+              .padding({ left: 12, right: 12 })
+              .borderRadius(16)
+              .backgroundColor(this.p().bgCard)
+              .border({ width: 0.8, color: this.p().border })
+              .textAlign(TextAlign.Center)
+              .onClick(() => {
+                this.onEdit(this.cur());
+              })
+            Row() {
+              SymbolGlyph($r('sys.symbol.ellipsis_circle'))
+                .fontSize(17)
+                .fontColor([this.p().fgMain])
+                .opacity(0.8)
+            }
+            .width(32)
+            .height(32)
+            .borderRadius(16)
+            .backgroundColor(this.p().bgCard)
+            .border({ width: 0.8, color: this.p().border })
+            .justifyContent(FlexAlign.Center)
+            .alignItems(VerticalAlign.Center)
             .onClick(() => {
               this.showMoreSheet = true;
             })
+          }.alignItems(VerticalAlign.Center)
         }
+        .width('100%')
+        .justifyContent(FlexAlign.SpaceBetween)
+        .alignItems(VerticalAlign.Center)
       }
       .width('100%')
       .height(48)
@@ -257,7 +458,7 @@ export struct DetailView {
           // Header Card
           Row({ space: 12 }) {
             Stack() {
-              Text(item.title.length > 0 ? item.title.charAt(0).toUpperCase() : '?')
+              Text(this.cur().title.length > 0 ? this.cur().title.charAt(0).toUpperCase() : '?')
                 .fontSize(17)
                 .fontWeight(FontWeight.Bold)
                 .fontColor(this.p().brand)
@@ -268,331 +469,581 @@ export struct DetailView {
             .backgroundColor(this.p().brandSoft)
 
             Column({ space: 3 }) {
-              Text(item.title)
+              Text(this.cur().title)
                 .fontSize(16)
                 .fontWeight(FontWeight.Bold)
                 .fontColor(this.p().fgMain)
                 .maxLines(1)
                 .textOverflow({ overflow: TextOverflow.Ellipsis })
-              Text(
-                `${t(normalizeFolderName(item.folder))} · ${item.updatedAt}`
-              )
-                .fontSize(11)
-                .fontColor(this.p().fgMain)
-                .opacity(0.55)
+              Row({ space: 6 }) {
+                Text(this.typeLabel(this.cur().type))
+                  .fontSize(10.5)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(this.p().brand)
+                  .padding({ left: 6, right: 6, top: 1.5, bottom: 1.5 })
+                  .borderRadius(5)
+                  .backgroundColor(this.p().brandSoft)
+                Text(`${t(normalizeFolderName(this.cur().folder))} · ${this.cur().updatedAt}`)
+                  .fontSize(11)
+                  .fontColor(this.p().fgMain)
+                  .opacity(0.55)
+                  .maxLines(1)
+                  .textOverflow({ overflow: TextOverflow.Ellipsis })
+                  .layoutWeight(1)
+              }
+              .width('100%')
+              .alignItems(VerticalAlign.Center)
+              if ((this.cur().expiresAt ?? '').length > 0) {
+                Row({ space: 4 }) {
+                  Text(
+                    this.isExpiredDate(this.cur().expiresAt ?? '')
+                      ? tf('已过期 · {d}', 'Expired · {d}', { 'd': this.cur().expiresAt ?? '' })
+                      : (this.isDueToday(this.cur().expiresAt ?? '')
+                        ? tf('今日到期 · {d}', 'Due today · {d}', { 'd': this.cur().expiresAt ?? '' })
+                        : tf('到期：{d}', 'Expires: {d}', { 'd': this.cur().expiresAt ?? '' }))
+                  )
+                    .fontSize(10.5)
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(
+                      this.isExpiredDate(this.cur().expiresAt ?? '') ||
+                        this.isDueToday(this.cur().expiresAt ?? '')
+                        ? this.p().danger
+                        : this.p().warn
+                    )
+                }
+                .padding({ left: 6, right: 6, top: 2, bottom: 2 })
+                .borderRadius(6)
+                .backgroundColor(
+                  this.isExpiredDate(this.cur().expiresAt ?? '') ||
+                    this.isDueToday(this.cur().expiresAt ?? '')
+                    ? this.p().dangerSoft
+                    : this.p().warnSoft
+                )
+                .margin({ top: 2 })
+              }
             }
             .layoutWeight(1)
             .alignItems(HorizontalAlign.Start)
 
-            Text(item.isFavorite ? '★' : '☆')
-              .fontSize(22)
-              .fontColor(item.isFavorite ? '#FBBF24' : this.p().fgSub)
-              .onClick(() => {
-                vaultStore.toggleFavorite(item.id);
-              })
+            Stack() {
+              SymbolGlyph(this.cur().isFavorite ? $r('sys.symbol.star_fill') : $r('sys.symbol.star'))
+                .fontSize(18)
+                .fontColor([this.cur().isFavorite ? '#F59E0B' : this.p().fgSub])
+            }
+            .width(32)
+            .height(32)
+            .onClick(() => {
+              vaultStore.toggleFavorite(this.cur().id);
+            })
           }
           .width('100%')
           .padding(16)
           .borderRadius(16)
           .backgroundColor(this.p().bgCard)
-          .border({ width: 1, color: this.p().border })
+          .border({ width: 0.8, color: this.p().border })
 
           // Type-specific fields
-          if (item.type === 'card') {
-            Column() {
-              if (item.cardName && item.cardName.length > 0) {
-                Row() {
-                  Column({ space: 2 }) {
-                    Text(t('持卡人')).fontSize(11).fontColor(this.p().fgMain).opacity(0.55)
-                    Text(item.cardName).fontSize(14).fontWeight(FontWeight.Medium).fontColor(this.p().fgMain)
-                  }.alignItems(HorizontalAlign.Start).layoutWeight(1)
-                  Text(t('复制')).fontSize(12).fontWeight(FontWeight.Medium).fontColor(this.p().brand)
-                    .onClick(() => {
-                      SecurityService.copySensitive(item.cardName ?? '');
-                      vaultStore.showToast(t('已复制'));
-                    })
-                }.width('100%').padding(14)
-                Divider().strokeWidth(0.5).color(this.p().divider).margin({ left: 16 })
+          if (this.cur().type === 'card') {
+            Column({ space: 12 }) {
+              if ((this.cur().cardName ?? '').length > 0) {
+                Column({ space: 3 }) {
+                  Text(t('持卡人')).fontSize(12).fontColor(this.p().fgMain).opacity(0.55)
+                  Row({ space: 12 }) {
+                    Text(this.cur().cardName ?? '')
+                      .fontSize(13.5)
+                      .fontColor(this.p().fgMain)
+                      .maxLines(1)
+                      .textOverflow({ overflow: TextOverflow.Ellipsis })
+                      .layoutWeight(1)
+                    Button(t('复制'))
+                      .height(26)
+                      .padding({ left: 11, right: 11 })
+                      .fontSize(11.5)
+                      .fontWeight(FontWeight.Medium)
+                      .borderRadius(13)
+                      .backgroundColor(this.p().brandSoft)
+                      .fontColor(this.p().brand)
+                      .onClick(() => {
+                        SecurityService.copySensitive(this.cur().cardName ?? '');
+                        vaultStore.showToast(t('已复制持卡人'));
+                      })
+                  }.width('100%').alignItems(VerticalAlign.Center)
+                }.width('100%').alignItems(HorizontalAlign.Start)
               }
 
-              Row() {
-                Column({ space: 2 }) {
-                  Text(t('卡号')).fontSize(11).fontColor(this.p().fgMain).opacity(0.55)
-                  Text(item.cardNumber || '-')
-                    .fontSize(14)
-                    .fontWeight(FontWeight.Medium)
+              Column({ space: 3 }) {
+                Text(t('卡号')).fontSize(12).fontColor(this.p().fgMain).opacity(0.55)
+                Row({ space: 12 }) {
+                  Text(this.cur().cardNumber || '-')
+                    .fontSize(13.5)
                     .fontFamily('monospace')
                     .fontColor(this.p().fgMain)
-                }.alignItems(HorizontalAlign.Start).layoutWeight(1)
-                Text(t('复制')).fontSize(12).fontWeight(FontWeight.Medium).fontColor(this.p().brand)
-                  .onClick(() => {
-                    SecurityService.copySensitive(item.cardNumber ?? '');
-                    vaultStore.showToast(t('已复制'));
-                  })
-              }.width('100%').padding(14)
-
-              Divider().strokeWidth(0.5).color(this.p().divider).margin({ left: 16 })
-
-              Row({ space: 12 }) {
-                Column({ space: 2 }) {
-                  Text(t('有效期')).fontSize(11).fontColor(this.p().fgMain).opacity(0.55)
-                  Text(item.cardExpiry || '-')
-                    .fontSize(14)
-                    .fontWeight(FontWeight.Medium)
-                    .fontFamily('monospace')
-                    .fontColor(this.p().fgMain)
-                }.alignItems(HorizontalAlign.Start).layoutWeight(1)
-
-                Row({ space: 8 }) {
-                  Column({ space: 2 }) {
-                    Text(t('安全码 CVV')).fontSize(11).fontColor(this.p().fgMain).opacity(0.55)
-                    Text(this.showSecret ? (item.cardCvv || '-') : '•••')
-                      .fontSize(14)
+                    .maxLines(1)
+                    .textOverflow({ overflow: TextOverflow.Ellipsis })
+                    .layoutWeight(1)
+                  if ((this.cur().cardNumber ?? '').length > 0) {
+                    Button(t('复制'))
+                      .height(26)
+                      .padding({ left: 11, right: 11 })
+                      .fontSize(11.5)
                       .fontWeight(FontWeight.Medium)
-                      .fontFamily('monospace')
-                      .fontColor(this.p().fgMain)
-                  }.alignItems(HorizontalAlign.Start)
-                  Text(this.showSecret ? t('隐藏') : t('显示'))
-                    .fontSize(12)
-                    .fontWeight(FontWeight.Medium)
-                    .fontColor(this.p().brand)
-                    .onClick(() => {
-                      this.showSecret = !this.showSecret;
-                    })
-                }
-              }.width('100%').padding(14)
+                      .borderRadius(13)
+                      .backgroundColor(this.p().brandSoft)
+                      .fontColor(this.p().brand)
+                      .onClick(() => {
+                        SecurityService.copySensitive(this.cur().cardNumber ?? '');
+                        vaultStore.showToast(t('已复制卡号'));
+                      })
+                  }
+                }.width('100%').alignItems(VerticalAlign.Center)
+              }.width('100%').alignItems(HorizontalAlign.Start)
+
+              Column({ space: 3 }) {
+                Text(t('有效期')).fontSize(12).fontColor(this.p().fgMain).opacity(0.55)
+                Row({ space: 12 }) {
+                  Text(this.cur().cardExpiry || '-')
+                    .fontSize(13.5)
+                    .fontFamily('monospace')
+                    .fontColor(this.p().fgMain)
+                    .layoutWeight(1)
+                  if ((this.cur().cardExpiry ?? '').length > 0) {
+                    Button(t('复制'))
+                      .height(26)
+                      .padding({ left: 11, right: 11 })
+                      .fontSize(11.5)
+                      .fontWeight(FontWeight.Medium)
+                      .borderRadius(13)
+                      .backgroundColor(this.p().brandSoft)
+                      .fontColor(this.p().brand)
+                      .onClick(() => {
+                        SecurityService.copySensitive(this.cur().cardExpiry ?? '');
+                        vaultStore.showToast(t('已复制有效期'));
+                      })
+                  }
+                }.width('100%').alignItems(VerticalAlign.Center)
+              }.width('100%').alignItems(HorizontalAlign.Start)
+
+              Column({ space: 3 }) {
+                Text(t('安全码 CVV')).fontSize(12).fontColor(this.p().fgMain).opacity(0.55)
+                Row({ space: 10 }) {
+                  Text(
+                    (this.cur().cardCvv ?? '').length === 0
+                      ? '-'
+                      : (this.showSecret ? (this.cur().cardCvv ?? '') : '•••')
+                  )
+                    .fontSize(13.5)
+                    .fontFamily('monospace')
+                    .fontColor(this.p().fgMain)
+                    .opacity((this.cur().cardCvv ?? '').length === 0 ? 0.55 : 1)
+                    .layoutWeight(1)
+                  if ((this.cur().cardCvv ?? '').length > 0) {
+                    Row({ space: 6 }) {
+                      Stack() {
+                        SymbolGlyph(this.showSecret ? $r('sys.symbol.eye_slash') : $r('sys.symbol.eye'))
+                          .fontSize(14)
+                          .fontColor([this.p().fgMain])
+                          .opacity(0.65)
+                      }
+                      .width(26)
+                      .height(26)
+                      .borderRadius(13)
+                      .backgroundColor(this.p().bgSub)
+                      .onClick(() => {
+                        this.showSecret = !this.showSecret;
+                      })
+                      Button(t('复制'))
+                        .height(26)
+                        .padding({ left: 11, right: 11 })
+                        .fontSize(11.5)
+                        .fontWeight(FontWeight.Medium)
+                        .borderRadius(13)
+                        .backgroundColor(this.p().brandSoft)
+                        .fontColor(this.p().brand)
+                        .onClick(() => {
+                          SecurityService.copySensitive(this.cur().cardCvv ?? '');
+                          vaultStore.showToast(t('已复制安全码'));
+                        })
+                    }.alignItems(VerticalAlign.Center)
+                  }
+                }.width('100%').alignItems(VerticalAlign.Center)
+              }.width('100%').alignItems(HorizontalAlign.Start)
             }
             .width('100%')
+            .padding({ left: 16, right: 16, top: 14, bottom: 14 })
             .borderRadius(16)
             .backgroundColor(this.p().bgCard)
-            .border({ width: 1, color: this.p().border })
-          } else if (item.type === 'note') {
+            .border({ width: 0.8, color: this.p().border })
+          } else if (this.cur().type === 'note') {
             Column({ space: 10 }) {
               Row() {
-                Text(t('加密备忘正文')).fontSize(11).fontColor(this.p().fgMain).opacity(0.55)
-                Row({ space: 14 }) {
-                  Text(this.showSecret ? t('隐藏') : t('查看'))
-                    .fontSize(12)
-                    .fontWeight(FontWeight.Medium)
-                    .fontColor(this.p().brand)
+                Text(t('加密备忘正文')).fontSize(12).fontColor(this.p().fgMain).opacity(0.55)
+                Row({ space: 6 }) {
+                  if ((this.cur().notes ?? '').length > 0) {
+                    Stack() {
+                      SymbolGlyph(this.showSecret ? $r('sys.symbol.eye_slash') : $r('sys.symbol.eye'))
+                        .fontSize(14)
+                        .fontColor([this.p().fgMain])
+                        .opacity(0.65)
+                    }
+                    .width(26)
+                    .height(26)
+                    .borderRadius(13)
+                    .backgroundColor(this.p().bgSub)
                     .onClick(() => {
                       this.showSecret = !this.showSecret;
                     })
-                  Text(t('复制'))
-                    .fontSize(12)
-                    .fontWeight(FontWeight.Medium)
-                    .fontColor(this.p().brand)
-                    .onClick(() => {
-                      SecurityService.copySensitive(item.notes ?? '');
-                      vaultStore.showToast(t('已复制'));
-                    })
-                }
-              }.width('100%').justifyContent(FlexAlign.SpaceBetween)
+                    Button(t('复制'))
+                      .height(26)
+                      .padding({ left: 11, right: 11 })
+                      .fontSize(11.5)
+                      .fontWeight(FontWeight.Medium)
+                      .borderRadius(13)
+                      .backgroundColor(this.p().brandSoft)
+                      .fontColor(this.p().brand)
+                      .onClick(() => {
+                        SecurityService.copySensitive(this.cur().notes ?? '');
+                        vaultStore.showToast(t('已复制备忘'));
+                      })
+                  }
+                }.alignItems(VerticalAlign.Center)
+              }.width('100%').justifyContent(FlexAlign.SpaceBetween).alignItems(VerticalAlign.Center)
 
-              Text(this.showSecret ? (item.notes || t('无内容')) : '••••••••••••••••••••')
-                .fontSize(14)
+              Text(
+                (this.cur().notes ?? '').length === 0
+                  ? t('无内容')
+                  : (this.showSecret ? (this.cur().notes ?? '') : '••••••••••••••••••••')
+              )
+                .fontSize(13.5)
                 .lineHeight(22)
                 .fontColor(this.p().fgMain)
+                .opacity(this.showSecret ? 1 : 0.72)
                 .width('100%')
             }
             .width('100%')
-            .padding(16)
+            .padding({ left: 16, right: 16, top: 14, bottom: 14 })
             .borderRadius(16)
             .backgroundColor(this.p().bgCard)
-            .border({ width: 1, color: this.p().border })
-          } else if (item.type === 'identity') {
-            Column() {
-              if (item.identityName && item.identityName.length > 0) {
-                this.IdentityFieldRow(t('姓名'), item.identityName)
-                Divider().strokeWidth(0.5).color(this.p().divider).margin({ left: 16 })
+            .border({ width: 0.8, color: this.p().border })
+          } else if (this.cur().type === 'identity') {
+            Column({ space: 12 }) {
+              if ((this.cur().identityName ?? '').length > 0) {
+                this.IdentityFieldRow(t('姓名'), () => this.cur().identityName ?? '', t('已复制姓名'))
               }
-              if (item.identityEmail && item.identityEmail.length > 0) {
-                this.IdentityFieldRow(t('邮箱'), item.identityEmail)
-                Divider().strokeWidth(0.5).color(this.p().divider).margin({ left: 16 })
+              if ((this.cur().identityEmail ?? '').length > 0) {
+                this.IdentityFieldRow(t('邮箱'), () => this.cur().identityEmail ?? '', t('已复制邮箱'))
               }
-              if (item.identityPhone && item.identityPhone.length > 0) {
-                this.IdentityFieldRow(t('手机号'), item.identityPhone)
-                Divider().strokeWidth(0.5).color(this.p().divider).margin({ left: 16 })
+              if ((this.cur().identityPhone ?? '').length > 0) {
+                this.IdentityFieldRow(t('手机号'), () => this.cur().identityPhone ?? '', t('已复制电话'))
               }
-              if (item.identityAddress && item.identityAddress.length > 0) {
-                this.IdentityFieldRow(t('地址 / 证件信息'), item.identityAddress)
+              if ((this.cur().identityAddress ?? '').length > 0) {
+                this.IdentityFieldRow(t('地址 / 证件信息'), () => this.cur().identityAddress ?? '', t('已复制地址'))
               }
               if (
-                (!item.identityName || item.identityName.length === 0) &&
-                (!item.identityEmail || item.identityEmail.length === 0) &&
-                (!item.identityPhone || item.identityPhone.length === 0) &&
-                (!item.identityAddress || item.identityAddress.length === 0)
+                (this.cur().identityName ?? '').length === 0 &&
+                (this.cur().identityEmail ?? '').length === 0 &&
+                (this.cur().identityPhone ?? '').length === 0 &&
+                (this.cur().identityAddress ?? '').length === 0
               ) {
                 Text(t('暂无身份详情'))
                   .fontSize(12)
                   .fontColor(this.p().fgMain)
                   .opacity(0.55)
-                  .padding(16)
+                  .padding({ top: 12, bottom: 12 })
                   .width('100%')
                   .textAlign(TextAlign.Center)
               }
             }
             .width('100%')
+            .padding({ left: 16, right: 16, top: 14, bottom: 14 })
             .borderRadius(16)
             .backgroundColor(this.p().bgCard)
-            .border({ width: 1, color: this.p().border })
+            .border({ width: 0.8, color: this.p().border })
           } else {
-            // Login type
-            Column() {
-              Row({ space: 8 }) {
-                Column({ space: 2 }) {
-                  Text(t('账号')).fontSize(11).fontColor(this.p().fgMain).opacity(0.55)
-                  Text(item.username || '-')
-                    .fontSize(14)
-                    .fontWeight(FontWeight.Medium)
+            // Login type — clean divider-free compact card (label on line 1, value + actions on same centerline on line 2)
+            Column({ space: 12 }) {
+              // Row 1: Username
+              Column({ space: 3 }) {
+                Text(t('账号'))
+                  .fontSize(12)
+                  .fontColor(this.p().fgMain)
+                  .opacity(0.55)
+                Row({ space: 12 }) {
+                  Text(this.cur().username || '-')
+                    .fontSize(13.5)
                     .fontColor(this.p().fgMain)
                     .maxLines(1)
                     .textOverflow({ overflow: TextOverflow.Ellipsis })
-                }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+                    .layoutWeight(1)
 
-                Button(t('复制'))
-                  .height(30)
-                  .fontSize(12)
-                  .borderRadius(8)
-                  .backgroundColor(this.p().bgSub)
-                  .fontColor(this.p().fgMain)
-                  .border({ width: 1, color: this.p().border })
-                  .onClick(() => {
-                    SecurityService.copySensitive(item.username ?? '');
-                    vaultStore.showToast(t('已复制账号'));
-                  })
-              }.width('100%').padding(14)
-
-              Divider().strokeWidth(0.5).color(this.p().divider).margin({ left: 16 })
-
-              Column({ space: 8 }) {
-                Row() {
-                  Text(t('密码')).fontSize(11).fontColor(this.p().fgMain).opacity(0.55)
-                  Row({ space: 14 }) {
-                    Text(t('大字查看'))
-                      .fontSize(12)
+                  if ((this.cur().username ?? '').length > 0) {
+                    Button(t('复制'))
+                      .height(26)
+                      .padding({ left: 11, right: 11 })
+                      .fontSize(11.5)
                       .fontWeight(FontWeight.Medium)
+                      .borderRadius(13)
+                      .backgroundColor(this.p().brandSoft)
                       .fontColor(this.p().brand)
                       .onClick(() => {
-                        this.showLargeType = true;
+                        SecurityService.copySensitive(this.cur().username ?? '');
+                        vaultStore.showToast(t('已复制账号'));
                       })
-                    Text(this.showSecret ? t('隐藏') : t('显示'))
-                      .fontSize(12)
-                      .fontWeight(FontWeight.Medium)
-                      .fontColor(this.p().brand)
-                      .onClick(() => {
-                        this.showSecret = !this.showSecret;
-                      })
-                    Text(t('复制'))
-                      .fontSize(12)
-                      .fontWeight(FontWeight.Medium)
-                      .fontColor(this.p().brand)
-                      .onClick(() => {
-                        SecurityService.copySensitive(item.password ?? '');
-                        vaultStore.showToast(t('已复制密码'));
-                      })
-                  }
-                }.width('100%').justifyContent(FlexAlign.SpaceBetween)
-
-                Row() {
-                  if (this.showSecret) {
-                    Text() {
-                      ForEach(
-                        colorizePasswordSegments(item.password ?? ''),
-                        (seg: ColoredCharSegment) => {
-                          Span(seg.text)
-                            .fontColor(seg.color)
-                            .fontSize(14)
-                            .fontFamily('monospace')
-                        }
-                      )
-                    }.width('100%')
-                  } else {
-                    Text('••••••••••••')
-                      .fontSize(14)
-                      .fontFamily('monospace')
-                      .fontColor('#FFFFFF')
                   }
                 }
                 .width('100%')
-                .padding(12)
-                .borderRadius(12)
-                .backgroundColor('#0F172A')
-              }.width('100%').padding(14)
+                .alignItems(VerticalAlign.Center)
+              }
+              .width('100%')
+              .alignItems(HorizontalAlign.Start)
 
-              if (item.url && item.url.length > 0) {
-                Divider().strokeWidth(0.5).color(this.p().divider).margin({ left: 16 })
-                Row({ space: 8 }) {
-                  Column({ space: 2 }) {
-                    Text(t('网址')).fontSize(11).fontColor(this.p().fgMain).opacity(0.55)
-                    Text(item.url)
-                      .fontSize(13)
-                      .fontWeight(FontWeight.Medium)
+              // Row 2: Password
+              Column({ space: 3 }) {
+                Text(t('密码'))
+                  .fontSize(12)
+                  .fontColor(this.p().fgMain)
+                  .opacity(0.55)
+                Row({ space: 10 }) {
+                  if (this.showSecret) {
+                    Text() {
+                      ForEach(
+                        colorizePasswordSegments(this.cur().password ?? '', vaultStore.theme === 'dark'),
+                        (seg: ColoredCharSegment) => {
+                          Span(seg.text)
+                            .fontColor(seg.color)
+                            .fontSize(13.5)
+                            .fontFamily('monospace')
+                        }
+                      )
+                    }
+                    .layoutWeight(1)
+                  } else {
+                    Text((this.cur().password ?? '').length === 0 ? '-' : '••••••••••••')
+                      .fontSize(13.5)
+                      .fontFamily('monospace')
+                      .fontColor(this.p().fgMain)
+                      .opacity((this.cur().password ?? '').length === 0 ? 0.55 : 0.72)
+                      .layoutWeight(1)
+                  }
+
+                  if ((this.cur().password ?? '').length > 0) {
+                    Row({ space: 6 }) {
+                      Stack() {
+                        SymbolGlyph(this.showSecret ? $r('sys.symbol.eye_slash') : $r('sys.symbol.eye'))
+                          .fontSize(14)
+                          .fontColor([this.p().fgMain])
+                          .opacity(0.65)
+                      }
+                      .width(26)
+                      .height(26)
+                      .borderRadius(13)
+                      .backgroundColor(this.p().bgSub)
+                      .onClick(() => {
+                        this.showSecret = !this.showSecret;
+                      })
+
+                      Text(t('大字'))
+                        .height(26)
+                        .padding({ left: 9, right: 9 })
+                        .fontSize(11)
+                        .fontWeight(FontWeight.Medium)
+                        .fontColor(this.p().fgMain)
+                        .opacity(0.72)
+                        .borderRadius(13)
+                        .backgroundColor(this.p().bgSub)
+                        .textAlign(TextAlign.Center)
+                        .onClick(() => {
+                          this.showLargeType = true;
+                        })
+
+                      Button(t('复制'))
+                        .height(26)
+                        .padding({ left: 11, right: 11 })
+                        .fontSize(11.5)
+                        .fontWeight(FontWeight.Medium)
+                        .borderRadius(13)
+                        .backgroundColor(this.p().brandSoft)
+                        .fontColor(this.p().brand)
+                        .onClick(() => {
+                          SecurityService.copySensitive(this.cur().password ?? '');
+                          vaultStore.showToast(t('已复制密码'));
+                        })
+                    }
+                    .alignItems(VerticalAlign.Center)
+                  }
+                }
+                .width('100%')
+                .alignItems(VerticalAlign.Center)
+              }
+              .width('100%')
+              .alignItems(HorizontalAlign.Start)
+
+              if ((this.cur().url ?? '').length > 0) {
+                // Row 3: Website URL
+                Column({ space: 3 }) {
+                  Text(t('网址'))
+                    .fontSize(12)
+                    .fontColor(this.p().fgMain)
+                    .opacity(0.55)
+                  Row({ space: 12 }) {
+                    Text(this.cur().url ?? '')
+                      .fontSize(13.5)
                       .fontColor(this.p().brand)
                       .maxLines(1)
                       .textOverflow({ overflow: TextOverflow.Ellipsis })
-                  }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+                      .layoutWeight(1)
 
-                  Button(t('打开'))
-                    .height(30)
-                    .fontSize(12)
-                    .borderRadius(8)
-                    .backgroundColor(this.p().bgSub)
-                    .fontColor(this.p().fgMain)
-                    .border({ width: 1, color: this.p().border })
-                    .onClick(() => {
-                      const ctx = getContext(this) as common.UIAbilityContext;
-                      const url = item.url ?? '';
-                      const fullUrl = url.startsWith('http://') || url.startsWith('https://') ? url : `https://${url}`;
-                      SecurityService.openExternalUrl(ctx, fullUrl);
-                    })
-                }.width('100%').padding(14)
+                    Button(t('打开'))
+                      .height(26)
+                      .padding({ left: 11, right: 11 })
+                      .fontSize(11.5)
+                      .fontWeight(FontWeight.Medium)
+                      .borderRadius(13)
+                      .backgroundColor(this.p().brandSoft)
+                      .fontColor(this.p().brand)
+                      .onClick(() => {
+                        const ctx = getContext(this) as common.UIAbilityContext;
+                        const raw = (this.cur().url ?? '').trim();
+                        if (raw.length === 0) {
+                          return;
+                        }
+                        const lower = raw.toLowerCase();
+                        let fullUrl = raw;
+                        if (!lower.startsWith('http://') && !lower.startsWith('https://')) {
+                          if (raw.includes('://')) {
+                            vaultStore.showToast(t('无效的网址格式'), true);
+                            return;
+                          }
+                          fullUrl = `https://${raw}`;
+                        }
+                        SecurityService.openExternalUrl(ctx, fullUrl);
+                      })
+                  }
+                  .width('100%')
+                  .alignItems(VerticalAlign.Center)
+                }
+                .width('100%')
+                .alignItems(HorizontalAlign.Start)
               }
             }
             .width('100%')
+            .padding({ left: 16, right: 16, top: 14, bottom: 14 })
             .borderRadius(16)
             .backgroundColor(this.p().bgCard)
-            .border({ width: 1, color: this.p().border })
+            .border({ width: 0.8, color: this.p().border })
           }
 
           // Live OTP Card
-          if (item.otpSecret && item.otpSecret.length > 0) {
-            this.DetailOtpCard(item.otpSecret)
+          if ((this.cur().otpSecret ?? '').length > 0) {
+            this.DetailOtpCard()
           }
 
           // Notes Card (non-note types)
-          if (item.type !== 'note' && item.notes && item.notes.length > 0) {
-            Column({ space: 4 }) {
-              Text(t('备注')).fontSize(11).fontColor(this.p().fgMain).opacity(0.55)
-              Text(item.notes).fontSize(13).lineHeight(20).fontColor(this.p().fgMain)
+          if (this.cur().type !== 'note' && (this.cur().notes ?? '').length > 0) {
+            Column({ space: 6 }) {
+              Row() {
+                Text(t('备注')).fontSize(12).fontColor(this.p().fgMain).opacity(0.55)
+                Button(t('复制'))
+                  .height(26)
+                  .padding({ left: 11, right: 11 })
+                  .fontSize(11.5)
+                  .fontWeight(FontWeight.Medium)
+                  .borderRadius(13)
+                  .backgroundColor(this.p().brandSoft)
+                  .fontColor(this.p().brand)
+                  .onClick(() => {
+                    SecurityService.copySensitive(this.cur().notes ?? '');
+                    vaultStore.showToast(t('已复制备忘'));
+                  })
+              }.width('100%').justifyContent(FlexAlign.SpaceBetween).alignItems(VerticalAlign.Center)
+
+              Text(this.cur().notes ?? '').fontSize(13.5).lineHeight(20).fontColor(this.p().fgMain)
             }
             .width('100%')
             .alignItems(HorizontalAlign.Start)
-            .padding(16)
+            .padding({ left: 16, right: 16, top: 14, bottom: 14 })
             .borderRadius(16)
             .backgroundColor(this.p().bgCard)
-            .border({ width: 1, color: this.p().border })
+            .border({ width: 0.8, color: this.p().border })
+          }
+
+          // Custom Fields Card (desktop / KDBX imported custom fields)
+          if (this.customFieldKeys().length > 0) {
+            Column({ space: 12 }) {
+              Text(t('自定义字段'))
+                .fontSize(12)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(this.p().fgMain)
+                .opacity(0.55)
+                .width('100%')
+
+              ForEach(this.customFieldKeys(), (cfKey: string) => {
+                this.IdentityFieldRow(
+                  cfKey,
+                  () => (this.cur().customFields ?? {})[cfKey] ?? '',
+                  t('已复制')
+                )
+              }, (cfKey: string) => cfKey)
+            }
+            .width('100%')
+            .padding({ left: 16, right: 16, top: 14, bottom: 14 })
+            .borderRadius(16)
+            .backgroundColor(this.p().bgCard)
+            .border({ width: 0.8, color: this.p().border })
           }
 
           // Password History
-          if (item.passwordHistory && item.passwordHistory.length > 0) {
+          if ((this.cur().passwordHistory ?? []).length > 0) {
             Column() {
-              Text(t('历史密码（已隐藏）'))
-                .fontSize(11)
+              Text(t('历史密码'))
+                .fontSize(12)
                 .fontWeight(FontWeight.Medium)
                 .fontColor(this.p().fgMain)
                 .opacity(0.6)
                 .width('100%')
-                .padding({ left: 16, right: 16, top: 10, bottom: 10 })
+                .padding({ left: 16, right: 16, top: 12, bottom: 10 })
 
-              ForEach(item.passwordHistory, (h: PasswordHistoryEntry) => {
-                Divider().strokeWidth(0.5).color(this.p().divider).margin({ left: 16 })
-                Row() {
+              ForEach(this.cur().passwordHistory ?? [], (h: PasswordHistoryEntry, idx: number) => {
+                Divider().strokeWidth(0.5).color(this.p().divider).margin({ left: 16, right: 16 })
+                Row({ space: 8 }) {
                   Column({ space: 2 }) {
-                    Text('••••••••••••').fontSize(13).fontFamily('monospace').fontColor(this.p().fgMain)
+                    if (this.revealedHistIdx === idx) {
+                      Text() {
+                        ForEach(
+                          colorizePasswordSegments(h.password, vaultStore.theme === 'dark'),
+                          (seg: ColoredCharSegment) => {
+                            Span(seg.text)
+                              .fontColor(seg.color)
+                              .fontSize(13)
+                              .fontFamily('monospace')
+                          }
+                        )
+                      }
+                      .width('100%')
+                    } else {
+                      Text('••••••••••••')
+                        .fontSize(13)
+                        .fontFamily('monospace')
+                        .fontColor(this.p().fgMain)
+                        .opacity(0.75)
+                    }
                     Text(h.changedAt).fontSize(11).fontColor(this.p().fgMain).opacity(0.5)
                   }.alignItems(HorizontalAlign.Start).layoutWeight(1)
-                  Row({ space: 12 }) {
+                  Row({ space: 10 }) {
+                    Stack() {
+                      SymbolGlyph(
+                        this.revealedHistIdx === idx ? $r('sys.symbol.eye_slash') : $r('sys.symbol.eye')
+                      )
+                        .fontSize(14)
+                        .fontColor([this.p().fgMain])
+                        .opacity(0.65)
+                    }
+                    .width(26)
+                    .height(26)
+                    .borderRadius(13)
+                    .backgroundColor(this.p().bgSub)
+                    .onClick(() => {
+                      this.revealedHistIdx = this.revealedHistIdx === idx ? -1 : idx;
+                    })
                     Text(t('复制'))
                       .fontSize(12)
                       .fontWeight(FontWeight.Medium)
@@ -606,105 +1057,138 @@ export struct DetailView {
                       .fontWeight(FontWeight.Medium)
                       .fontColor(this.p().brand)
                       .onClick(() => {
-                        const updated: VaultItem = {
-                          id: item.id,
-                          type: item.type,
-                          title: item.title,
-                          folder: item.folder,
-                          username: item.username,
-                          password: h.password,
-                          url: item.url,
-                          otpSecret: item.otpSecret,
-                          notes: item.notes,
-                          updatedAt: item.updatedAt,
-                        };
-                        vaultStore.upsertItem(updated, item.id);
+                        this.revealedHistIdx = -1;
+                        vaultStore.restorePasswordFromHistory(this.cur().id, h.password);
                         vaultStore.showToast(t('已恢复该历史密码'));
                       })
-                  }
-                }.width('100%').padding({ left: 16, right: 16, top: 12, bottom: 12 })
+                  }.alignItems(VerticalAlign.Center)
+                }.width('100%').padding({ left: 16, right: 16, top: 12, bottom: 12 }).alignItems(VerticalAlign.Center)
               })
             }
             .width('100%')
             .borderRadius(16)
             .backgroundColor(this.p().bgCard)
-            .border({ width: 1, color: this.p().border })
+            .border({ width: 0.8, color: this.p().border })
           }
         }
-        .padding(16)
+        .padding({ left: 16, right: 16, top: 14, bottom: SecurityService.sheetBottomPad(20) })
       }
+      .align(Alignment.TopStart)
       .layoutWeight(1)
+      .width('100%')
       .scrollBar(BarState.Off)
+      .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.BOTTOM])
     }
     .width('100%')
     .height('100%')
     .backgroundColor(this.p().bgPage)
-    .bindSheet($$this.showMoreSheet, this.MoreActionSheet(item), {
+    .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.BOTTOM])
+    .bindSheet($$this.showMoreSheet, this.MoreActionSheet(), {
       detents: [SheetSize.FIT_CONTENT],
       dragBar: true,
+      showClose: false,
+      backgroundColor: this.p().bgPage,
+      onDisappear: () => {
+        this.showMoreSheet = false;
+      },
     })
   }
 
   @Builder
-  IdentityFieldRow(label: string, value: string) {
-    Row({ space: 8 }) {
-      Column({ space: 2 }) {
-        Text(label).fontSize(11).fontColor(this.p().fgMain).opacity(0.55)
-        Text(value).fontSize(14).fontWeight(FontWeight.Medium).fontColor(this.p().fgMain)
-      }.layoutWeight(1).alignItems(HorizontalAlign.Start)
-      Button(t('复制'))
-        .height(30)
-        .fontSize(12)
-        .borderRadius(8)
-        .backgroundColor(this.p().bgSub)
-        .fontColor(this.p().fgMain)
-        .border({ width: 1, color: this.p().border })
-        .onClick(() => {
-          SecurityService.copySensitive(value);
-          vaultStore.showToast(t('已复制'));
-        })
-    }.width('100%').padding(14)
+  IdentityFieldRow(label: string, getValue: () => string, toastMsg: string = t('已复制')) {
+    Column({ space: 3 }) {
+      Text(label).fontSize(12).fontColor(this.p().fgMain).opacity(0.55)
+      Row({ space: 12 }) {
+        Text(getValue())
+          .fontSize(13.5)
+          .fontColor(this.p().fgMain)
+          .wordBreak(WordBreak.BREAK_ALL)
+          .layoutWeight(1)
+        Button(t('复制'))
+          .height(26)
+          .padding({ left: 11, right: 11 })
+          .fontSize(11.5)
+          .fontWeight(FontWeight.Medium)
+          .borderRadius(13)
+          .backgroundColor(this.p().brandSoft)
+          .fontColor(this.p().brand)
+          .onClick(() => {
+            const val = getValue();
+            if (val.length === 0) {
+              return;
+            }
+            SecurityService.copySensitive(val);
+            vaultStore.showToast(toastMsg);
+          })
+      }
+      .width('100%')
+      .alignItems(VerticalAlign.Center)
+    }
+    .width('100%')
+    .alignItems(HorizontalAlign.Start)
   }
 
   @Builder
-  DetailOtpCard(secret: string) {
-    Row() {
-      Column({ space: 4 }) {
-        Text(t('两步动态验证码'))
-          .fontSize(12)
-          .fontWeight(FontWeight.Medium)
-          .fontColor(this.p().brand)
-        Text(this.liveTotp(secret).fmt)
+  DetailOtpCard() {
+    Column({ space: 6 }) {
+      Text(t('两步动态验证码'))
+        .fontSize(12)
+        .fontWeight(FontWeight.Medium)
+        .fontColor(this.p().brand)
+
+      Row({ space: 10 }) {
+        Text(this.liveTotp(this.cur().otpSecret ?? '').fmt)
           .fontSize(24)
           .fontWeight(FontWeight.Bold)
           .fontFamily('monospace')
-          .fontColor(this.p().fgMain)
-      }.alignItems(HorizontalAlign.Start).layoutWeight(1)
+          .fontColor(this.liveTotp(this.cur().otpSecret ?? '').rem <= 5 ? this.p().danger : this.p().fgMain)
+          .maxLines(1)
+          .layoutWeight(1)
 
-      Row({ space: 10 }) {
-        Stack() {
-          Circle({ width: 38, height: 38 })
-            .fill(Color.Transparent)
-            .stroke(this.liveTotp(secret).rem <= 5 ? this.p().danger : this.p().brand)
-            .strokeWidth(2)
-          Text(`${this.liveTotp(secret).rem}s`)
-            .fontSize(11)
-            .fontWeight(FontWeight.Bold)
-            .fontColor(this.liveTotp(secret).rem <= 5 ? this.p().danger : this.p().brand)
-        }
-        Button(t('复制'))
-          .height(34)
-          .fontSize(12)
-          .borderRadius(10)
-          .backgroundColor(this.p().brand)
-          .fontColor('#FFFFFF')
-          .onClick(() => {
-            SecurityService.copySensitive(this.liveTotp(secret).raw);
-            vaultStore.showToast(t('已复制验证码'));
-          })
+        Row({ space: 10 }) {
+          Stack({ alignContent: Alignment.Center }) {
+            Progress({
+              value: this.liveTotp(this.cur().otpSecret ?? '').rem,
+              total: this.liveTotp(this.cur().otpSecret ?? '').period,
+              type: ProgressType.Ring,
+            })
+              .width(30)
+              .height(30)
+              .color(this.liveTotp(this.cur().otpSecret ?? '').rem <= 5 ? this.p().danger : this.p().brand)
+              .backgroundColor(this.p().bgSub)
+              .style({ strokeWidth: 2.5 })
+            Text(`${this.liveTotp(this.cur().otpSecret ?? '').rem}`)
+              .fontSize(10.5)
+              .fontWeight(FontWeight.Bold)
+              .fontColor(this.liveTotp(this.cur().otpSecret ?? '').rem <= 5 ? this.p().danger : this.p().brand)
+          }
+          .width(30)
+          .height(30)
+
+          Button(t('复制'))
+            .height(30)
+            .padding({ left: 14, right: 14 })
+            .fontSize(12)
+            .fontWeight(FontWeight.Medium)
+            .borderRadius(15)
+            .backgroundColor(this.p().brand)
+            .fontColor('#FFFFFF')
+            .onClick(() => {
+              const raw = this.liveTotp(this.cur().otpSecret ?? '').raw;
+              if (raw.length === 0) {
+                vaultStore.showToast(t('密钥无效'), true);
+                return;
+              }
+              SecurityService.copySensitive(raw);
+              vaultStore.showToast(t('已复制验证码'));
+            })
+        }.alignItems(VerticalAlign.Center)
       }
+      .width('100%')
+      .alignItems(VerticalAlign.Center)
     }
     .width('100%')
+    .alignItems(HorizontalAlign.Start)
     .padding(16)
     .borderRadius(16)
     .backgroundColor(this.p().bgCard)
@@ -730,11 +1214,14 @@ export struct EditCredentialSheet {
   @Local efCardNo: string = '';
   @Local efCardExp: string = '';
   @Local efCardCvv: string = '';
+  @Local efShowCvv: boolean = false;
   @Local efIdName: string = '';
   @Local efIdEmail: string = '';
   @Local efIdPhone: string = '';
   @Local efIdAddr: string = '';
   @Local efNotes: string = '';
+  @Local efExpiresAt: string = '';
+  @Local efCustomRows: CustomFieldDraft[] = [];
 
   @Local showQuickGen: boolean = false;
   @Local quickGenPwd: string = '';
@@ -755,11 +1242,22 @@ export struct EditCredentialSheet {
     this.efCardNo = it?.cardNumber ?? '';
     this.efCardExp = it?.cardExpiry ?? '';
     this.efCardCvv = it?.cardCvv ?? '';
+    this.efShowCvv = it === null;
     this.efIdName = it?.identityName ?? '';
     this.efIdEmail = it?.identityEmail ?? '';
     this.efIdPhone = it?.identityPhone ?? '';
     this.efIdAddr = it?.identityAddress ?? '';
     this.efNotes = it?.notes ?? '';
+    this.efExpiresAt = it?.expiresAt ?? '';
+    const rows: CustomFieldDraft[] = [];
+    if (it && it.customFields) {
+      const keys = Object.keys(it.customFields);
+      for (let i = 0; i < keys.length; i++) {
+        const k = keys[i];
+        rows.push({ id: `cf_${i}_${Date.now()}`, key: k, value: it.customFields[k] ?? '' });
+      }
+    }
+    this.efCustomRows = rows;
   }
 
   private p(): ThemePalette {
@@ -810,9 +1308,85 @@ export struct EditCredentialSheet {
       const parsed = RustCoreBridge.parseOtpauthUri(raw);
       this.efOtp = parsed.secret;
       vaultStore.showToast(t('已识别并填入两步验证密钥'));
-    } catch (e) {
-      vaultStore.showToast((e as Error).message, true);
+    } catch (_) {
+      vaultStore.showToast(t('无法识别该二维码，请扫描有效的两步验证二维码'), true);
     }
+  }
+
+  private pickExpiresDate(): void {
+    const now = new Date();
+    const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+    let startDate = todayStart;
+    let endDate = new Date(now.getFullYear() + 30, 11, 31);
+    let initial = todayStart;
+
+    if (this.efExpiresAt.length >= 10) {
+      const parts = this.efExpiresAt.slice(0, 10).split('-');
+      if (parts.length === 3) {
+        const y = parseInt(parts[0], 10);
+        const m = parseInt(parts[1], 10);
+        const d = parseInt(parts[2], 10);
+        if (!Number.isNaN(y) && !Number.isNaN(m) && !Number.isNaN(d)) {
+          const existing = new Date(y, m - 1, d);
+          initial = existing;
+          if (existing.getTime() < startDate.getTime()) {
+            startDate = existing;
+          }
+          if (existing.getTime() > endDate.getTime()) {
+            endDate = existing;
+          }
+        }
+      }
+    }
+
+    this.getUIContext().showDatePickerDialog({
+      start: startDate,
+      end: endDate,
+      selected: initial,
+      onDateAccept: (val: Date) => {
+        const y = val.getFullYear();
+        const m = `${val.getMonth() + 1}`.padStart(2, '0');
+        const d = `${val.getDate()}`.padStart(2, '0');
+        this.efExpiresAt = `${y}-${m}-${d}`;
+      },
+    });
+  }
+
+  private addCustomFieldRow(): void {
+    this.efCustomRows = [
+      ...this.efCustomRows,
+      { id: `cf_${Date.now()}_${this.efCustomRows.length}`, key: '', value: '' },
+    ];
+  }
+
+  private setCustomFieldKey(rowId: string, nextKey: string): void {
+    const next: CustomFieldDraft[] = [];
+    for (let i = 0; i < this.efCustomRows.length; i++) {
+      const r = this.efCustomRows[i];
+      if (r.id === rowId) {
+        next.push({ id: r.id, key: nextKey, value: r.value });
+      } else {
+        next.push(r);
+      }
+    }
+    this.efCustomRows = next;
+  }
+
+  private setCustomFieldValue(rowId: string, nextVal: string): void {
+    const next: CustomFieldDraft[] = [];
+    for (let i = 0; i < this.efCustomRows.length; i++) {
+      const r = this.efCustomRows[i];
+      if (r.id === rowId) {
+        next.push({ id: r.id, key: r.key, value: nextVal });
+      } else {
+        next.push(r);
+      }
+    }
+    this.efCustomRows = next;
+  }
+
+  private removeCustomFieldRow(rowId: string): void {
+    this.efCustomRows = this.efCustomRows.filter((r: CustomFieldDraft) => r.id !== rowId);
   }
 
   private handleSave(): void {
@@ -820,7 +1394,63 @@ export struct EditCredentialSheet {
       vaultStore.showToast(t('请填写标题'), true);
       return;
     }
+    if (this.efType === 'login' &&
+      this.efUser.trim().length === 0 &&
+      this.efPass.length === 0 &&
+      this.efUrl.trim().length === 0 &&
+      this.efOtp.trim().length === 0) {
+      vaultStore.showToast(t('请至少填写账号、密码或网址中的一项'), true);
+      return;
+    }
+    if (this.efType === 'card' && this.efCardNo.trim().length === 0) {
+      vaultStore.showToast(t('请填写卡号'), true);
+      return;
+    }
+    if (this.efType === 'note' && this.efNotes.trim().length === 0) {
+      vaultStore.showToast(t('请填写加密备忘正文'), true);
+      return;
+    }
+    if (this.efType === 'identity' &&
+      this.efIdName.trim().length === 0 &&
+      this.efIdEmail.trim().length === 0 &&
+      this.efIdPhone.trim().length === 0 &&
+      this.efIdAddr.trim().length === 0) {
+      vaultStore.showToast(t('请至少填写一项身份信息'), true);
+      return;
+    }
+    let normalizedOtp = this.efOtp.trim();
+    if (this.efType === 'login' && normalizedOtp.length > 0) {
+      try {
+        const lowerOtp = normalizedOtp.toLowerCase();
+        if (lowerOtp.startsWith('otpauth://') || lowerOtp.startsWith('steam://')) {
+          const parsed = RustCoreBridge.parseOtpauthUri(normalizedOtp);
+          normalizedOtp = parsed.secret.trim();
+          this.efOtp = normalizedOtp;
+        }
+        RustCoreBridge.generateTotp(normalizedOtp);
+      } catch (_) {
+        vaultStore.showToast(t('两步验证密钥格式无效，请检查后重试'), true);
+        return;
+      }
+    }
     const editingId = this.editItem ? this.editItem.id : '';
+    const cfMap: Record<string, string> = {};
+    for (let i = 0; i < this.efCustomRows.length; i++) {
+      const rk = this.efCustomRows[i].key.trim();
+      const rv = this.efCustomRows[i].value;
+      if (rk.length === 0 && rv.trim().length === 0) {
+        continue;
+      }
+      if (rk.length === 0 || rv.trim().length === 0) {
+        vaultStore.showToast(t('请完整填写自定义字段的名称和值'), true);
+        return;
+      }
+      if (cfMap[rk] !== undefined) {
+        vaultStore.showToast(t('自定义字段名称不能重复'), true);
+        return;
+      }
+      cfMap[rk] = rv;
+    }
     const draft: VaultItem = {
       id: editingId || `item_${Date.now()}`,
       type: this.efType,
@@ -829,7 +1459,7 @@ export struct EditCredentialSheet {
       username: this.efUser,
       password: this.efPass,
       url: this.efUrl,
-      otpSecret: this.efOtp.trim(),
+      otpSecret: normalizedOtp,
       cardName: this.efCardName,
       cardNumber: this.efCardNo,
       cardExpiry: this.efCardExp,
@@ -839,6 +1469,8 @@ export struct EditCredentialSheet {
       identityPhone: this.efIdPhone,
       identityAddress: this.efIdAddr,
       notes: this.efNotes,
+      expiresAt: this.efExpiresAt.trim(),
+      customFields: cfMap,
       updatedAt: '',
     };
     const saved = vaultStore.upsertItem(draft, editingId);
@@ -866,29 +1498,37 @@ export struct EditCredentialSheet {
 
         Row() {
           Text() {
-            ForEach(colorizePasswordSegments(this.quickGenPwd), (seg: ColoredCharSegment) => {
-              Span(seg.text).fontColor(seg.color).fontSize(15).fontFamily('monospace')
-            })
+            ForEach(
+              colorizePasswordSegments(this.quickGenPwd, vaultStore.theme === 'dark'),
+              (seg: ColoredCharSegment) => {
+                Span(seg.text).fontColor(seg.color).fontSize(15).fontFamily('monospace')
+              }
+            )
           }
+          .width('100%')
+          .lineHeight(22)
+          .wordBreak(WordBreak.BREAK_ALL)
         }
         .width('100%')
         .padding(16)
         .borderRadius(14)
-        .backgroundColor('#0F172A')
+        .backgroundColor(vaultStore.theme === 'dark' ? '#0B0F19' : this.p().bgSub)
+        .border({ width: 0.8, color: this.p().border })
 
         Row({ space: 10 }) {
-          Button(t('取消'))
+          Button(t('取消'), { type: ButtonType.Normal })
             .layoutWeight(1)
             .height(42)
             .borderRadius(12)
             .fontSize(13)
+            .fontWeight(FontWeight.Medium)
             .backgroundColor(this.p().bgSub)
             .fontColor(this.p().fgMain)
-            .border({ width: 1, color: this.p().border })
+            .border({ width: 0.8, color: this.p().border, radius: 12 })
             .onClick(() => {
               this.showQuickGen = false;
             })
-          Button(t('使用此密码'))
+          Button(t('使用此密码'), { type: ButtonType.Normal })
             .layoutWeight(1)
             .height(42)
             .borderRadius(12)
@@ -897,6 +1537,9 @@ export struct EditCredentialSheet {
             .backgroundColor(this.p().brand)
             .fontColor('#FFFFFF')
             .onClick(() => {
+              if (this.quickGenPwd.length === 0) {
+                return;
+              }
               this.efPass = this.quickGenPwd;
               this.showQuickGen = false;
               vaultStore.showToast(t('已填入生成的随机密码'));
@@ -908,7 +1551,8 @@ export struct EditCredentialSheet {
       .padding(18)
       .borderRadius(20)
       .backgroundColor(this.p().bgCard)
-      .border({ width: 1, color: this.p().border })
+      .border({ width: 0.8, color: this.p().border })
+      .shadow({ radius: 24, color: '#33000000', offsetY: 8 })
       .onClick(() => {
         // Consume tap inside modal card
       })
@@ -916,6 +1560,7 @@ export struct EditCredentialSheet {
     .width('100%')
     .height('100%')
     .backgroundColor('#66000000')
+    .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM])
     .onClick(() => {
       this.showQuickGen = false;
     })
@@ -928,24 +1573,26 @@ export struct EditCredentialSheet {
     val: string,
     onValChange: (v: string) => void,
     isMono: boolean = false,
-    isPassword: boolean = false
+    isPassword: boolean = false,
+    inputType: InputType = InputType.Normal
   ) {
     Column({ space: 6 }) {
       Text(label)
-        .fontSize(11)
+        .fontSize(12)
         .fontColor(this.p().fgMain)
         .opacity(0.6)
         .padding({ left: 4 })
         .width('100%')
       Row() {
         TextInput({ placeholder: placeholder, text: val })
-          .type(isPassword ? InputType.Password : InputType.Normal)
+          .type(isPassword ? InputType.Password : inputType)
           .showPasswordIcon(false)
-          .fontSize(12)
+          .fontSize(14)
           .fontFamily(isMono && val.length > 0 ? 'monospace' : '')
           .fontColor(this.p().fgMain)
           .placeholderColor(this.p().placeholder)
-          .placeholderFont({ size: 12 })
+          .placeholderFont({ size: 14 })
+          .padding({ left: 0, right: 0 })
           .backgroundColor(Color.Transparent)
           .width('100%')
           .height('100%')
@@ -954,8 +1601,8 @@ export struct EditCredentialSheet {
           })
       }
       .width('100%')
-      .height(40)
-      .padding({ left: 12, right: 12 })
+      .height(46)
+      .padding({ left: 14, right: 14 })
       .borderRadius(12)
       .backgroundColor(this.p().bgCard)
       .border({ width: 1, color: this.p().border })
@@ -966,31 +1613,39 @@ export struct EditCredentialSheet {
     Stack() {
       Column() {
         // Sheet Header
-      Row() {
-        Text(t('取消'))
-          .fontSize(14)
-          .fontWeight(FontWeight.Medium)
-          .fontColor(this.p().fgMain)
-          .opacity(0.6)
-          .onClick(() => {
-            this.onClose();
-          })
+      Stack({ alignContent: Alignment.Center }) {
         Text(this.editItem ? t('编辑凭证') : t('新建凭证'))
           .fontSize(15)
           .fontWeight(FontWeight.Bold)
           .fontColor(this.p().fgMain)
-        Text(t('保存'))
-          .fontSize(14)
-          .fontWeight(FontWeight.Medium)
-          .fontColor(this.p().brand)
-          .onClick(() => {
-            this.handleSave();
-          })
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+          .padding({ left: 60, right: 60 })
+
+        Row() {
+          Text(t('取消'))
+            .fontSize(14)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.p().fgMain)
+            .opacity(0.6)
+            .onClick(() => {
+              this.onClose();
+            })
+          Text(t('保存'))
+            .fontSize(14)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.p().brand)
+            .onClick(() => {
+              this.handleSave();
+            })
+        }
+        .width('100%')
+        .justifyContent(FlexAlign.SpaceBetween)
+        .alignItems(VerticalAlign.Center)
       }
       .width('100%')
       .height(44)
       .padding({ left: 16, right: 16 })
-      .justifyContent(FlexAlign.SpaceBetween)
       .border({ width: { bottom: 0.5 }, color: this.p().divider })
 
       Scroll() {
@@ -1031,15 +1686,40 @@ export struct EditCredentialSheet {
           .borderRadius(12)
           .backgroundColor(this.p().segTrack)
 
-          // Title
-          this.FormInputBox(t('标题 *'), this.titlePlaceholder(), this.efTitle, (v: string) => {
-            this.efTitle = v;
-          })
+          // Title (inline so placeholder reacts to efType changes)
+          Column({ space: 6 }) {
+            Text(t('标题 *'))
+              .fontSize(12)
+              .fontColor(this.p().fgMain)
+              .opacity(0.6)
+              .padding({ left: 4 })
+              .width('100%')
+            Row() {
+              TextInput({ placeholder: this.titlePlaceholder(), text: this.efTitle })
+                .fontSize(14)
+                .fontColor(this.p().fgMain)
+                .placeholderColor(this.p().placeholder)
+                .placeholderFont({ size: 14 })
+                .padding({ left: 0, right: 0 })
+                .backgroundColor(Color.Transparent)
+                .width('100%')
+                .height('100%')
+                .onChange((v: string) => {
+                  this.efTitle = v;
+                })
+            }
+            .width('100%')
+            .height(46)
+            .padding({ left: 14, right: 14 })
+            .borderRadius(12)
+            .backgroundColor(this.p().bgCard)
+            .border({ width: 1, color: this.p().border })
+          }
 
           // Folder Chips
           Column({ space: 6 }) {
             Text(t('文件夹'))
-              .fontSize(11)
+              .fontSize(12)
               .fontColor(this.p().fgMain)
               .opacity(0.6)
               .padding({ left: 4 })
@@ -1068,6 +1748,7 @@ export struct EditCredentialSheet {
             }
             .scrollable(ScrollDirection.Horizontal)
             .scrollBar(BarState.Off)
+            .align(Alignment.Start)
             .width('100%')
           }
 
@@ -1086,9 +1767,9 @@ export struct EditCredentialSheet {
               // Password with Quick Gen + Eye toggle
               Column({ space: 6 }) {
                 Row() {
-                  Text(t('密码')).fontSize(11).fontColor(this.p().fgMain).opacity(0.6)
+                  Text(t('密码')).fontSize(12).fontColor(this.p().fgMain).opacity(0.6)
                   Text(t('生成强密码'))
-                    .fontSize(11)
+                    .fontSize(12)
                     .fontWeight(FontWeight.Medium)
                     .fontColor(this.p().brand)
                     .onClick(() => {
@@ -1101,11 +1782,12 @@ export struct EditCredentialSheet {
                   TextInput({ placeholder: t('输入登录密码'), text: this.efPass })
                     .type(this.efShowPass ? InputType.Normal : InputType.Password)
                     .showPasswordIcon(false)
-                    .fontSize(12)
+                    .fontSize(14)
                     .fontFamily(this.efPass.length > 0 ? 'monospace' : '')
                     .fontColor(this.p().fgMain)
                     .placeholderColor(this.p().placeholder)
-                    .placeholderFont({ size: 12 })
+                    .placeholderFont({ size: 14 })
+                    .padding({ left: 0, right: 0 })
                     .backgroundColor(Color.Transparent)
                     .layoutWeight(1)
                     .height('100%')
@@ -1122,8 +1804,8 @@ export struct EditCredentialSheet {
                     })
                 }
                 .width('100%')
-                .height(40)
-                .padding({ left: 12, right: 10 })
+                .height(46)
+                .padding({ left: 14, right: 12 })
                 .borderRadius(12)
                 .backgroundColor(this.p().bgCard)
                 .border({ width: 1, color: this.p().border })
@@ -1131,14 +1813,14 @@ export struct EditCredentialSheet {
 
               this.FormInputBox(t('网址 / 域名（可选）'), 'https://...', this.efUrl, (v: string) => {
                 this.efUrl = v;
-              })
+              }, false, false, InputType.URL)
 
               // 2FA Secret with QR scan link
               Column({ space: 6 }) {
                 Row() {
-                  Text(t('两步验证密钥（可选）')).fontSize(11).fontColor(this.p().fgMain).opacity(0.6)
+                  Text(t('两步验证密钥（可选）')).fontSize(12).fontColor(this.p().fgMain).opacity(0.6)
                   Text(t('相机扫码'))
-                    .fontSize(11)
+                    .fontSize(12)
                     .fontWeight(FontWeight.Medium)
                     .fontColor(this.p().brand)
                     .onClick(() => {
@@ -1148,11 +1830,12 @@ export struct EditCredentialSheet {
 
                 Row() {
                   TextInput({ placeholder: t('输入两步验证密钥'), text: this.efOtp })
-                    .fontSize(12)
+                    .fontSize(14)
                     .fontFamily(this.efOtp.length > 0 ? 'monospace' : '')
                     .fontColor(this.p().fgMain)
                     .placeholderColor(this.p().placeholder)
-                    .placeholderFont({ size: 12 })
+                    .placeholderFont({ size: 14 })
+                    .padding({ left: 0, right: 0 })
                     .backgroundColor(Color.Transparent)
                     .width('100%')
                     .height('100%')
@@ -1161,14 +1844,12 @@ export struct EditCredentialSheet {
                     })
                 }
                 .width('100%')
-                .height(40)
-                .padding({ left: 12, right: 12 })
+                .height(46)
+                .padding({ left: 14, right: 14 })
                 .borderRadius(12)
                 .backgroundColor(this.p().bgCard)
                 .border({ width: 1, color: this.p().border })
               }
-
-              this.NotesTextarea(t('备注（可选）'), t('补充安全提示或恢复说明...'), 68)
             } else if (this.efType === 'card') {
               this.FormInputBox(
                 t('持卡人姓名'),
@@ -1189,14 +1870,15 @@ export struct EditCredentialSheet {
               )
               Row({ space: 10 }) {
                 Column({ space: 6 }) {
-                  Text(t('有效期')).fontSize(11).fontColor(this.p().fgMain).opacity(0.6).padding({ left: 4 }).width('100%')
+                  Text(t('有效期')).fontSize(12).fontColor(this.p().fgMain).opacity(0.6).padding({ left: 4 }).width('100%')
                   Row() {
                     TextInput({ placeholder: 'MM/YY', text: this.efCardExp })
-                      .fontSize(12)
+                      .fontSize(14)
                       .fontFamily(this.efCardExp.length > 0 ? 'monospace' : '')
                       .fontColor(this.p().fgMain)
                       .placeholderColor(this.p().placeholder)
-                      .placeholderFont({ size: 12 })
+                      .placeholderFont({ size: 14 })
+                      .padding({ left: 0, right: 0 })
                       .backgroundColor(Color.Transparent)
                       .width('100%')
                       .height('100%')
@@ -1204,41 +1886,49 @@ export struct EditCredentialSheet {
                         this.efCardExp = v;
                       })
                   }
-                  .width('100%').height(40).padding({ left: 12, right: 12 })
+                  .width('100%').height(46).padding({ left: 14, right: 14 })
                   .borderRadius(12).backgroundColor(this.p().bgCard)
                   .border({ width: 1, color: this.p().border })
                 }.layoutWeight(1)
 
                 Column({ space: 6 }) {
-                  Text(t('安全码 CVV')).fontSize(11).fontColor(this.p().fgMain).opacity(0.6).padding({ left: 4 }).width('100%')
-                  Row() {
+                  Text(t('安全码 CVV')).fontSize(12).fontColor(this.p().fgMain).opacity(0.6).padding({ left: 4 }).width('100%')
+                  Row({ space: 4 }) {
                     TextInput({ placeholder: t('3-4 位数字'), text: this.efCardCvv })
-                      .type(InputType.Password)
+                      .type(this.efShowCvv ? InputType.Number : InputType.NUMBER_PASSWORD)
                       .showPasswordIcon(false)
-                      .fontSize(12)
+                      .fontSize(14)
                       .fontFamily(this.efCardCvv.length > 0 ? 'monospace' : '')
                       .fontColor(this.p().fgMain)
                       .placeholderColor(this.p().placeholder)
-                      .placeholderFont({ size: 12 })
+                      .placeholderFont({ size: 14 })
+                      .padding({ left: 0, right: 0 })
                       .backgroundColor(Color.Transparent)
-                      .width('100%')
+                      .layoutWeight(1)
                       .height('100%')
                       .onChange((v: string) => {
                         this.efCardCvv = v;
                       })
+                    SymbolGlyph(this.efShowCvv ? $r('sys.symbol.eye_slash') : $r('sys.symbol.eye'))
+                      .fontSize(16)
+                      .fontColor([this.p().fgMain])
+                      .opacity(0.5)
+                      .padding({ left: 4, right: 2 })
+                      .onClick(() => {
+                        this.efShowCvv = !this.efShowCvv;
+                      })
                   }
-                  .width('100%').height(40).padding({ left: 12, right: 12 })
+                  .width('100%').height(46).padding({ left: 14, right: 10 })
                   .borderRadius(12).backgroundColor(this.p().bgCard)
                   .border({ width: 1, color: this.p().border })
                 }.layoutWeight(1)
               }.width('100%')
-
-              this.NotesTextarea(t('备注（可选）'), t('补充安全提示或恢复说明...'), 68)
             } else if (this.efType === 'note') {
               this.NotesTextarea(
                 t('加密备忘正文 *'),
                 t('输入需要加密保存的文本、助记信息或密钥片段...'),
-                176
+                112,
+                220
               )
             } else {
               this.FormInputBox(
@@ -1251,7 +1941,7 @@ export struct EditCredentialSheet {
               )
               this.FormInputBox(t('邮箱'), 'name@example.com', this.efIdEmail, (v: string) => {
                 this.efIdEmail = v;
-              })
+              }, false, false, InputType.Email)
               this.FormInputBox(
                 t('手机号'),
                 t('手机号码'),
@@ -1259,7 +1949,9 @@ export struct EditCredentialSheet {
                 (v: string) => {
                   this.efIdPhone = v;
                 },
-                true
+                true,
+                false,
+                InputType.PhoneNumber
               )
               this.FormInputBox(
                 t('地址 / 证件信息'),
@@ -1269,14 +1961,165 @@ export struct EditCredentialSheet {
                   this.efIdAddr = v;
                 }
               )
-              this.NotesTextarea(t('备注（可选）'), t('补充安全提示或恢复说明...'), 68)
             }
           }
           .width('100%')
-          .constraintSize({ minHeight: 280 })
+
+          // Expiration Date (Optional, aligned with Desktop)
+          Column({ space: 6 }) {
+            Text(t('到期日（可选）'))
+              .fontSize(12)
+              .fontColor(this.p().fgMain)
+              .opacity(0.6)
+              .padding({ left: 4 })
+              .width('100%')
+
+            Row({ space: 8 }) {
+              Text(this.efExpiresAt.length > 0 ? this.efExpiresAt : t('选择到期日期'))
+                .fontSize(14)
+                .fontFamily(this.efExpiresAt.length > 0 ? 'monospace' : '')
+                .fontColor(this.efExpiresAt.length > 0 ? this.p().fgMain : this.p().placeholder)
+                .layoutWeight(1)
+
+              if (this.efExpiresAt.length > 0) {
+                SymbolGlyph($r('sys.symbol.xmark_circle'))
+                  .fontSize(16)
+                  .fontColor([this.p().fgMain])
+                  .opacity(0.45)
+                  .padding(4)
+                  .onClick(() => {
+                    this.efExpiresAt = '';
+                  })
+              } else {
+                Text('›')
+                  .fontSize(18)
+                  .fontColor(this.p().fgMain)
+                  .opacity(0.35)
+              }
+            }
+            .width('100%')
+            .height(46)
+            .padding({ left: 14, right: 14 })
+            .borderRadius(12)
+            .backgroundColor(this.p().bgCard)
+            .border({ width: 1, color: this.p().border })
+            .alignItems(VerticalAlign.Center)
+            .onClick(() => {
+              this.pickExpiresDate();
+            })
+          }
+
+          // Custom Fields (Optional, unified full-width card matching all inputs)
+          Column({ space: 6 }) {
+            Row() {
+              Text(t('自定义字段（可选）'))
+                .fontSize(12)
+                .fontColor(this.p().fgMain)
+                .opacity(0.6)
+              if (this.efCustomRows.length > 0) {
+                Text(t('+ 添加字段'))
+                  .fontSize(12)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(this.p().brand)
+                  .onClick(() => {
+                    this.addCustomFieldRow();
+                  })
+              }
+            }
+            .width('100%')
+            .padding({ left: 4, right: 4 })
+            .justifyContent(FlexAlign.SpaceBetween)
+
+            if (this.efCustomRows.length === 0) {
+              Row({ space: 6 }) {
+                SymbolGlyph($r('sys.symbol.plus'))
+                  .fontSize(13)
+                  .fontColor([this.p().brand])
+                Text(t('添加自定义字段'))
+                  .fontSize(13)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(this.p().brand)
+              }
+              .width('100%')
+              .height(44)
+              .borderRadius(12)
+              .backgroundColor(this.p().bgCard)
+              .border({
+                width: 1,
+                color: this.p().border,
+                style: BorderStyle.Dashed,
+                radius: 12,
+              })
+              .justifyContent(FlexAlign.Center)
+              .alignItems(VerticalAlign.Center)
+              .onClick(() => {
+                this.addCustomFieldRow();
+              })
+            } else {
+              Column({ space: 8 }) {
+                ForEach(this.efCustomRows, (row: CustomFieldDraft) => {
+                  Row({ space: 8 }) {
+                    TextInput({ placeholder: t('字段名'), text: row.key })
+                      .fontSize(14)
+                      .fontColor(this.p().fgMain)
+                      .placeholderColor(this.p().placeholder)
+                      .placeholderFont({ size: 13.5 })
+                      .padding({ left: 0, right: 0 })
+                      .backgroundColor(Color.Transparent)
+                      .width('35%')
+                      .height('100%')
+                      .onChange((v: string) => {
+                        this.setCustomFieldKey(row.id, v);
+                      })
+
+                    Row()
+                      .width(0.8)
+                      .height(18)
+                      .backgroundColor(this.p().divider)
+
+                    TextInput({ placeholder: t('字段值'), text: row.value })
+                      .fontSize(14)
+                      .fontColor(this.p().fgMain)
+                      .placeholderColor(this.p().placeholder)
+                      .placeholderFont({ size: 13.5 })
+                      .padding({ left: 0, right: 0 })
+                      .backgroundColor(Color.Transparent)
+                      .layoutWeight(1)
+                      .height('100%')
+                      .onChange((v: string) => {
+                        this.setCustomFieldValue(row.id, v);
+                      })
+
+                    SymbolGlyph($r('sys.symbol.xmark_circle'))
+                      .fontSize(16)
+                      .fontColor([this.p().fgMain])
+                      .opacity(0.4)
+                      .padding({ left: 2 })
+                      .onClick(() => {
+                        this.removeCustomFieldRow(row.id);
+                      })
+                  }
+                  .width('100%')
+                  .height(46)
+                  .padding({ left: 14, right: 12 })
+                  .borderRadius(12)
+                  .backgroundColor(this.p().bgCard)
+                  .border({ width: 1, color: this.p().border })
+                  .alignItems(VerticalAlign.Center)
+                }, (row: CustomFieldDraft) => row.id)
+              }
+              .width('100%')
+            }
+          }
+
+          // Notes at the very bottom for non-note types (clean short-fields -> long-text flow)
+          if (this.efType !== 'note') {
+            this.NotesTextarea(t('备注（可选）'), t('补充安全提示或恢复说明...'), 84, 160)
+          }
         }
-        .padding(16)
+        .padding({ left: 16, right: 16, top: 16, bottom: 16 })
       }
+      .align(Alignment.TopStart)
       .scrollBar(BarState.Off)
       .layoutWeight(1)
     }
@@ -1294,25 +2137,25 @@ export struct EditCredentialSheet {
   }
 
   @Builder
-  NotesTextarea(label: string, placeholder: string, boxHeight: number) {
+  NotesTextarea(label: string, placeholder: string, minH: number, maxH: number) {
     Column({ space: 6 }) {
       Text(label)
-        .fontSize(11)
+        .fontSize(12)
         .fontColor(this.p().fgMain)
         .opacity(0.6)
         .padding({ left: 4 })
         .width('100%')
       TextArea({ placeholder: placeholder, text: this.efNotes })
-        .fontSize(12)
+        .fontSize(14)
         .fontColor(this.p().fgMain)
         .placeholderColor(this.p().placeholder)
-        .placeholderFont({ size: 12 })
+        .placeholderFont({ size: 14 })
         .backgroundColor(this.p().bgCard)
         .borderRadius(12)
         .border({ width: 1, color: this.p().border })
-        .height(boxHeight)
+        .constraintSize({ minHeight: minH, maxHeight: maxH })
         .width('100%')
-        .padding(10)
+        .padding({ left: 14, right: 14, top: 12, bottom: 12 })
         .onChange((v: string) => {
           this.efNotes = v;
         })
@@ -1342,31 +2185,39 @@ export struct FolderManagerSheet {
 
   build() {
     Column() {
-      Row() {
-        Text(t('关闭'))
-          .fontSize(14)
-          .fontWeight(FontWeight.Medium)
-          .fontColor(this.p().fgMain)
-          .opacity(0.6)
-          .onClick(() => {
-            this.onClose();
-          })
+      Stack({ alignContent: Alignment.Center }) {
         Text(t('文件夹管理'))
           .fontSize(15)
           .fontWeight(FontWeight.Bold)
           .fontColor(this.p().fgMain)
-        Text(t('完成'))
-          .fontSize(14)
-          .fontWeight(FontWeight.Medium)
-          .fontColor(this.p().brand)
-          .onClick(() => {
-            this.onClose();
-          })
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+          .padding({ left: 60, right: 60 })
+
+        Row() {
+          Text(t('关闭'))
+            .fontSize(14)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.p().fgMain)
+            .opacity(0.6)
+            .onClick(() => {
+              this.onClose();
+            })
+          Text(t('完成'))
+            .fontSize(14)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.p().brand)
+            .onClick(() => {
+              this.onClose();
+            })
+        }
+        .width('100%')
+        .justifyContent(FlexAlign.SpaceBetween)
+        .alignItems(VerticalAlign.Center)
       }
       .width('100%')
       .height(44)
       .padding({ left: 16, right: 16 })
-      .justifyContent(FlexAlign.SpaceBetween)
       .border({ width: { bottom: 0.5 }, color: this.p().divider })
 
       Scroll() {
@@ -1374,10 +2225,11 @@ export struct FolderManagerSheet {
           Row({ space: 8 }) {
             Row() {
               TextInput({ placeholder: t('输入新文件夹名称...'), text: this.newFolderInput })
-                .fontSize(12)
+                .fontSize(14)
                 .fontColor(this.p().fgMain)
                 .placeholderColor(this.p().placeholder)
-                .placeholderFont({ size: 12 })
+                .placeholderFont({ size: 14 })
+                .padding({ left: 0, right: 0 })
                 .backgroundColor(Color.Transparent)
                 .width('100%')
                 .height('100%')
@@ -1386,15 +2238,16 @@ export struct FolderManagerSheet {
                 })
             }
             .layoutWeight(1)
-            .height(40)
-            .padding({ left: 12, right: 12 })
+            .height(46)
+            .padding({ left: 14, right: 14 })
             .borderRadius(12)
             .backgroundColor(this.p().bgCard)
             .border({ width: 1, color: this.p().border })
 
-            Button(t('新建'))
-              .height(40)
-              .fontSize(12)
+            Button(t('新建'), { type: ButtonType.Normal })
+              .height(46)
+              .padding({ left: 16, right: 16 })
+              .fontSize(13)
               .fontWeight(FontWeight.Medium)
               .borderRadius(12)
               .backgroundColor(this.p().brand)
@@ -1457,6 +2310,8 @@ export struct FolderManagerSheet {
                   .fontSize(14)
                   .fontWeight(vaultStore.activeFolder === f ? FontWeight.Medium : FontWeight.Normal)
                   .fontColor(vaultStore.activeFolder === f ? this.p().brand : this.p().fgMain)
+                  .maxLines(1)
+                  .textOverflow({ overflow: TextOverflow.Ellipsis })
                   .layoutWeight(1)
                   .onClick(() => {
                     vaultStore.activeFolder = f;
@@ -1498,8 +2353,11 @@ export struct FolderManagerSheet {
           .backgroundColor(this.p().bgCard)
           .border({ width: 1, color: this.p().border })
         }
-        .padding(16)
+        .padding({ left: 16, right: 16, top: 16, bottom: 16 })
       }
+      .width('100%')
+      .constraintSize({ maxHeight: sheetScrollMaxHeight() })
+      .align(Alignment.TopStart)
       .scrollBar(BarState.Off)
     }
     .width('100%')
@@ -1522,56 +2380,89 @@ export struct TrashSheet {
 
   build() {
     Column() {
-      Row() {
-        Text(t('关闭'))
-          .fontSize(14)
-          .fontWeight(FontWeight.Medium)
-          .fontColor(this.p().fgMain)
-          .opacity(0.6)
-          .onClick(() => {
-            this.onClose();
-          })
+      Stack({ alignContent: Alignment.Center }) {
         Text(`${t('回收站')} (${this.trashedItems().length})`)
           .fontSize(15)
           .fontWeight(FontWeight.Bold)
           .fontColor(this.p().fgMain)
-        if (this.trashedItems().length > 0) {
-          Text(t('清空'))
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+          .padding({ left: 60, right: 60 })
+
+        Row() {
+          Text(t('关闭'))
             .fontSize(14)
             .fontWeight(FontWeight.Medium)
-            .fontColor(this.p().danger)
+            .fontColor(this.p().fgMain)
+            .opacity(0.6)
             .onClick(() => {
-              this.onRequestConfirm({
-                title: t('清空回收站？'),
-                message: t('回收站内所有凭证将被永久销毁且无法恢复。'),
-                confirmLabel: t('确认清空'),
-                isDanger: true,
-                onConfirm: () => {
-                  vaultStore.emptyTrash();
-                },
-              });
+              this.onClose();
             })
-        } else {
-          Text('').width(36)
+          if (this.trashedItems().length > 0) {
+            Text(t('清空'))
+              .fontSize(14)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.p().danger)
+              .onClick(() => {
+                this.onRequestConfirm({
+                  title: t('清空回收站？'),
+                  message: t('回收站内所有凭证将被永久销毁且无法恢复。'),
+                  confirmLabel: t('确认清空'),
+                  isDanger: true,
+                  onConfirm: () => {
+                    vaultStore.emptyTrash();
+                  },
+                });
+              })
+          }
         }
+        .width('100%')
+        .justifyContent(FlexAlign.SpaceBetween)
+        .alignItems(VerticalAlign.Center)
       }
       .width('100%')
       .height(44)
       .padding({ left: 16, right: 16 })
-      .justifyContent(FlexAlign.SpaceBetween)
       .border({ width: { bottom: 0.5 }, color: this.p().divider })
 
       Scroll() {
-        Column({ space: 8 }) {
+        Column({ space: 10 }) {
           if (this.trashedItems().length === 0) {
-            Text(t('回收站为空'))
-              .fontSize(12)
+            Column({ space: 8 }) {
+              Stack() {
+                SymbolGlyph($r('sys.symbol.trash'))
+                  .fontSize(20)
+                  .fontColor([this.p().fgMain])
+                  .opacity(0.45)
+              }
+              .width(44)
+              .height(44)
+              .borderRadius(22)
+              .backgroundColor(this.p().bgCard)
+              .border({ width: 0.8, color: this.p().border })
+
+              Text(t('回收站为空'))
+                .fontSize(14)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(this.p().fgMain)
+                .opacity(0.75)
+
+              Text(t('移入回收站的凭证会保留 30 天，期间可随时恢复'))
+                .fontSize(12)
+                .fontColor(this.p().fgMain)
+                .opacity(0.45)
+                .textAlign(TextAlign.Center)
+            }
+            .width('100%')
+            .alignItems(HorizontalAlign.Center)
+          } else {
+            Text(t('移入回收站的凭证将在 30 天后自动彻底清理'))
+              .fontSize(11.5)
               .fontColor(this.p().fgMain)
               .opacity(0.5)
-              .padding({ top: 48, bottom: 48 })
               .width('100%')
-              .textAlign(TextAlign.Center)
-          } else {
+              .padding({ left: 4, bottom: 2 })
+
             ForEach(this.trashedItems(), (item: VaultItem) => {
               Row({ space: 8 }) {
                 Column({ space: 2 }) {
@@ -1581,10 +2472,17 @@ export struct TrashSheet {
                     .fontColor(this.p().fgMain)
                     .maxLines(1)
                     .textOverflow({ overflow: TextOverflow.Ellipsis })
-                  Text(t('30 天后自动彻底清理'))
-                    .fontSize(11)
+                  Text(
+                    item.username ||
+                      item.cardNumber ||
+                      item.identityName ||
+                      t(normalizeFolderName(item.folder))
+                  )
+                    .fontSize(12)
                     .fontColor(this.p().fgMain)
                     .opacity(0.55)
+                    .maxLines(1)
+                    .textOverflow({ overflow: TextOverflow.Ellipsis })
                 }.layoutWeight(1).alignItems(HorizontalAlign.Start)
 
                 Button(t('恢复'))
@@ -1622,8 +2520,18 @@ export struct TrashSheet {
             }, (item: VaultItem) => item.id)
           }
         }
-        .padding(16)
+        .width('100%')
+        .constraintSize({ minHeight: this.trashedItems().length === 0 ? 0 : 168 })
+        .padding({
+          left: 16,
+          right: 16,
+          top: this.trashedItems().length === 0 ? 24 : 14,
+          bottom: 16,
+        })
       }
+      .width('100%')
+      .constraintSize({ maxHeight: sheetScrollMaxHeight() })
+      .align(Alignment.TopStart)
       .scrollBar(BarState.Off)
     }
     .width('100%')
@@ -1633,10 +2541,19 @@ export struct TrashSheet {
 
 @ComponentV2
 export struct AddTotpSheet {
+  @Param editTotp: StandaloneTotp | null = null;
   @Param onClose: () => void = () => {};
   @Local mtIssuer: string = '';
   @Local mtAccount: string = '';
   @Local mtSecret: string = '';
+
+  aboutToAppear(): void {
+    if (this.editTotp) {
+      this.mtIssuer = this.editTotp.issuer;
+      this.mtAccount = this.editTotp.account;
+      this.mtSecret = this.editTotp.secret;
+    }
+  }
 
   private p(): ThemePalette {
     return getPalette(vaultStore.theme);
@@ -1650,143 +2567,196 @@ export struct AddTotpSheet {
     }
     try {
       const parsed = RustCoreBridge.parseOtpauthUri(raw);
-      vaultStore.addStandaloneTotp(parsed.issuer, parsed.account, parsed.secret);
-      vaultStore.showToast(t('已扫码添加动态令牌'));
-      this.onClose();
-    } catch (e) {
-      vaultStore.showToast((e as Error).message, true);
+      const ok = vaultStore.addStandaloneTotp(parsed.issuer, parsed.account, parsed.secret);
+      if (ok) {
+        vaultStore.showToast(t('已扫码添加动态令牌'));
+        this.onClose();
+      }
+    } catch (_) {
+      vaultStore.showToast(t('无法识别该二维码，请扫描有效的两步验证二维码'), true);
     }
   }
 
   build() {
     Column() {
-      Row() {
-        Text(t('取消'))
-          .fontSize(14)
-          .fontWeight(FontWeight.Medium)
-          .fontColor(this.p().fgMain)
-          .opacity(0.6)
-          .onClick(() => {
-            this.onClose();
-          })
-        Text(t('添加动态令牌'))
+      Stack({ alignContent: Alignment.Center }) {
+        Text(this.editTotp ? t('编辑动态令牌') : t('添加动态令牌'))
           .fontSize(15)
           .fontWeight(FontWeight.Bold)
           .fontColor(this.p().fgMain)
-        Text(t('保存'))
-          .fontSize(14)
-          .fontWeight(FontWeight.Medium)
-          .fontColor(this.p().brand)
-          .onClick(() => {
-            if (this.mtIssuer.trim().length === 0 || this.mtSecret.trim().length === 0) {
-              vaultStore.showToast(t('请填写服务名称和密钥'), true);
-              return;
-            }
-            vaultStore.addStandaloneTotp(this.mtIssuer, this.mtAccount, this.mtSecret);
-            vaultStore.showToast(t('已添加动态令牌'));
-            this.onClose();
-          })
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+          .padding({ left: 60, right: 60 })
+
+        Row() {
+          Text(t('取消'))
+            .fontSize(14)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.p().fgMain)
+            .opacity(0.6)
+            .onClick(() => {
+              this.onClose();
+            })
+          Text(t('保存'))
+            .fontSize(14)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.p().brand)
+            .onClick(() => {
+              let issuer = this.mtIssuer.trim();
+              let account = this.mtAccount.trim();
+              let secret = this.mtSecret.trim();
+              const lowerSecret = secret.toLowerCase();
+              if (lowerSecret.startsWith('otpauth://') || lowerSecret.startsWith('steam://')) {
+                try {
+                  const parsed = RustCoreBridge.parseOtpauthUri(secret);
+                  secret = parsed.secret.trim();
+                  if (issuer.length === 0 && parsed.issuer.trim().length > 0) {
+                    issuer = parsed.issuer.trim();
+                  }
+                  if (account.length === 0 && parsed.account.trim().length > 0) {
+                    account = parsed.account.trim();
+                  }
+                } catch (_) {
+                  vaultStore.showToast(t('两步验证密钥格式无效，请检查后重试'), true);
+                  return;
+                }
+              }
+              if (issuer.length === 0 || secret.length === 0) {
+                vaultStore.showToast(t('请填写服务名称和密钥'), true);
+                return;
+              }
+              try {
+                RustCoreBridge.generateTotp(secret);
+              } catch (_) {
+                vaultStore.showToast(t('两步验证密钥格式无效，请检查后重试'), true);
+                return;
+              }
+              if (this.editTotp) {
+                vaultStore.updateStandaloneTotp(this.editTotp.id, issuer, account, secret);
+                vaultStore.showToast(t('已更新动态令牌'));
+                this.onClose();
+              } else {
+                const ok = vaultStore.addStandaloneTotp(issuer, account, secret);
+                if (ok) {
+                  vaultStore.showToast(t('已添加动态令牌'));
+                  this.onClose();
+                }
+              }
+            })
+        }
+        .width('100%')
+        .justifyContent(FlexAlign.SpaceBetween)
+        .alignItems(VerticalAlign.Center)
       }
       .width('100%')
       .height(44)
       .padding({ left: 16, right: 16 })
-      .justifyContent(FlexAlign.SpaceBetween)
       .border({ width: { bottom: 0.5 }, color: this.p().divider })
 
       Scroll() {
         Column({ space: 14 }) {
-          // Gradient QR Scan Card
-          Row({ space: 12 }) {
-            Stack() {
-              Circle({ width: 40, height: 40 }).fill('#26FFFFFF')
-              Text('⊞').fontSize(18).fontColor('#FFFFFF')
+          if (!this.editTotp) {
+            // Gradient QR Scan Card
+            Row({ space: 12 }) {
+              Stack() {
+                Circle({ width: 40, height: 40 }).fill('#26FFFFFF')
+                SymbolGlyph($r('sys.symbol.line_viewfinder'))
+                  .fontSize(18)
+                  .fontColor(['#FFFFFF'])
+              }
+              Column({ space: 2 }) {
+                Text(t('扫描二维码快速添加'))
+                  .fontSize(14)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor('#FFFFFF')
+                Text(t('对准服务商二维码自动识别'))
+                  .fontSize(12)
+                  .fontColor('#FFFFFF')
+                  .opacity(0.8)
+              }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+              SymbolGlyph($r('sys.symbol.chevron_right'))
+                .fontSize(15)
+                .fontColor(['#FFFFFF'])
+                .opacity(0.85)
             }
-            Column({ space: 2 }) {
-              Text(t('扫描二维码快速添加'))
-                .fontSize(14)
-                .fontWeight(FontWeight.Medium)
-                .fontColor('#FFFFFF')
-              Text(t('对准服务商二维码自动识别'))
-                .fontSize(12)
-                .fontColor('#FFFFFF')
-                .opacity(0.8)
-            }.layoutWeight(1).alignItems(HorizontalAlign.Start)
-            Text('›').fontSize(18).fontColor('#FFFFFF').opacity(0.85)
-          }
-          .width('100%')
-          .padding(16)
-          .borderRadius(16)
-          .linearGradient({
-            angle: 90,
-            colors: [['#4F46E5', 0.0], ['#7C3AED', 1.0]],
-          })
-          .onClick(() => {
-            this.scanStandaloneQr();
-          })
+            .width('100%')
+            .padding(16)
+            .borderRadius(16)
+            .linearGradient({
+              angle: 90,
+              colors: [['#4F46E5', 0.0], ['#7C3AED', 1.0]],
+            })
+            .onClick(() => {
+              this.scanStandaloneQr();
+            })
 
-          // Divider "手动输入密钥"
-          Row({ space: 10 }) {
-            Divider().layoutWeight(1).strokeWidth(0.5).color(this.p().border)
-            Text(t('手动输入密钥'))
-              .fontSize(11)
-              .fontColor(this.p().fgMain)
-              .opacity(0.5)
-            Divider().layoutWeight(1).strokeWidth(0.5).color(this.p().border)
-          }.width('100%').padding({ left: 8, right: 8 })
+            // Divider "手动输入密钥"
+            Row({ space: 10 }) {
+              Divider().layoutWeight(1).strokeWidth(0.5).color(this.p().border)
+              Text(t('手动输入密钥'))
+                .fontSize(11)
+                .fontColor(this.p().fgMain)
+                .opacity(0.5)
+              Divider().layoutWeight(1).strokeWidth(0.5).color(this.p().border)
+            }.width('100%').padding({ left: 8, right: 8 })
+          }
 
           // 3 fields
           Column({ space: 6 }) {
-            Text(t('服务 / 令牌名称 *')).fontSize(11).fontColor(this.p().fgMain).opacity(0.6).padding({ left: 4 }).width('100%')
+            Text(t('服务 / 令牌名称 *')).fontSize(12).fontColor(this.p().fgMain).opacity(0.6).padding({ left: 4 }).width('100%')
             Row() {
               TextInput({ placeholder: t('例如：GitHub、Steam、Apple'), text: this.mtIssuer })
-                .fontSize(12)
+                .fontSize(14)
                 .fontColor(this.p().fgMain)
                 .placeholderColor(this.p().placeholder)
-                .placeholderFont({ size: 12 })
+                .placeholderFont({ size: 14 })
+                .padding({ left: 0, right: 0 })
                 .backgroundColor(Color.Transparent)
                 .width('100%')
                 .height('100%')
                 .onChange((v: string) => {
                   this.mtIssuer = v;
                 })
-            }.width('100%').height(40).padding({ left: 12, right: 12 }).borderRadius(12)
+            }.width('100%').height(46).padding({ left: 14, right: 14 }).borderRadius(12)
               .backgroundColor(this.p().bgCard).border({ width: 1, color: this.p().border })
           }
 
           Column({ space: 6 }) {
-            Text(t('备注账号或说明（可选）')).fontSize(11).fontColor(this.p().fgMain).opacity(0.6).padding({ left: 4 }).width('100%')
+            Text(t('备注账号或说明（可选）')).fontSize(12).fontColor(this.p().fgMain).opacity(0.6).padding({ left: 4 }).width('100%')
             Row() {
               TextInput({ placeholder: 'name@example.com', text: this.mtAccount })
-                .fontSize(12)
+                .fontSize(14)
                 .fontColor(this.p().fgMain)
                 .placeholderColor(this.p().placeholder)
-                .placeholderFont({ size: 12 })
+                .placeholderFont({ size: 14 })
+                .padding({ left: 0, right: 0 })
                 .backgroundColor(Color.Transparent)
                 .width('100%')
                 .height('100%')
                 .onChange((v: string) => {
                   this.mtAccount = v;
                 })
-            }.width('100%').height(40).padding({ left: 12, right: 12 }).borderRadius(12)
+            }.width('100%').height(46).padding({ left: 14, right: 14 }).borderRadius(12)
               .backgroundColor(this.p().bgCard).border({ width: 1, color: this.p().border })
           }
 
           Column({ space: 6 }) {
-            Text(t('动态密钥 *')).fontSize(11).fontColor(this.p().fgMain).opacity(0.6).padding({ left: 4 }).width('100%')
+            Text(t('动态密钥 *')).fontSize(12).fontColor(this.p().fgMain).opacity(0.6).padding({ left: 4 }).width('100%')
             Row() {
-              TextInput({ placeholder: t('输入服务商提供的两步验证密钥'), text: this.mtSecret })
-                .fontSize(12)
+              TextInput({ placeholder: t('输入两步验证密钥或粘贴二维码链接'), text: this.mtSecret })
+                .fontSize(14)
                 .fontFamily(this.mtSecret.length > 0 ? 'monospace' : '')
                 .fontColor(this.p().fgMain)
                 .placeholderColor(this.p().placeholder)
-                .placeholderFont({ size: 12 })
+                .placeholderFont({ size: 14 })
+                .padding({ left: 0, right: 0 })
                 .backgroundColor(Color.Transparent)
                 .width('100%')
                 .height('100%')
                 .onChange((v: string) => {
                   this.mtSecret = v;
                 })
-            }.width('100%').height(40).padding({ left: 12, right: 12 }).borderRadius(12)
+            }.width('100%').height(46).padding({ left: 14, right: 14 }).borderRadius(12)
               .backgroundColor(this.p().bgCard).border({ width: 1, color: this.p().border })
           }
 
@@ -1798,8 +2768,11 @@ export struct AddTotpSheet {
             .padding({ left: 4, right: 4 })
             .width('100%')
         }
-        .padding(16)
+        .padding({ left: 16, right: 16, top: 16, bottom: 16 })
       }
+      .width('100%')
+      .constraintSize({ maxHeight: sheetScrollMaxHeight() })
+      .align(Alignment.TopStart)
       .scrollBar(BarState.Off)
     }
     .width('100%')

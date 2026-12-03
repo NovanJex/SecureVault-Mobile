@@ -3,11 +3,11 @@
 <plist version="1.0">
 <dict>
 	<key>CFBundleDisplayName</key>
-	<string>锁匣</string>
+	<string>SecureVault</string>
 	<key>CFBundleName</key>
-	<string>锁匣</string>
+	<string>SecureVault</string>
 	<key>CFBundleIdentifier</key>
-	<string>app.suoxia.vault</string>
+	<string>com.novanjex.securevault</string>
 	<key>CFBundleShortVersionString</key>
 	<string>1.0.0</string>
 	<key>CFBundleVersion</key>

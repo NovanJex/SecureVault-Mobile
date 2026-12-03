@@ -110,16 +110,20 @@ final class SecureVaultCore {
 
     // MARK: - TOTP & Generators
 
-    static func generateTotp(secret: String) throws -> (code: String, remaining: Int) {
+    static func generateTotp(secret: String) throws -> (code: String, remaining: Int, period: Int) {
         guard let dict = try invoke("generate_totp", args: ["secret": secret]) as? [String: Any] else {
-            return ("------", 30)
+            return ("------", 30, 30)
         }
         let code = (dict["code"] as? String) ?? "------"
         let rem = (dict["remaining"] as? Int)
             ?? (dict["remaining"] as? NSNumber)?.intValue
             ?? (dict["remainingSeconds"] as? Int)
             ?? 30
-        return (code, rem)
+        let rawPeriod = (dict["period"] as? Int)
+            ?? (dict["period"] as? NSNumber)?.intValue
+            ?? 30
+        let period = rawPeriod > 0 ? rawPeriod : 30
+        return (code, rem, period)
     }
 
     static func parseOtpauthUri(_ uri: String) throws -> (issuer: String, account: String, secret: String) {

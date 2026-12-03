@@ -46,12 +46,15 @@ apps/ios/Libs/
 apps/ios/*.xcodeproj/
 apps/ios/build/
 apps/harmonyos/.hvigor/
+apps/harmonyos/.clangd
+apps/harmonyos/.clang-tidy
 apps/harmonyos/build/
 apps/harmonyos/oh_modules/
 apps/harmonyos/local.properties
 apps/harmonyos/entry/build/
 apps/harmonyos/entry/.cxx/
 apps/harmonyos/entry/oh_modules/
+apps/harmonyos/entry/oh-package-lock.json5
 apps/harmonyos/entry/libs/
 
 # Android / iOS / HarmonyOS generated binaries

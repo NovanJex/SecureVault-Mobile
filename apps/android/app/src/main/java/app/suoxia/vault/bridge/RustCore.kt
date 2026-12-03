@@ -73,15 +73,20 @@ object RustCore {
     fun importKdbx(path: String, password: String): String =
         invoke("import_kdbx", mapOf("path" to path, "password" to password)) as String
 
-    fun generateTotp(secret: String): Pair<String, Int> {
+    data class TotpResult(val code: String, val remaining: Int, val period: Int)
+
+    fun generateTotp(secret: String): TotpResult {
         val obj = invoke("generate_totp", mapOf("secret" to secret)) as JSONObject
         val remaining = obj.optInt("remaining", obj.optInt("remainingSeconds", 30))
-        return obj.getString("code") to remaining
+        val period = obj.optInt("period", 30).let { if (it > 0) it else 30 }
+        return TotpResult(obj.getString("code"), remaining, period)
     }
 
-    fun parseOtpauthUri(uri: String): Triple<String, String, String> {
+    data class ParsedOtpUri(val issuer: String, val account: String, val secret: String)
+
+    fun parseOtpauthUri(uri: String): ParsedOtpUri {
         val obj = invoke("parse_otpauth_uri", mapOf("uri" to uri)) as JSONObject
-        return Triple(obj.getString("issuer"), obj.getString("account"), obj.getString("secret"))
+        return ParsedOtpUri(obj.getString("issuer"), obj.getString("account"), obj.getString("secret"))
     }
 
     fun generatePassword(

@@ -1,3 +1,5 @@
+import { SecurityService } from '../services/SecurityService';
+
 @ComponentV2
 export struct GesturePad {
   @Param onPatternComplete: (pattern: string) => void = () => {};
@@ -34,6 +36,7 @@ export struct GesturePad {
       const dy = y - this.centers[i][1];
       if (Math.hypot(dx, dy) <= 26) {
         this.selected = [...this.selected, i];
+        SecurityService.hapticClick();
         this.redrawLine();
       }
     }
@@ -59,7 +62,14 @@ export struct GesturePad {
     }
     .width(this.padSize)
     .height(this.padSize)
+    .priorityGesture(
+      PanGesture({ direction: PanDirection.All, distance: 1 })
+        .onActionStart(() => {})
+        .onActionUpdate(() => {})
+        .onActionEnd(() => {})
+    )
     .onTouch((event: TouchEvent) => {
+      event.stopPropagation();
       const touch = event.touches[0];
       if (!touch) return;
       if (event.type === TouchType.Down) {

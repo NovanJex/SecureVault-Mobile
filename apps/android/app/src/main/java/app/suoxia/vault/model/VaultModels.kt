@@ -52,8 +52,43 @@ data class VaultItem(
     val updatedAt: String = "",
     val strength: String = "weak",
     val isFavorite: Boolean = false,
+    val expiresAt: String = "",
+    val customFields: Map<String, String> = emptyMap(),
     val rawJson: String? = null
 )
+
+data class ExpiryBadgeInfo(
+    val show: Boolean,
+    val expired: Boolean,
+    val label: String
+)
+
+fun computeExpiryBadge(expiresAt: String, expiredLabel: String, todayLabel: String, daysLeftFmt: (Int) -> String): ExpiryBadgeInfo {
+    val clean = expiresAt.trim()
+    if (clean.length < 10) return ExpiryBadgeInfo(false, false, "")
+    val parts = clean.substring(0, 10).split("-")
+    if (parts.size != 3) return ExpiryBadgeInfo(false, false, "")
+    val y = parts[0].toIntOrNull() ?: return ExpiryBadgeInfo(false, false, "")
+    val m = parts[1].toIntOrNull() ?: return ExpiryBadgeInfo(false, false, "")
+    val d = parts[2].toIntOrNull() ?: return ExpiryBadgeInfo(false, false, "")
+    val today = java.util.Calendar.getInstance().apply {
+        set(java.util.Calendar.HOUR_OF_DAY, 0)
+        set(java.util.Calendar.MINUTE, 0)
+        set(java.util.Calendar.SECOND, 0)
+        set(java.util.Calendar.MILLISECOND, 0)
+    }
+    val target = java.util.Calendar.getInstance().apply {
+        set(y, m - 1, d, 0, 0, 0)
+        set(java.util.Calendar.MILLISECOND, 0)
+    }
+    val diffDays = kotlin.math.round((target.timeInMillis - today.timeInMillis) / 86_400_000.0).toInt()
+    return when {
+        diffDays < 0 -> ExpiryBadgeInfo(true, true, expiredLabel)
+        diffDays == 0 -> ExpiryBadgeInfo(true, true, todayLabel)
+        diffDays <= 30 -> ExpiryBadgeInfo(true, false, daysLeftFmt(diffDays))
+        else -> ExpiryBadgeInfo(false, false, "")
+    }
+}
 
 data class StandaloneTotp(
     val id: String,
@@ -76,7 +111,8 @@ data class ImportPreviewData(
     val badge: String,
     val items: List<VaultItem>,
     val folders: List<String>,
-    val sourcePassword: String? = null
+    val sourcePassword: String? = null,
+    val standaloneTotps: List<StandaloneTotp> = emptyList()
 )
 
 enum class AppScreen { ONBOARDING, UNLOCK, HOME }
@@ -85,7 +121,7 @@ enum class HomeTab(val label: String) { VAULT("保险箱"), TOTP("验证器"), G
 fun normalizeFolderName(raw: String?): String {
     val trimmed = raw?.trim() ?: ""
     return when (trimmed) {
-        "", "未分组", "未分类", DEFAULT_FOLDER -> DEFAULT_FOLDER
+        "", "未分组", "未分类", "Default", "default", DEFAULT_FOLDER -> DEFAULT_FOLDER
         else -> trimmed
     }
 }

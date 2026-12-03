@@ -90,12 +90,14 @@ export interface WebDavPreset {
 export interface TotpCodeResult {
   code: string;
   remaining: number;
+  period?: number;
 }
 
 export interface LiveTotpDisplay {
   fmt: string;
   raw: string;
   rem: number;
+  period: number;
 }
 
 export interface ParsedOtpUri {
@@ -114,6 +116,7 @@ export interface ImportParseResult {
   folders: string[];
   totpCount: number;
   badge: string;
+  standaloneTotps?: StandaloneTotp[];
 }
 
 export interface PickedFileInfo {
@@ -138,6 +141,7 @@ export type AppScreen = 'onboarding' | 'unlock' | 'home';
 export type HomeTab = 'vault' | 'totp' | 'generator' | 'settings';
 export type AutoLockOption = '切后台立即锁定' | '1 分钟' | '5 分钟' | '15 分钟';
 export type ThemeMode = 'light' | 'dark';
+export type ThemePreference = 'system' | 'light' | 'dark';
 
 export function normalizeFolderName(raw?: string | null): string {
   if (!raw) {

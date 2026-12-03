@@ -41,7 +41,8 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
     var items by mutableStateOf<List<VaultItem>>(emptyList())
     var folders by mutableStateOf<List<String>>(emptyList())
     var standaloneTotps by mutableStateOf<List<StandaloneTotp>>(emptyList())
-    var genHistory by mutableStateOf<List<String>>(emptyList())
+    var genRandomHistory by mutableStateOf<List<String>>(emptyList())
+    var genBip39History by mutableStateOf<List<String>>(emptyList())
 
     var activeCat by mutableStateOf("all")
     var activeFolder by mutableStateOf(ALL_FOLDERS)
@@ -56,6 +57,33 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
     var autoLock by mutableStateOf("5 分钟")
     var privacyMask by mutableStateOf(true)
     var isDark by mutableStateOf(false)
+    var themePref by mutableStateOf("system")
+    var navStyle by mutableStateOf("classic")
+    private var systemDark: Boolean = false
+
+    fun updateSystemDark(dark: Boolean) {
+        systemDark = dark
+        applyResolvedTheme()
+    }
+
+    fun setThemePreference(pref: String) {
+        themePref = pref
+        applyResolvedTheme()
+        saveMeta()
+    }
+
+    fun setNavStylePreference(style: String) {
+        navStyle = if (style == "floating") "floating" else "classic"
+        saveMeta()
+    }
+
+    private fun applyResolvedTheme() {
+        isDark = when (themePref) {
+            "dark" -> true
+            "light" -> false
+            else -> systemDark
+        }
+    }
 
     // WebDAV state
     var webdavConfigured by mutableStateOf(false)
@@ -106,9 +134,20 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
             bioFingerOn = meta.optBoolean("bioFingerOn", true)
             gestureOn = meta.optBoolean("gestureOn", false)
             gesturePattern = meta.optString("gesturePattern", "")
+            var upgradedLegacyGesture = false
+            if (gesturePattern.length >= 4 && !BiometricAndKeystoreManager.isHashedGesturePattern(gesturePattern)) {
+                gesturePattern = BiometricAndKeystoreManager.hashGesturePattern(gesturePattern)
+                upgradedLegacyGesture = true
+            }
             autoLock = meta.optString("autoLock", "5 分钟")
             privacyMask = meta.optBoolean("privacyMask", true)
-            isDark = meta.optBoolean("isDark", false)
+            val savedPref = meta.optString("themePref", "")
+            themePref = when (savedPref) {
+                "system", "light", "dark" -> savedPref
+                else -> if (meta.optBoolean("isDark", false)) "dark" else "system"
+            }
+            applyResolvedTheme()
+            navStyle = if (meta.optString("navStyle", "classic") == "floating") "floating" else "classic"
             webdavAutoSync = meta.optBoolean("webdavAutoSync", true)
             webdavLastSync = meta.optString("webdavLastSync", "")
             localDirty = meta.optBoolean("localDirty", false)
@@ -125,6 +164,9 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
             val cachedKey = meta.optString("cachedKeyB64", "")
             val autoKey = cachedKey.ifEmpty {
                 if (wrappedKeyB64.isNotEmpty()) BiometricAndKeystoreManager.unwrapKey(appCtx, wrappedKeyB64).orEmpty() else ""
+            }
+            if (upgradedLegacyGesture) {
+                saveMeta()
             }
             if (!requireUnlock && autoKey.isNotEmpty()) {
                 masterKeyB64 = autoKey
@@ -185,6 +227,8 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
             put("autoLock", autoLock)
             put("privacyMask", privacyMask)
             put("isDark", isDark)
+            put("themePref", themePref)
+            put("navStyle", navStyle)
             put("webdavConfigured", webdavConfigured)
             put("webdavAutoSync", webdavAutoSync)
             put("webdavLastSync", webdavLastSync)
@@ -202,6 +246,30 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
         metaFile.writeText(obj.toString())
     }
 
+    private var lastActivityAtMs: Long = System.currentTimeMillis()
+    var suppressNextAutoBio: Boolean = false
+
+    fun recordUserActivity() {
+        lastActivityAtMs = System.currentTimeMillis()
+    }
+
+    private fun autoLockThresholdMs(): Long = when (autoLock) {
+        "切后台立即锁定" -> 0L
+        "1 分钟" -> 60_000L
+        "5 分钟" -> 300_000L
+        "15 分钟" -> 900_000L
+        else -> 300_000L
+    }
+
+    fun checkForegroundIdleLock() {
+        if (screen != AppScreen.HOME || !requireUnlock) return
+        val threshold = autoLockThresholdMs()
+        if (threshold <= 0L) return
+        if (System.currentTimeMillis() - lastActivityAtMs >= threshold) {
+            lockVaultNow(t("已自动锁定"), suppressAutoBio = true)
+        }
+    }
+
     fun onAppBackgrounded() {
         if (screen == AppScreen.HOME) {
             backgroundedAtMs = System.currentTimeMillis()
@@ -212,31 +280,43 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
         if (screen != AppScreen.HOME) return
         if (requireUnlock && backgroundedAtMs > 0L) {
             val elapsed = System.currentTimeMillis() - backgroundedAtMs
-            val threshold = when (autoLock) {
-                "切后台立即锁定" -> 0L
-                "1 分钟" -> 60_000L
-                "5 分钟" -> 300_000L
-                "15 分钟" -> 900_000L
-                else -> 300_000L
-            }
+            val threshold = autoLockThresholdMs()
             if (elapsed >= threshold) {
                 backgroundedAtMs = 0L
-                lockVaultNow()
+                lockVaultNow(null, suppressAutoBio = false)
                 return
             }
         }
         backgroundedAtMs = 0L
+        recordUserActivity()
         if (webdavConfigured && webdavAutoSync) {
             triggerWebDavSync(manual = false)
         }
     }
 
-    fun lockVaultNow() {
+    fun lockVaultNow(toastMsg: String? = t("锁匣已锁定"), suppressAutoBio: Boolean = true) {
+        if (screen != AppScreen.HOME) return
+        debounceSyncJob?.cancel()
+        debounceSyncJob = null
+        suppressNextAutoBio = suppressAutoBio
+        masterKeyB64 = ""
+        items = emptyList()
+        folders = emptyList()
+        folderRecords.clear()
+        standaloneTotps = emptyList()
+        rawRootJson = JSONObject()
+        showWebdavConflictSheet = false
+        showRemoteSaltPwdDialog = false
+        genRandomHistory = emptyList()
+        genBip39History = emptyList()
         screen = AppScreen.UNLOCK
-        showToast(t("锁匣已锁定"))
+        if (toastMsg != null) {
+            showToast(toastMsg)
+        }
     }
 
     private fun onUnlockedTriggerSync() {
+        recordUserActivity()
         if (webdavConfigured && webdavAutoSync) {
             triggerWebDavSync(manual = false)
         }
@@ -344,11 +424,9 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 saveMeta()
                 screen = AppScreen.HOME
-                showToast(t("锁匣已解锁"))
                 onUnlockedTriggerSync()
                 onResult(true)
             }.onFailure {
-                showToast(t("主密码不正确"), true)
                 onResult(false)
             }
         }
@@ -374,24 +452,47 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
         return true
     }
 
-    fun unlockWithBiometricSuccess() {
+    fun unlockWithBiometricSuccess(): Boolean {
+        val startedAt = System.currentTimeMillis()
         if (!tryRecoverMasterKeyForColdStart() || masterKeyB64.isEmpty()) {
             showToast(t("无法恢复密钥，请使用主密码解锁"), true)
-            return
+            return false
         }
         val decrypted = runCatching { decryptLocalVault() }.isSuccess
         if (!decrypted) {
             masterKeyB64 = ""
             showToast(t("密钥解密失败，请使用主密码解锁"), true)
-            return
+            return false
         }
-        screen = AppScreen.HOME
-        showToast(t("生物识别验证通过"))
-        onUnlockedTriggerSync()
+        viewModelScope.launch {
+            val remainMs = 260L - (System.currentTimeMillis() - startedAt)
+            if (remainMs > 0) delay(remainMs)
+            if (screen == AppScreen.UNLOCK) {
+                screen = AppScreen.HOME
+                onUnlockedTriggerSync()
+            }
+        }
+        return true
+    }
+
+    fun verifyGesturePattern(input: String): Boolean {
+        if (gesturePattern.isEmpty()) return false
+        val matched = BiometricAndKeystoreManager.verifyGesturePattern(input, gesturePattern)
+        if (matched && !BiometricAndKeystoreManager.isHashedGesturePattern(gesturePattern)) {
+            gesturePattern = BiometricAndKeystoreManager.hashGesturePattern(input)
+            saveMeta()
+        }
+        return matched
+    }
+
+    fun setGesturePattern(rawPattern: String) {
+        gesturePattern = BiometricAndKeystoreManager.hashGesturePattern(rawPattern)
+        gestureOn = true
+        saveMeta()
     }
 
     fun unlockWithGesture(pattern: String): Boolean {
-        if (pattern != gesturePattern || gesturePattern.isEmpty()) {
+        if (!verifyGesturePattern(pattern)) {
             showToast(t("手势图案错误，请重试"), true)
             return false
         }
@@ -406,7 +507,6 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
             return false
         }
         screen = AppScreen.HOME
-        showToast(t("手势验证通过"))
         onUnlockedTriggerSync()
         return true
     }
@@ -450,36 +550,47 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
             showToast(t("主密码至少 8 位"), true)
             return
         }
+        if (newPwd == oldPwd) {
+            showToast(t("新主密码不能与当前主密码相同"), true)
+            return
+        }
         if (newPwd != confirmPwd) {
             showToast(t("两次密码输入不一致"), true)
             return
         }
         isBusy = true
+        val oldKeySnapshot = masterKeyB64
         viewModelScope.launch {
-            val ok = withContext(Dispatchers.Default) {
-                if (!verifyMasterPasswordSync(oldPwd)) return@withContext false
-                val oldKey = masterKeyB64
+            val result = withContext(Dispatchers.Default) {
+                if (!verifyMasterPasswordSync(oldPwd)) return@withContext null
                 val oldWdCfg = runCatching { RustCore.getWebdavConfig(dataDir) }.getOrNull()
-                val oldWdPass = if (oldWdCfg != null && oldWdCfg.passwordEnc.isNotEmpty() && oldKey.isNotEmpty()) {
-                    runCatching { RustCore.decryptVault(oldWdCfg.passwordEnc, oldKey) }.getOrNull()
+                val oldWdPass = if (oldWdCfg != null && oldWdCfg.passwordEnc.isNotEmpty() && oldKeySnapshot.isNotEmpty()) {
+                    runCatching { RustCore.decryptVault(oldWdCfg.passwordEnc, oldKeySnapshot) }.getOrNull()
                 } else null
 
                 val newSalt = RustCore.generateSalt()
                 val newKey = RustCore.deriveMasterKey(newPwd, newSalt, "argon2id")
-                saltB64 = newSalt
-                masterKeyB64 = newKey
 
                 if (oldWdCfg != null && oldWdPass != null) {
                     val newEnc = RustCore.encryptVault(oldWdPass, newKey)
                     RustCore.saveWebdavConfig(dataDir, oldWdCfg.url, oldWdCfg.username, newEnc)
                 }
-                persistVaultInternal(markDirty = true)
+                newSalt to newKey
+            }
+            val ok = if (result != null) {
+                saltB64 = result.first
+                masterKeyB64 = result.second
+                withContext(Dispatchers.Default) {
+                    persistVaultInternal(markDirty = true)
+                }
                 saveMeta()
                 true
+            } else {
+                false
             }
             isBusy = false
             if (ok) {
-                showToast(t("主密码已更新"))
+                showToast(t("主密码已更新，下次解锁请使用新密码"))
                 scheduleDebouncedUpload()
                 onSuccess()
             } else {
@@ -536,19 +647,64 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
         val tArr = root.optJSONArray("standaloneTotps") ?: JSONArray()
         standaloneTotps = (0 until tArr.length()).mapNotNull { idx ->
             val o = tArr.optJSONObject(idx) ?: return@mapNotNull null
+            val sec = o.optString("secret", "").trim()
+            if (sec.isEmpty()) return@mapNotNull null
             StandaloneTotp(
                 id = o.optString("id", "t_$idx"),
                 issuer = o.optString("issuer", ""),
                 account = o.optString("account", ""),
-                secret = o.optString("secret", "")
+                secret = sec
             )
         }
 
         // Parse items with round-trip rawJson preservation
         val iArr = root.optJSONArray("items") ?: JSONArray()
-        items = (0 until iArr.length()).mapNotNull { idx ->
+        val parsedItems = (0 until iArr.length()).mapNotNull { idx ->
             val o = iArr.optJSONObject(idx) ?: return@mapNotNull null
             parseVaultItemJson(o)
+        }
+        // Auto-register any custom folders referenced by active items
+        for (it in parsedItems) {
+            if (it.deletedAt == null) {
+                val norm = normalizeFolderName(it.folder)
+                if (norm != DEFAULT_FOLDER && seenNames.add(norm)) {
+                    parsedRecords.add(FolderRecord(id = "f_${parsedRecords.size}", name = norm, icon = "folder"))
+                }
+            }
+        }
+        folderRecords = parsedRecords
+        folders = parsedRecords.map { it.name }
+        items = parsedItems
+        purgeExpiredTrashItems()
+    }
+
+    private fun purgeExpiredTrashItems() {
+        val thirtyDaysMs = 30L * 24L * 60L * 60L * 1000L
+        val nowMs = System.currentTimeMillis()
+        val sdfDate = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US)
+        val sdfIso = java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss", java.util.Locale.US)
+        var purged = 0
+        val kept = items.filter { it ->
+            val del = it.deletedAt
+            if (del.isNullOrBlank()) {
+                true
+            } else {
+                val parsedMs = runCatching {
+                    if (del.contains("T")) sdfIso.parse(del.take(19))?.time else sdfDate.parse(del.take(10))?.time
+                }.getOrNull()
+                if (parsedMs != null && nowMs - parsedMs >= thirtyDaysMs) {
+                    purged++
+                    false
+                } else {
+                    true
+                }
+            }
+        }
+        if (purged > 0) {
+            items = kept
+            if (masterKeyB64.isNotEmpty()) {
+                persistVault()
+            }
         }
     }
 
@@ -560,6 +716,18 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
             if (pw.isEmpty()) null else PasswordHistoryEntry(pw, ho.optString("changedAt", ""))
         }
         val pwd = o.optString("password", "")
+        val cfMap = linkedMapOf<String, String>()
+        o.optJSONObject("customFields")?.let { cfObj ->
+            val keys = cfObj.keys()
+            while (keys.hasNext()) {
+                val k = keys.next()
+                val trimmedK = k.trim()
+                if (trimmedK.isNotEmpty() && !cfObj.isNull(k)) {
+                    cfMap[trimmedK] = cfObj.optString(k, "")
+                }
+            }
+        }
+        val exp = if (o.has("expiresAt") && !o.isNull("expiresAt")) o.optString("expiresAt", "").trim() else ""
         return VaultItem(
             id = o.optString("id", "item_${System.currentTimeMillis()}"),
             type = ItemType.fromKey(o.optString("type", "login")),
@@ -583,6 +751,8 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
             updatedAt = o.optString("updatedAt", ""),
             strength = o.optString("strength", "").ifEmpty { computePasswordStrength(pwd) },
             isFavorite = o.optBoolean("isFavorite", false),
+            expiresAt = exp,
+            customFields = cfMap,
             rawJson = o.toString()
         )
     }
@@ -618,6 +788,20 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
         base.put("updatedAt", item.updatedAt.ifEmpty { nowUpdatedAt() })
         base.put("strength", computePasswordStrength(item.password))
         base.put("isFavorite", item.isFavorite)
+        if (item.expiresAt.isNotBlank()) {
+            base.put("expiresAt", item.expiresAt.trim())
+        } else {
+            base.remove("expiresAt")
+        }
+        if (item.customFields.isNotEmpty()) {
+            val cfObj = JSONObject()
+            item.customFields.forEach { (k, v) ->
+                if (k.isNotBlank()) cfObj.put(k.trim(), v)
+            }
+            base.put("customFields", cfObj)
+        } else {
+            base.remove("customFields")
+        }
         val histArr = JSONArray()
         item.passwordHistory.forEach { h ->
             histArr.put(JSONObject().apply {
@@ -801,17 +985,62 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun addStandaloneTotp(issuer: String, account: String, secret: String): Boolean {
+        var iss = issuer.trim()
+        var acc = account.trim()
+        var sec = secret.trim()
+        if (sec.isEmpty()) {
+            showToast(t("请填写服务名称和密钥"), true)
+            return false
+        }
+        val lowerSec = sec.lowercase()
+        if (lowerSec.startsWith("otpauth://") || lowerSec.startsWith("steam://")) {
+            val parsed = runCatching { RustCore.parseOtpauthUri(sec) }.getOrNull()
+            if (parsed == null || parsed.secret.isEmpty()) {
+                showToast(t("验证密钥格式无效"), true)
+                return false
+            }
+            sec = parsed.secret
+            if (iss.isEmpty()) iss = parsed.issuer
+            if (acc.isEmpty()) acc = parsed.account
+        }
+        if (iss.isEmpty()) {
+            showToast(t("请填写服务名称和密钥"), true)
+            return false
+        }
+        val valid = runCatching { RustCore.generateTotp(sec) }.isSuccess
+        if (!valid) {
+            showToast(t("验证密钥格式无效"), true)
+            return false
+        }
+        val normNew = sec.uppercase().replace(Regex("[\\s\\-=]"), "")
+        if (standaloneTotps.any { it.secret.trim().uppercase().replace(Regex("[\\s\\-=]"), "") == normNew }) {
+            showToast(t("该验证令牌已存在"), true)
+            return false
+        }
+        standaloneTotps = listOf(
+            StandaloneTotp("t_${java.util.UUID.randomUUID()}", iss, acc, sec)
+        ) + standaloneTotps
+        persistVault()
+        showToast(t("已添加动态令牌"))
+        return true
+    }
+
+    fun updateStandaloneTotp(id: String, issuer: String, account: String, secret: String): Boolean {
         val iss = issuer.trim()
         val sec = secret.trim()
         if (iss.isEmpty() || sec.isEmpty()) {
             showToast(t("请填写服务名称和密钥"), true)
             return false
         }
-        standaloneTotps = listOf(
-            StandaloneTotp("t_${System.currentTimeMillis()}", iss, account.trim(), sec)
-        ) + standaloneTotps
+        if (runCatching { RustCore.generateTotp(sec) }.isFailure) {
+            showToast(t("验证密钥格式无效"), true)
+            return false
+        }
+        standaloneTotps = standaloneTotps.map {
+            if (it.id == id) it.copy(issuer = iss, account = account.trim(), secret = sec) else it
+        }
         persistVault()
-        showToast(t("已添加动态令牌"))
+        showToast(t("已更新动态令牌"))
         return true
     }
 
@@ -821,13 +1050,24 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
         showToast(t("已移除令牌"))
     }
 
-    fun addGenHistory(pwd: String) {
+    fun genHistoryFor(mode: String): List<String> =
+        if (mode == "bip39") genBip39History else genRandomHistory
+
+    fun addGenHistory(mode: String, pwd: String) {
         if (pwd.isBlank()) return
-        genHistory = (listOf(pwd) + genHistory.filterNot { it == pwd }).take(6)
+        if (mode == "bip39") {
+            genBip39History = (listOf(pwd) + genBip39History.filterNot { it == pwd }).take(6)
+        } else {
+            genRandomHistory = (listOf(pwd) + genRandomHistory.filterNot { it == pwd }).take(6)
+        }
     }
 
-    fun clearGenHistory() {
-        genHistory = emptyList()
+    fun clearGenHistory(mode: String) {
+        if (mode == "bip39") {
+            genBip39History = emptyList()
+        } else {
+            genRandomHistory = emptyList()
+        }
         showToast(t("已清空生成记录"))
     }
 
@@ -848,6 +1088,57 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
         return Triple(url, user, pass)
     }
 
+    var webdavTesting by mutableStateOf(false)
+
+    private fun isWebDavAuthError(err: Throwable?): Boolean {
+        val raw = (err?.message ?: "").lowercase()
+        return raw.contains("err_webdav_auth") || raw.contains("http 401") || raw.contains("http 403")
+    }
+
+    private fun formatWebDavError(err: Throwable?, isDownload: Boolean = false): String {
+        val raw = (err?.message ?: "").trim()
+        val lower = raw.lowercase()
+        return when {
+            lower.contains("err_webdav_auth") || lower.contains("http 401") || lower.contains("http 403") ->
+                t("账号或应用专用密码错误，请检查授权信息")
+            lower.contains("dns") || lower.contains("failed to lookup") || lower.contains("name or service not known") || lower.contains("no such host") ->
+                t("无法解析服务器域名，请检查地址是否正确")
+            lower.contains("timed out") || lower.contains("timeout") ->
+                t("连接超时，请检查网络或服务器状态")
+            lower.contains("certificate") || lower.contains("tls") || lower.contains("ssl") || lower.contains("handshake") ->
+                t("服务器 HTTPS 证书异常，无法建立安全连接")
+            lower.contains("connection refused") || lower.contains("connection reset") || lower.contains("connect error") || lower.contains("error trying to connect") || lower.contains("client error (connect)") ->
+                t("无法连接到服务器，请确认地址与端口已开启")
+            lower.contains("http 404") || lower.contains("err_webdav_not_found") ->
+                if (isDownload) t("云端未找到备份文件，请确认路径或先在其他设备上传")
+                else t("目标路径不存在，请先在网盘创建对应文件夹")
+            lower.contains("http 405") || lower.contains("http 409") ->
+                t("目标文件夹不存在或无写入权限，请先在网盘创建目录")
+            lower.contains("http 500") || lower.contains("http 502") || lower.contains("http 503") || lower.contains("http 504") ->
+                t("网盘服务器暂时不可用，请稍后重试")
+            lower.contains("err_webdav_url") ->
+                t("服务器地址格式不正确，请使用 https:// 开头")
+            lower.contains("err_webdav_empty") ->
+                t("本地保险箱尚未创建，无法上传")
+            lower.contains("err_webdav_net") || lower.contains("error sending request") ->
+                t("网络连接失败，请检查网络与服务器地址")
+            else -> t("连接失败，请检查网络与配置")
+        }
+    }
+
+    private fun formatSyncClock(): String {
+        return java.text.SimpleDateFormat("MM-dd HH:mm", java.util.Locale.getDefault()).format(java.util.Date())
+    }
+
+    fun setWebDavAutoSync(enabled: Boolean) {
+        webdavAutoSync = enabled
+        saveMeta()
+        showToast(if (enabled) t("已开启自动同步") else t("已关闭自动同步"))
+        if (enabled && webdavConfigured && localDirty) {
+            triggerWebDavSync(manual = false)
+        }
+    }
+
     fun testWebDavConnection(url: String, user: String, pass: String) {
         val u = url.trim()
         val usr = user.trim()
@@ -864,16 +1155,16 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
             showToast(t("请先填写完整地址、账号与授权密码"), true)
             return
         }
-        webdavSyncing = true
+        webdavTesting = true
         viewModelScope.launch {
             val result = withContext(Dispatchers.IO) {
                 runCatching { RustCore.webdavTest(creds.first, creds.second, creds.third) }
             }
-            webdavSyncing = false
+            webdavTesting = false
             result.onSuccess {
-                showToast(t("连接测试成功 · 路径有效"))
+                showToast(t("连接测试成功"))
             }.onFailure { err ->
-                showToast(err.message ?: t("连接失败"), true)
+                showToast(formatWebDavError(err, false), true)
             }
         }
     }
@@ -907,15 +1198,20 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
             res.onSuccess { normUrl ->
+                val urlChanged = webdavUrl.isNotEmpty() && normUrl != webdavUrl
                 webdavUrl = normUrl
                 webdavUser = usr
                 webdavHasSavedPass = true
                 webdavConfigured = true
+                if (urlChanged) {
+                    webdavSnapshot = null
+                    webdavLastSync = ""
+                }
                 saveMeta()
                 showToast(t("WebDAV 配置已加密保存"))
                 onSaved()
             }.onFailure { err ->
-                showToast(err.message ?: t("保存失败"), true)
+                showToast(formatWebDavError(err, false), true)
             }
         }
     }
@@ -945,7 +1241,7 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun updateSnapshotAndSyncTime(stat: WebDavStat) {
         webdavSnapshot = WebDavSnapshot(stat.etag, stat.lastModified, stat.size)
-        webdavLastSync = if (app.suoxia.vault.i18n.AppI18n.isChinese()) "今天 ${nowTimeShort()}" else nowTimeShort()
+        webdavLastSync = formatSyncClock()
         localDirty = false
         saveMeta()
     }
@@ -978,7 +1274,9 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
                     showWebdavConflictSheet = true
                 }
             }.onFailure { err ->
-                showToast(err.message ?: t("同步失败"), true)
+                if (isWebDavAuthError(err)) {
+                    showToast(formatWebDavError(err, false), true)
+                }
             }
         }
     }
@@ -1036,11 +1334,17 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
                         }
                     }
                     "UP_TO_DATE" -> {
-                        if (manual) showToast(t("云端已是最新"))
+                        if (manual) {
+                            webdavLastSync = formatSyncClock()
+                            saveMeta()
+                            showToast(t("云端与本机已是最新"))
+                        }
                     }
                 }
             }.onFailure { err ->
-                showToast(err.message ?: t("同步失败"), true)
+                if (manual || isWebDavAuthError(err)) {
+                    showToast(formatWebDavError(err, false), true)
+                }
             }
         }
     }
@@ -1058,7 +1362,7 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
                 updateSnapshotAndSyncTime(stat)
                 showToast(t("已用本机数据覆盖云端"))
             }.onFailure { err ->
-                showToast(err.message ?: t("上传失败"), true)
+                showToast(formatWebDavError(err, false), true)
             }
         }
     }
@@ -1075,7 +1379,7 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
             res.onSuccess { dl ->
                 applyDownloadedVault(dl.content, dl.stat, manual = true, isConflictOverride = true)
             }.onFailure { err ->
-                showToast(err.message ?: t("下载失败"), true)
+                showToast(formatWebDavError(err, true), true)
             }
         }
     }
@@ -1209,6 +1513,11 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
     // ============================================================
 
     fun exportJsonToUri(uri: Uri, resolver: ContentResolver, fileName: String) {
+        val activeItems = items.filter { it.deletedAt == null }
+        if (activeItems.isEmpty() && standaloneTotps.isEmpty()) {
+            showToast(t("当前保险箱暂无可导出的凭证"), true)
+            return
+        }
         viewModelScope.launch {
             val res = withContext(Dispatchers.IO) {
                 runCatching {
@@ -1220,8 +1529,18 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
                         put("exportedAt", isoFmt.format(Date()))
                         put("folders", buildFoldersJsonArray())
                         val iArr = JSONArray()
-                        items.forEach { iArr.put(serializeVaultItem(it)) }
+                        activeItems.forEach { iArr.put(serializeVaultItem(it)) }
                         put("vaultItems", iArr)
+                        val tArr = JSONArray()
+                        standaloneTotps.forEach { tp ->
+                            tArr.put(JSONObject().apply {
+                                put("id", tp.id)
+                                put("issuer", tp.issuer)
+                                put("account", tp.account)
+                                put("secret", tp.secret)
+                            })
+                        }
+                        put("standaloneTotps", tArr)
                     }
                     val plainStr = plainObj.toString()
                     val checksum = RustCore.computeSha256(plainStr)
@@ -1233,7 +1552,7 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
                         put("salt", saltB64)
                         put("checksum", checksum)
                         put("encryptedPayload", encPayload)
-                        put("hint", "")
+                        put("hint", "SecureVault Encrypted Backup")
                     }
                     val out = resolver.openOutputStream(uri) ?: throw IllegalStateException("ERR_OPEN_OUTPUT")
                     out.use { it.write(backupObj.toString(2).toByteArray(Charsets.UTF_8)) }
@@ -1241,20 +1560,25 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
             }
             res.onSuccess {
                 showToast("${t("已保存")}：$fileName")
-            }.onFailure { err ->
-                showToast(err.message ?: t("导出失败"), true)
+            }.onFailure {
+                showToast(t("导出失败，请重试"), true)
             }
         }
     }
 
     fun exportKdbxToUri(uri: Uri, resolver: ContentResolver, kdbxPassword: String, fileName: String) {
+        val activeItems = items.filter { it.deletedAt == null }
+        if (activeItems.isEmpty() && standaloneTotps.isEmpty()) {
+            showToast(t("当前保险箱暂无可导出的凭证"), true)
+            return
+        }
         viewModelScope.launch {
             val res = withContext(Dispatchers.IO) {
                 runCatching {
                     val tmpFile = File(cacheDir, "export_${System.currentTimeMillis()}.kdbx")
                     try {
                         val iArr = JSONArray()
-                        items.forEach { iArr.put(serializeVaultItem(it)) }
+                        activeItems.forEach { iArr.put(serializeVaultItem(it)) }
                         val itemsJson = JSONObject().put("items", iArr).toString()
                         RustCore.exportKdbx(tmpFile.absolutePath, itemsJson, kdbxPassword)
                         val out = resolver.openOutputStream(uri) ?: throw IllegalStateException("ERR_OPEN_OUTPUT")
@@ -1266,8 +1590,8 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
             }
             res.onSuccess {
                 showToast("${t("已保存")}：$fileName")
-            }.onFailure { err ->
-                showToast(err.message ?: t("导出失败"), true)
+            }.onFailure {
+                showToast(t("导出失败，请重试"), true)
             }
         }
     }
@@ -1383,17 +1707,52 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
                                 runCatching { RustCore.parseOtpauthUri(otpRaw).third }.getOrDefault("")
                             } else otpRaw
                             val pwd = o.optString("password", "")
+                            val username = o.optString("username", "")
+                            val urlVal = o.optString("url", "")
+                            val notesVal = o.optString("notes", "")
+                            val explicitType = customObj?.optString("SecureVaultType", "")?.trim().orEmpty()
+                            val cardName = customObj?.optString("持卡人", "").orEmpty()
+                            val cardNumber = customObj?.optString("卡号", "").orEmpty()
+                            val cardExpiry = customObj?.optString("有效期", "").orEmpty()
+                            val cardCvv = customObj?.optString("CVV", "").orEmpty()
+                            val idName = customObj?.optString("姓名", "").orEmpty()
+                            val idEmail = customObj?.optString("邮箱", "").orEmpty()
+                            val idPhone = customObj?.optString("电话", "").orEmpty()
+                            val idAddr = customObj?.optString("地址", "").orEmpty()
+                            val hasLoginCore = username.isNotEmpty() || pwd.isNotEmpty() || urlVal.isNotEmpty() || otpSecret.isNotEmpty()
+                            val resolvedType = when (explicitType) {
+                                "card" -> ItemType.CARD
+                                "note" -> ItemType.NOTE
+                                "identity" -> ItemType.IDENTITY
+                                "login" -> ItemType.LOGIN
+                                else -> when {
+                                    (cardNumber.isNotEmpty() && (cardExpiry.isNotEmpty() || cardCvv.isNotEmpty())) ||
+                                        (!hasLoginCore && (cardNumber.isNotEmpty() || cardExpiry.isNotEmpty() || cardCvv.isNotEmpty() || cardName.isNotEmpty())) -> ItemType.CARD
+                                    !hasLoginCore && (idName.isNotEmpty() || idEmail.isNotEmpty() || idPhone.isNotEmpty() || idAddr.isNotEmpty()) -> ItemType.IDENTITY
+                                    !hasLoginCore && notesVal.isNotEmpty() -> ItemType.NOTE
+                                    else -> ItemType.LOGIN
+                                }
+                            }
                             parsedItems.add(
                                 VaultItem(
                                     id = "imp_${System.currentTimeMillis()}_$i",
-                                    type = ItemType.LOGIN,
-                                    title = o.optString("title", "").ifEmpty { o.optString("url", "KeePass Item") },
+                                    type = resolvedType,
+                                    title = o.optString("title", "").ifEmpty { urlVal.ifEmpty { "KeePass Item" } },
                                     folder = folder,
-                                    username = o.optString("username", ""),
+                                    username = username,
                                     password = pwd,
-                                    url = o.optString("url", ""),
-                                    notes = o.optString("notes", ""),
+                                    url = urlVal,
+                                    notes = notesVal,
                                     otpSecret = otpSecret,
+                                    cardName = if (resolvedType == ItemType.CARD) cardName else "",
+                                    cardNumber = if (resolvedType == ItemType.CARD) cardNumber else "",
+                                    cardExpiry = if (resolvedType == ItemType.CARD) cardExpiry else "",
+                                    cardCvv = if (resolvedType == ItemType.CARD) cardCvv else "",
+                                    identityName = if (resolvedType == ItemType.IDENTITY) idName else "",
+                                    identityEmail = if (resolvedType == ItemType.IDENTITY) idEmail else "",
+                                    identityPhone = if (resolvedType == ItemType.IDENTITY) idPhone else "",
+                                    identityAddress = if (resolvedType == ItemType.IDENTITY) idAddr else "",
+                                    expiresAt = o.optString("expiresAt", "").ifEmpty { null },
                                     isFavorite = o.optBoolean("favorite", false),
                                     updatedAt = nowUpdatedAt(),
                                     strength = computePasswordStrength(pwd)
@@ -1437,8 +1796,12 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
             }
             res.onSuccess { preview ->
                 File(cachedPath).delete()
-                showToast(t("备份文件解密成功"))
-                onPreviewReady(preview)
+                if (preview.items.isEmpty() && preview.standaloneTotps.isEmpty()) {
+                    showToast(t("未在文件中识别到有效凭证"), true)
+                } else {
+                    showToast(t("备份文件解密成功"))
+                    onPreviewReady(preview)
+                }
             }.onFailure {
                 showToast(t("解密失败，请检查文件密码"), true)
             }
@@ -1450,9 +1813,10 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
         fileName: String,
         sourceType: ImportSourceType
     ): ImportPreviewData {
-        val trimmed = text.trim()
+        val trimmed = text.removePrefix("\uFEFF").trim()
         val parsedItems = mutableListOf<VaultItem>()
         val folderSet = linkedSetOf<String>()
+        val parsedTotps = mutableListOf<StandaloneTotp>()
 
         if (trimmed.startsWith("{") || trimmed.startsWith("[")) {
             val arr: JSONArray = if (trimmed.startsWith("[")) {
@@ -1470,6 +1834,23 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
                             else -> DEFAULT_FOLDER
                         }
                         if (fn != DEFAULT_FOLDER) folderSet.add(fn)
+                    }
+                }
+                val tArr = root.optJSONArray("standaloneTotps")
+                if (tArr != null) {
+                    for (i in 0 until tArr.length()) {
+                        val to = tArr.optJSONObject(i) ?: continue
+                        val sec = to.optString("secret", "").trim()
+                        if (sec.isNotEmpty()) {
+                            parsedTotps.add(
+                                StandaloneTotp(
+                                    id = to.optString("id", "").ifEmpty { "totp_imp_${System.currentTimeMillis()}_$i" },
+                                    issuer = to.optString("issuer", ""),
+                                    account = to.optString("account", ""),
+                                    secret = sec
+                                )
+                            )
+                        }
                     }
                 }
                 root.optJSONArray("vaultItems")
@@ -1507,7 +1888,8 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
                 fileName = fileName,
                 badge = if (sourceType == ImportSourceType.SUOXIA_JSON) "JSON" else "JSON",
                 items = parsedItems,
-                folders = folderSet.toList()
+                folders = folderSet.toList(),
+                standaloneTotps = parsedTotps
             )
         }
 
@@ -1515,11 +1897,12 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
         val rows = parseCsvRows(trimmed)
         if (rows.size >= 2) {
             val headers = rows.first().map { it.trim().lowercase(Locale.ROOT) }
-            val titleIdx = headers.indexOfFirst { it in listOf("name", "title", "website", "service") }
-            val urlIdx = headers.indexOfFirst { it in listOf("url", "website", "origin", "login_uri") }
-            val userIdx = headers.indexOfFirst { it in listOf("username", "login_username", "user", "email") }
-            val passIdx = headers.indexOfFirst { it in listOf("password", "login_password", "pass") }
-            val noteIdx = headers.indexOfFirst { it in listOf("note", "notes", "extra") }
+            val titleIdx = headers.indexOfFirst { it in listOf("name", "title", "website", "service", "名称", "标题") }
+            val urlIdx = headers.indexOfFirst { it in listOf("url", "website", "origin", "login_uri", "uri", "网址") }
+            val userIdx = headers.indexOfFirst { it in listOf("username", "login_username", "user", "email", "账号", "用户名") }
+            val passIdx = headers.indexOfFirst { it in listOf("password", "login_password", "pass", "密码") }
+            val noteIdx = headers.indexOfFirst { it in listOf("note", "notes", "extra", "备注") }
+            val folderIdx = headers.indexOfFirst { it in listOf("folder", "grouping", "group", "分组", "文件夹") }
 
             for (rIdx in 1 until rows.size) {
                 val row = rows[rIdx]
@@ -1528,13 +1911,15 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
                 val user = row.getOrNull(userIdx)?.trim().orEmpty()
                 val pass = row.getOrNull(passIdx)?.trim().orEmpty()
                 val note = row.getOrNull(noteIdx)?.trim().orEmpty()
+                val folder = normalizeFolderName(row.getOrNull(folderIdx)?.trim().orEmpty())
+                if (folder != DEFAULT_FOLDER) folderSet.add(folder)
                 if (title.isEmpty() && url.isEmpty() && user.isEmpty() && pass.isEmpty()) continue
                 parsedItems.add(
                     VaultItem(
                         id = "imp_${System.currentTimeMillis()}_$rIdx",
                         type = ItemType.LOGIN,
                         title = title.ifEmpty { url.ifEmpty { user } },
-                        folder = DEFAULT_FOLDER,
+                        folder = folder,
                         username = user,
                         password = pass,
                         url = url,
@@ -1666,9 +2051,13 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
             }
 
             val addedCount: Int
+            val incomingTotps = preview.standaloneTotps.mapIndexed { idx, tp ->
+                tp.copy(id = "totp_imp_${System.currentTimeMillis()}_$idx")
+            }
             when (strategy) {
                 ImportStrategy.OVERWRITE -> {
                     items = incoming
+                    standaloneTotps = incomingTotps
                     folderRecords = incoming.map { it.folder }
                         .filter { it != DEFAULT_FOLDER }
                         .distinct()
@@ -1679,7 +2068,18 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 ImportStrategy.SKIP_DUPLICATES -> {
                     val unique = incoming.filter { "${it.title}|${it.username.ifEmpty { it.cardNumber }}" !in existingKeys }
+                    val existingSecrets = standaloneTotps.map { it.secret.trim().uppercase(Locale.ROOT) }.toSet()
+                    val uniqueTotps = incomingTotps.filter { it.secret.trim().uppercase(Locale.ROOT) !in existingSecrets }
+                    if (unique.isEmpty() && uniqueTotps.isEmpty()) {
+                        isBusy = false
+                        showToast(t("所有条目均已存在，无需重复导入"), true)
+                        onResult(false)
+                        return@launch
+                    }
                     items = unique + items
+                    if (uniqueTotps.isNotEmpty()) {
+                        standaloneTotps = uniqueTotps + standaloneTotps
+                    }
                     unique.map { it.folder }.filter { it != DEFAULT_FOLDER }.distinct().forEach { f ->
                         if (folderRecords.none { it.name == f }) {
                             folderRecords.add(FolderRecord("f_${System.currentTimeMillis()}_${folderRecords.size}", f))
@@ -1690,6 +2090,9 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 ImportStrategy.MERGE -> {
                     items = incoming + items
+                    if (incomingTotps.isNotEmpty()) {
+                        standaloneTotps = incomingTotps + standaloneTotps
+                    }
                     incoming.map { it.folder }.filter { it != DEFAULT_FOLDER }.distinct().forEach { f ->
                         if (folderRecords.none { it.name == f }) {
                             folderRecords.add(FolderRecord("f_${System.currentTimeMillis()}_${folderRecords.size}", f))

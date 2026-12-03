@@ -1,22 +1,67 @@
-import { isZhLocale, t } from '../i18n/AppI18n';
+import { isZhLocale, t, tf } from '../i18n/AppI18n';
 import { ExternalLinkRequest } from '../models/VaultModels';
 import { SecurityService } from '../services/SecurityService';
 import { vaultStore } from '../state/VaultStore';
 import {
+  APP_VERSION,
   FEEDBACK_EMAIL,
   getPalette,
   MOBILE_ISSUES_URL,
+  MOBILE_RELEASES_API_URL,
+  sheetScrollMaxHeight,
   MOBILE_REPO_URL,
   ThemePalette
 } from './UiTheme';
 
-type AboutSubPage = 'main' | 'privacy' | 'security' | 'license' | 'contact';
+export type AboutSubPage = 'main' | 'privacy' | 'security' | 'license' | 'contact';
 
 @ComponentV2
 export struct AboutSheet {
   @Param onClose: () => void = () => {};
   @Param onOpenExternalLink: (req: ExternalLinkRequest) => void = () => {};
-  @Local subPage: AboutSubPage = 'main';
+  @Param subPage: AboutSubPage = 'main';
+  @Param onChangeSubPage: (next: AboutSubPage) => void = () => {};
+  @Local checkingUpdate: boolean = false;
+  @Local updateTrailing: string = '';
+  private scroller: Scroller = new Scroller();
+
+  private async runCheckUpdate(): Promise<void> {
+    if (this.checkingUpdate) {
+      return;
+    }
+    this.checkingUpdate = true;
+    try {
+      const res = await SecurityService.checkLatestRelease(
+        APP_VERSION,
+        MOBILE_RELEASES_API_URL,
+        `${MOBILE_REPO_URL}/releases`
+      );
+      if (res.status === 'update_available') {
+        this.updateTrailing = t('发现新版本');
+        this.onOpenExternalLink({
+          title: tf('新版本 {v}', 'New Version {v}', { 'v': res.latestVersion }),
+          url: res.releaseUrl,
+        });
+      } else if (res.status === 'up_to_date') {
+        this.updateTrailing = t('已是最新');
+        vaultStore.showToast(t('当前已是最新版本 v1.0.0'));
+      } else {
+        vaultStore.showToast(t('检查更新失败，请检查网络连接'), true);
+      }
+    } finally {
+      this.checkingUpdate = false;
+    }
+  }
+
+  @Monitor('subPage')
+  onSubPageChanged(): void {
+    this.scroller.scrollEdge(Edge.Top);
+  }
+
+  private navigateTo(next: AboutSubPage): void {
+    this.scroller.scrollEdge(Edge.Top);
+    this.onChangeSubPage(next);
+  }
 
   private p(): ThemePalette {
     return getPalette(vaultStore.theme);
@@ -77,47 +122,54 @@ export struct AboutSheet {
   build() {
     Column() {
       // Header
-      Row() {
-        if (this.subPage === 'main') {
-          Text(t('关闭'))
-            .fontSize(14)
-            .fontWeight(FontWeight.Medium)
-            .fontColor(this.p().fgMain)
-            .opacity(0.6)
-            .onClick(() => {
-              this.onClose();
-            })
-        } else {
-          Row() {
-            SymbolGlyph($r('sys.symbol.chevron_left'))
-              .fontSize(16)
-              .fontColor([this.p().fgMain])
-              .opacity(0.8)
-          }
-          .width(32)
-          .height(32)
-          .borderRadius(16)
-          .backgroundColor(this.p().bgSub)
-          .border({ width: 0.8, color: this.p().border })
-          .justifyContent(FlexAlign.Center)
-          .alignItems(VerticalAlign.Center)
-          .onClick(() => {
-            this.subPage = 'main';
-          })
-        }
+      Stack({ alignContent: Alignment.Center }) {
         Text(this.headerTitle())
           .fontSize(15)
           .fontWeight(FontWeight.Bold)
           .fontColor(this.p().fgMain)
-        Text('').width(44)
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+          .padding({ left: 60, right: 60 })
+
+        Row() {
+          if (this.subPage === 'main') {
+            Text(t('关闭'))
+              .fontSize(14)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.p().fgMain)
+              .opacity(0.6)
+              .onClick(() => {
+                this.onClose();
+              })
+          } else {
+            Row() {
+              SymbolGlyph($r('sys.symbol.chevron_left'))
+                .fontSize(16)
+                .fontColor([this.p().fgMain])
+                .opacity(0.8)
+            }
+            .width(32)
+            .height(32)
+            .borderRadius(16)
+            .backgroundColor(this.p().bgSub)
+            .border({ width: 0.8, color: this.p().border })
+            .justifyContent(FlexAlign.Center)
+            .alignItems(VerticalAlign.Center)
+            .onClick(() => {
+              this.navigateTo('main');
+            })
+          }
+        }
+        .width('100%')
+        .justifyContent(FlexAlign.Start)
+        .alignItems(VerticalAlign.Center)
       }
       .width('100%')
       .height(44)
       .padding({ left: 16, right: 16 })
-      .justifyContent(FlexAlign.SpaceBetween)
       .border({ width: { bottom: 0.5 }, color: this.p().divider })
 
-      Scroll() {
+      Scroll(this.scroller) {
         if (this.subPage === 'main') {
           this.MainAboutBody()
         } else if (this.subPage === 'privacy') {
@@ -130,8 +182,10 @@ export struct AboutSheet {
           this.ContactBody()
         }
       }
+      .width('100%')
+      .constraintSize({ maxHeight: sheetScrollMaxHeight() })
+      .align(Alignment.TopStart)
       .scrollBar(BarState.Off)
-      .layoutWeight(1)
     }
     .width('100%')
     .backgroundColor(this.p().bgPage)
@@ -143,7 +197,10 @@ export struct AboutSheet {
       // Brand Header Card
       Column({ space: 8 }) {
         Stack() {
-          Text('🛡').fontSize(26).fontColor('#FFFFFF')
+          Image($r('app.media.brand_shield_lock_white'))
+            .width(30)
+            .height(30)
+            .objectFit(ImageFit.Contain)
         }
         .width(56)
         .height(56)
@@ -174,27 +231,32 @@ export struct AboutSheet {
       // 5 Info & Compliance Links
       Column() {
         this.AboutRow(t('隐私政策'), '', () => {
-          this.subPage = 'privacy';
+          this.navigateTo('privacy');
         })
         Divider().strokeWidth(0.5).color(this.p().divider).margin({ left: 16 })
         this.AboutRow(t('安全说明'), '', () => {
-          this.subPage = 'security';
+          this.navigateTo('security');
         })
         Divider().strokeWidth(0.5).color(this.p().divider).margin({ left: 16 })
         this.AboutRow(t('开源许可'), '', () => {
-          this.subPage = 'license';
+          this.navigateTo('license');
         })
         Divider().strokeWidth(0.5).color(this.p().divider).margin({ left: 16 })
         this.AboutRow(t('联系我们'), '', () => {
-          this.subPage = 'contact';
+          this.navigateTo('contact');
         })
         Divider().strokeWidth(0.5).color(this.p().divider).margin({ left: 16 })
-        this.AboutRow(t('检查更新'), t('已是最新'), () => {
-          vaultStore.showToast(t('当前已是最新版本 v1.0.0'));
-        })
+        this.AboutRow(
+          t('检查更新'),
+          this.checkingUpdate ? t('检查中...') : (this.updateTrailing.length > 0 ? this.updateTrailing : `v${APP_VERSION}`),
+          () => {
+            this.runCheckUpdate();
+          }
+        )
       }
       .width('100%')
       .borderRadius(16)
+      .clip(true)
       .backgroundColor(this.p().bgCard)
       .border({ width: 1, color: this.p().border })
 
@@ -215,9 +277,9 @@ export struct AboutSheet {
       }
       .width('100%')
       .justifyContent(FlexAlign.Center)
-      .padding({ top: 6, bottom: 8 })
+      .padding({ top: 4, bottom: 2 })
     }
-    .padding(16)
+    .padding({ left: 16, right: 16, top: 16, bottom: 16 })
   }
 
   @Builder
@@ -238,6 +300,10 @@ export struct AboutSheet {
     .width('100%')
     .height(48)
     .padding({ left: 16, right: 16 })
+    .stateStyles({
+      normal: { .backgroundColor(Color.Transparent) },
+      pressed: { .backgroundColor(this.p().bgSub) },
+    })
     .onClick(() => {
       onTap();
     })
@@ -253,7 +319,7 @@ export struct AboutSheet {
             : 'SecureVault is an offline-first local password manager. Below explains how we protect your data and use system permissions.'
         )
           .fontSize(13).lineHeight(22).fontColor(this.p().fgMain).opacity(0.8)
-        Text(isZhLocale() ? '更新日期：2026 年 11 月' : 'Updated: November 2026')
+        Text(isZhLocale() ? '更新日期：2026 年 12 月' : 'Updated: December 2026')
           .fontSize(11).fontColor(this.p().fgMain).opacity(0.45)
       }
       .width('100%').alignItems(HorizontalAlign.Start).padding(16)
@@ -283,8 +349,8 @@ export struct AboutSheet {
       this.SectionCard(
         isZhLocale() ? '四、系统权限使用说明' : '4. System Permissions',
         isZhLocale()
-          ? '1. 相机权限：仅在你主动点击扫描二维码添加两步验证密钥时申请，不会在后台调用或保存任何画面。\n2. 面容 / 指纹识别：仅在你开启「应用锁」时由系统完成本地身份验证，应用无法获取你的生物特征信息。\n3. 网络权限：仅用于你主动配置的 WebDAV 同步与手动检查版本更新。\n\n本应用不会申请定位、通讯录、短信、通话记录或后台常驻等无关权限。'
-          : '1. Camera: Requested only when scanning QR codes for 2FA keys.\n2. Face / Fingerprint: Used only by the OS when App Lock is enabled; biometric data is never accessible to the app.\n3. Network: Used only for your configured WebDAV sync.\n\nNo location, contacts, SMS, call log, or background tracking permissions are requested.'
+          ? '1. 系统扫码服务：仅在你主动点击扫描二维码添加两步验证密钥时调起系统托管扫码界面，应用本身不申请相机权限，亦不会访问或保存任何画面。\n2. 面容 / 指纹识别：仅在你开启「应用锁」时由系统完成本地身份验证，应用无法获取你的生物特征信息。\n3. 网络权限：仅用于你主动配置的 WebDAV 同步与手动检查版本更新。\n\n本应用不会申请相机、定位、通讯录、短信、通话记录或后台常驻等无关权限。'
+          : '1. System QR Scanner: Invokes the OS-managed scanner only when you tap to scan a 2FA QR code; the app itself requests no camera permission and never accesses camera frames.\n2. Face / Fingerprint: Used only by the OS when App Lock is enabled; biometric data is never accessible to the app.\n3. Network: Used only for your configured WebDAV sync and manual update checks.\n\nNo camera, location, contacts, SMS, call log, or background tracking permissions are requested.'
       )
 
       this.SectionCard(
@@ -300,7 +366,7 @@ export struct AboutSheet {
           ? '如因功能演进需要修订本隐私政策，我们会在应用内同步更新说明。如你对隐私与数据安全有任何疑问，欢迎通过「关于锁匣 → 联系我们」中的反馈邮箱或在线问题反馈与我们联系。'
           : 'Updates to this policy will be reflected in-app. For privacy or security questions, reach us via About → Contact Us.'
       )
-    }.padding(16)
+    }.padding({ left: 16, right: 16, top: 16, bottom: 16 })
   }
 
   @Builder
@@ -327,8 +393,8 @@ export struct AboutSheet {
       this.SectionCard(
         isZhLocale() ? '三、应用锁与防窥保护' : '3. App Lock & Privacy Protection',
         isZhLocale()
-          ? '你可以在「首选项」中按需开启应用锁，支持系统面容、指纹与手势密码快速验证，并可设置切出后台后自动锁定。同时建议保持隐私保护开启，防止切后台或截屏时泄露敏感信息。'
-          : 'Enable App Lock in Preferences for Face, Fingerprint, or Pattern unlock with automatic background locking. Keep privacy protection enabled to prevent screenshots and task-switcher leaks.'
+          ? '你可以在「首选项」中按需开启应用锁，支持系统面容、指纹与手势密码快速验证，并可设置切出后台或前台无操作后自动锁定。同时建议保持隐私保护开启，防止切后台或截屏时泄露敏感信息。'
+          : 'Enable App Lock in Preferences for Face, Fingerprint, or Pattern unlock with automatic background or idle locking. Keep privacy protection enabled to prevent screenshots and task-switcher leaks.'
       )
       this.SectionCard(
         isZhLocale() ? '四、多端加密同步' : '4. Encrypted Multi-Device Sync',
@@ -348,7 +414,7 @@ export struct AboutSheet {
           ? '1. 及时清理明文文件：从浏览器导出的 CSV 密码表属于未加密明文，导入完成后请及时从手机或电脑中彻底删除。\n2. 保护好设备环境：尽量避免在已 Root 或越狱的设备上存放高敏感金融与核心账号。\n3. 定期更新重要密码：可借助「生成器」为重要账号生成高强度随机密码，避免多平台共用同一密码。'
           : '1. Delete plaintext CSV exports immediately after importing.\n2. Avoid storing critical accounts on rooted or compromised devices.\n3. Use the Generator to create unique strong passwords for important accounts.'
       )
-    }.padding(16)
+    }.padding({ left: 16, right: 16, top: 16, bottom: 16 })
   }
 
   @Builder
@@ -410,7 +476,7 @@ export struct AboutSheet {
       .borderRadius(16)
       .backgroundColor(this.p().bgCard)
       .border({ width: 1, color: this.p().border })
-    }.padding(16)
+    }.padding({ left: 16, right: 16, top: 16, bottom: 16 })
   }
 
   @Builder
@@ -457,6 +523,10 @@ export struct AboutSheet {
         }
         .width('100%')
         .padding(16)
+        .stateStyles({
+          normal: { .backgroundColor(Color.Transparent) },
+          pressed: { .backgroundColor(this.p().bgSub) },
+        })
         .onClick(() => {
           this.onOpenExternalLink({
             title: t('在线问题反馈'),
@@ -466,6 +536,7 @@ export struct AboutSheet {
       }
       .width('100%')
       .borderRadius(16)
+      .clip(true)
       .backgroundColor(this.p().bgCard)
       .border({ width: 1, color: this.p().border })
 
@@ -473,6 +544,6 @@ export struct AboutSheet {
         t('反馈安全提醒'),
         t('为保护你的数据安全，在发送邮件或提交反馈时，请勿附带你的主密码、账号密码、银行卡号或包含敏感信息的截图。')
       )
-    }.padding(16)
+    }.padding({ left: 16, right: 16, top: 16, bottom: 16 })
   }
 }

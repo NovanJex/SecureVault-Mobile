@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import LocalAuthentication
 import Security
@@ -25,8 +26,55 @@ enum KeychainAndBiometrics {
         }
     }
 
+    static func isHashedGesturePattern(_ stored: String) -> Bool {
+        stored.hasPrefix("gh1:")
+    }
+
+    private static func constantTimeEqual(_ a: String, _ b: String) -> Bool {
+        let aBytes = Array(a.utf8)
+        let bBytes = Array(b.utf8)
+        guard aBytes.count == bBytes.count else { return false }
+        var diff: UInt8 = 0
+        for i in 0..<aBytes.count {
+            diff |= aBytes[i] ^ bBytes[i]
+        }
+        return diff == 0
+    }
+
+    static func hashGesturePattern(_ rawPattern: String) -> String {
+        guard !rawPattern.isEmpty else { return "" }
+        var saltBytes = [UInt8](repeating: 0, count: 16)
+        let status = SecRandomCopyBytes(kSecRandomDefault, saltBytes.count, &saltBytes)
+        if status != errSecSuccess {
+            for i in 0..<saltBytes.count {
+                saltBytes[i] = UInt8.random(in: 0...255)
+            }
+        }
+        let saltHex = saltBytes.map { String(format: "%02x", $0) }.joined()
+        let payload = Data("suoxia_gesture_v1:\(saltHex):\(rawPattern)".utf8)
+        let digest = SHA256.hash(data: payload)
+        let hashHex = digest.map { String(format: "%02x", $0) }.joined()
+        return "gh1:\(saltHex):\(hashHex)"
+    }
+
+    static func verifyGesturePattern(_ input: String, stored: String) -> Bool {
+        guard !input.isEmpty, !stored.isEmpty else { return false }
+        if stored.hasPrefix("gh1:") {
+            let parts = stored.split(separator: ":", omittingEmptySubsequences: false).map(String.init)
+            guard parts.count == 3, !parts[1].isEmpty, !parts[2].isEmpty else { return false }
+            let payload = Data("suoxia_gesture_v1:\(parts[1]):\(input)".utf8)
+            let digest = SHA256.hash(data: payload)
+            let actualHex = digest.map { String(format: "%02x", $0) }.joined()
+            return constantTimeEqual(actualHex, parts[2])
+        }
+        return constantTimeEqual(input, stored)
+    }
+
     static func copySensitive(_ value: String) {
-        UIPasteboard.general.setItems([["public.utf8-plain-text": value]], options: [.localOnly: true])
+        UIPasteboard.general.setItems(
+            [["public.utf8-plain-text": value]],
+            options: [.localOnly: true, .expirationDate: Date().addingTimeInterval(60)]
+        )
     }
 
     static func saveKeychainValue(_ value: String, account: String) {

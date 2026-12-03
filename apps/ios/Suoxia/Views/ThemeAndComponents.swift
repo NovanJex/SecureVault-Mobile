@@ -121,6 +121,7 @@ struct FormTextFieldBox: View {
     @Binding var text: String
     let isDark: Bool
     var isSecure: Bool = false
+    var initiallyRevealed: Bool = false
     var isMonospace: Bool = false
     var showEyeToggle: Bool = false
     var borderHighlight: Color? = nil
@@ -130,6 +131,7 @@ struct FormTextFieldBox: View {
     var keyboardType: UIKeyboardType = .default
 
     @State private var revealed: Bool = false
+    @State private var didApplyInitial: Bool = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -194,6 +196,12 @@ struct FormTextFieldBox: View {
                 RoundedRectangle(cornerRadius: 12)
                     .stroke(borderHighlight ?? AppTheme.borderColor(isDark), lineWidth: borderHighlight != nil ? 1 : 0.8)
             )
+        }
+        .onAppear {
+            if !didApplyInitial {
+                didApplyInitial = true
+                revealed = initiallyRevealed
+            }
         }
     }
 }

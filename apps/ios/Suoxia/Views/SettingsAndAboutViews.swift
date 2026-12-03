@@ -19,7 +19,7 @@ private enum ActivePrefSheet: Identifiable {
 }
 
 private enum ActivePrefDialog {
-    case autoLock, export
+    case autoLock, export, appLockGuide
 }
 
 struct PreferencesView: View {
@@ -35,15 +35,85 @@ struct PreferencesView: View {
     @State private var exportContentType: UTType = .json
     @State private var pendingFileExport = false
     @State private var showFileExporter = false
+    @State private var pendingGestureSetupAfterDismiss = false
 
     private var deviceBiometryType: LABiometryType {
         KeychainAndBiometrics.biometryType
+    }
+
+    private var hasEnabledBiometric: Bool {
+        (deviceBiometryType == .faceID && store.bioFaceOn) ||
+        (deviceBiometryType == .touchID && store.bioFingerOn)
+    }
+
+    private var hasEnabledGesture: Bool {
+        store.gestureOn && !store.gesturePattern.isEmpty
+    }
+
+    private func applyAppLockTarget(_ kind: String, fromSheet: Bool) {
+        if kind == "face" {
+            store.bioFaceOn = true
+            store.saveMeta()
+            store.showToast("\(t("面容识别")) \(t("已开启"))")
+        } else if kind == "finger" {
+            store.bioFingerOn = true
+            store.saveMeta()
+            store.showToast("\(t("指纹识别")) \(t("已开启"))")
+        } else if kind == "disable_lock" {
+            store.requireUnlock = false
+            store.bioFaceOn = false
+            store.bioFingerOn = false
+            store.gestureOn = false
+            store.gesturePattern = ""
+            store.saveMeta()
+            store.showToast(t("已关闭应用锁"))
+        } else if kind == "gesture" {
+            if fromSheet {
+                pendingGestureSetupAfterDismiss = true
+            } else {
+                activeSheet = .gestureSetup
+            }
+        }
+    }
+
+    private func requestAppLockEnable(_ kind: String) {
+        if kind == "face" || kind == "finger" {
+            let reason = kind == "face" ? t("验证面容以开启面容识别") : t("验证指纹以开启指纹识别")
+            KeychainAndBiometrics.authenticate(reason: reason) { ok in
+                Task { @MainActor in
+                    if ok {
+                        applyAppLockTarget(kind, fromSheet: false)
+                    } else {
+                        store.showToast(
+                            kind == "face" ? t("面容识别暂不可用或未通过验证") : t("指纹识别暂不可用或未通过验证"),
+                            isWarn: true
+                        )
+                    }
+                }
+            }
+            return
+        }
+        if hasEnabledBiometric {
+            let reason = kind == "disable_lock" ? t("验证身份以关闭应用锁") : t("验证身份以管理手势密码")
+            KeychainAndBiometrics.authenticate(reason: reason) { ok in
+                Task { @MainActor in
+                    if ok {
+                        applyAppLockTarget(kind, fromSheet: false)
+                    } else {
+                        activeSheet = .verifyBio(kind)
+                    }
+                }
+            }
+        } else {
+            activeSheet = .verifyBio(kind)
+        }
     }
 
     private var dialogTitle: String {
         switch activeDialog {
         case .autoLock: return t("自动锁定")
         case .export: return t("导出加密备份")
+        case .appLockGuide: return t("建议开启快捷解锁")
         case .none: return ""
         }
     }
@@ -82,12 +152,22 @@ struct PreferencesView: View {
 
                         toggleRow(
                             title: t("应用锁"),
-                            subtitle: t("开启后启动应用需验证身份"),
+                            subtitle: store.requireUnlock
+                                ? t("开启后启动或切后台超时需验证身份")
+                                : t("当前未开启，仅依赖手机锁屏保护"),
                             isOn: Binding(
                                 get: { store.requireUnlock },
                                 set: { val in
-                                    store.requireUnlock = val
-                                    store.saveMeta()
+                                    if val && !store.requireUnlock {
+                                        store.requireUnlock = true
+                                        store.recordUserActivity()
+                                        store.saveMeta()
+                                        if !store.bioFaceOn && !store.bioFingerOn && !store.gestureOn {
+                                            activeDialog = .appLockGuide
+                                        }
+                                    } else if !val && store.requireUnlock {
+                                        requestAppLockEnable("disable_lock")
+                                    }
                                 }
                             )
                         )
@@ -102,10 +182,11 @@ struct PreferencesView: View {
                                         get: { store.bioFaceOn },
                                         set: { newVal in
                                             if newVal {
-                                                activeSheet = .verifyBio("face")
+                                                requestAppLockEnable("face")
                                             } else {
                                                 store.bioFaceOn = false
                                                 store.saveMeta()
+                                                store.showToast(t("已关闭面容识别"))
                                             }
                                         }
                                     )
@@ -119,10 +200,11 @@ struct PreferencesView: View {
                                         get: { store.bioFingerOn },
                                         set: { newVal in
                                             if newVal {
-                                                activeSheet = .verifyBio("finger")
+                                                requestAppLockEnable("finger")
                                             } else {
                                                 store.bioFingerOn = false
                                                 store.saveMeta()
+                                                store.showToast(t("已关闭指纹识别"))
                                             }
                                         }
                                     )
@@ -130,33 +212,30 @@ struct PreferencesView: View {
                             }
 
                             InsetDivider(isDark: store.isDark)
-                            Button {
-                                activeSheet = .gestureSetup
-                            } label: {
-                                HStack(spacing: 12) {
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        Text(t("手势密码"))
-                                            .font(.system(size: 14, weight: .medium))
-                                            .foregroundColor(.primary)
-                                        Text(t("绘制九宫格图案，作为快捷或备用解锁方式"))
-                                            .font(.system(size: 12))
-                                            .foregroundColor(.primary.opacity(0.55))
+                            toggleRow(
+                                title: t("手势密码"),
+                                subtitle: t("绘制九宫格图案，作为快捷或备用解锁方式"),
+                                isOn: Binding(
+                                    get: { store.gestureOn },
+                                    set: { newVal in
+                                        if newVal {
+                                            requestAppLockEnable("gesture")
+                                        } else {
+                                            store.gestureOn = false
+                                            store.gesturePattern = ""
+                                            store.saveMeta()
+                                            store.showToast(t("已关闭手势密码"))
+                                        }
                                     }
-                                    Spacer()
-                                    HStack(spacing: 4) {
-                                        Text(store.gestureOn ? t("已开启") : t("未设置"))
-                                            .font(.system(size: 12))
-                                            .foregroundColor(.primary.opacity(0.6))
-                                        Image(systemName: "chevron.right")
-                                            .font(.system(size: 12, weight: .semibold))
-                                            .foregroundColor(.primary.opacity(0.35))
-                                    }
+                                )
+                            )
+
+                            if store.gestureOn {
+                                InsetDivider(isDark: store.isDark)
+                                navRow(title: t("修改手势密码")) {
+                                    activeSheet = .gestureSetup
                                 }
-                                .padding(.horizontal, 16)
-                                .padding(.vertical, 13)
-                                .contentShape(Rectangle())
                             }
-                            .buttonStyle(.plain)
 
                             InsetDivider(isDark: store.isDark)
                             navRow(title: t("自动锁定"), trailingText: store.autoLock.label) {
@@ -261,8 +340,27 @@ struct PreferencesView: View {
                                 .font(.system(size: 14, weight: .medium))
                             Spacer()
                             HStack(spacing: 2) {
-                                themeChip(dark: false, label: t("浅色"))
-                                themeChip(dark: true, label: t("深色"))
+                                themeChip(pref: "system", label: t("自动"))
+                                themeChip(pref: "light", label: t("浅色"))
+                                themeChip(pref: "dark", label: t("深色"))
+                            }
+                            .padding(2)
+                            .background(AppTheme.subtleBackground(store.isDark))
+                            .cornerRadius(10)
+                            .overlay(RoundedRectangle(cornerRadius: 10).stroke(AppTheme.borderColor(store.isDark), lineWidth: 0.8))
+                        }
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 11)
+
+                        InsetDivider(isDark: store.isDark)
+
+                        HStack {
+                            Text(t("导航栏样式"))
+                                .font(.system(size: 14, weight: .medium))
+                            Spacer()
+                            HStack(spacing: 2) {
+                                navStyleChip(style: "classic", label: t("经典"))
+                                navStyleChip(style: "floating", label: t("悬浮"))
                             }
                             .padding(2)
                             .background(AppTheme.subtleBackground(store.isDark))
@@ -284,7 +382,7 @@ struct PreferencesView: View {
                 }
             }
             .padding(16)
-            .padding(.bottom, 24)
+            .padding(.bottom, store.navStyle == "floating" ? 96 : 24)
         }
         .background(AppTheme.pageBackground(store.isDark).ignoresSafeArea())
         .confirmationDialog(
@@ -299,6 +397,7 @@ struct PreferencesView: View {
                 ForEach(AutoLockOption.allCases) { opt in
                     Button(opt.label) {
                         store.autoLock = opt
+                        store.recordUserActivity()
                         store.saveMeta()
                         store.showToast(AppI18n.isChinese ? "自动锁定已设为：\(opt.label)" : "Auto-lock: \(opt.label)")
                     }
@@ -323,14 +422,38 @@ struct PreferencesView: View {
                         activeSheet = .kdbxExportPwd
                     }
                 }
+            } else if activeDialog == .appLockGuide {
+                if deviceBiometryType == .faceID {
+                    Button(t("开启面容识别")) {
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
+                            requestAppLockEnable("face")
+                        }
+                    }
+                } else if deviceBiometryType == .touchID {
+                    Button(t("开启指纹识别")) {
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
+                            requestAppLockEnable("finger")
+                        }
+                    }
+                }
+                Button(t("设置手势密码")) {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
+                        requestAppLockEnable("gesture")
+                    }
+                }
             }
-            Button(t("取消"), role: .cancel) {}
+            Button(activeDialog == .appLockGuide ? t("暂不设置（使用主密码）") : t("取消"), role: .cancel) {}
         }
         .sheet(item: $activeSheet, onDismiss: {
             if pendingFileExport {
                 pendingFileExport = false
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
                     showFileExporter = true
+                }
+            } else if pendingGestureSetupAfterDismiss {
+                pendingGestureSetupAfterDismiss = false
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                    activeSheet = .gestureSetup
                 }
             }
         }) { sheet in
@@ -341,16 +464,16 @@ struct PreferencesView: View {
             case .gestureSetup:
                 GestureSetupSheet(store: store)
                     .svSheetPresentation(.large)
+                    .interactiveDismissDisabled(true)
             case .verifyBio(let kind):
-                VerifyMasterPasswordSheet(store: store) {
-                    if kind == "face" {
-                        store.bioFaceOn = true
-                    } else if kind == "finger" {
-                        store.bioFingerOn = true
-                    }
-                    store.saveMeta()
+                VerifyMasterPasswordSheet(
+                    store: store,
+                    allowGestureVerify: hasEnabledGesture,
+                    isDisableLock: kind == "disable_lock"
+                ) {
+                    applyAppLockTarget(kind, fromSheet: true)
                 }
-                .svSheetPresentation(.compact(260))
+                .svSheetPresentation(hasEnabledGesture ? .large : .compact(260))
             case .webdav:
                 WebDavSheet(store: store, isOnboardingRestore: false)
                     .svSheetPresentation(.large)
@@ -440,14 +563,29 @@ struct PreferencesView: View {
         .padding(.vertical, 11)
     }
 
-    private func themeChip(dark: Bool, label: String) -> some View {
-        let on = store.isDark == dark
+    private func themeChip(pref: String, label: String) -> some View {
+        let on = store.themePref == pref
         return Button {
-            store.isDark = dark
-            store.saveMeta()
+            store.setThemePreference(pref)
         } label: {
             Text(label)
-                .font(.system(size: 12, weight: .medium))
+                .font(.system(size: 12, weight: on ? .medium : .regular))
+                .foregroundColor(on ? .white : .primary.opacity(0.65))
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .background(on ? AppTheme.brand : Color.clear)
+                .cornerRadius(8)
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func navStyleChip(style: String, label: String) -> some View {
+        let on = store.navStyle == style
+        return Button {
+            store.setNavStylePreference(style)
+        } label: {
+            Text(label)
+                .font(.system(size: 12, weight: on ? .medium : .regular))
                 .foregroundColor(on ? .white : .primary.opacity(0.65))
                 .padding(.horizontal, 12)
                 .padding(.vertical, 5)
@@ -467,6 +605,60 @@ struct ChangeMasterPasswordSheet: View {
     @State private var currentPwd = ""
     @State private var newPwd = ""
     @State private var confirmPwd = ""
+
+    private var sameAsCurrent: Bool {
+        !currentPwd.isEmpty && !newPwd.isEmpty && newPwd == currentPwd
+    }
+
+    private var newPwdTooShort: Bool {
+        !newPwd.isEmpty && newPwd.count < 8
+    }
+
+    private var newPwdInvalid: Bool {
+        sameAsCurrent || newPwdTooShort
+    }
+
+    private var newPwdStatus: (text: String, color: Color) {
+        guard !newPwd.isEmpty else { return ("", .clear) }
+        if sameAsCurrent {
+            return (t("不能与当前主密码相同"), AppTheme.danger)
+        }
+        if newPwdTooShort {
+            return (t("至少 8 位"), AppTheme.danger)
+        }
+        var score = 0
+        if newPwd.count >= 8 { score += 1 }
+        if newPwd.count >= 12 { score += 1 }
+        var kinds = 0
+        if newPwd.rangeOfCharacter(from: .lowercaseLetters) != nil { kinds += 1 }
+        if newPwd.rangeOfCharacter(from: .uppercaseLetters) != nil { kinds += 1 }
+        if newPwd.rangeOfCharacter(from: .decimalDigits) != nil { kinds += 1 }
+        if newPwd.rangeOfCharacter(from: CharacterSet.alphanumerics.inverted) != nil { kinds += 1 }
+        if kinds >= 2 { score += 1 }
+        if kinds >= 3 { score += 1 }
+        if score <= 1 {
+            return (t("强度：偏弱"), AppTheme.danger)
+        } else if score <= 2 {
+            return (t("强度：中等"), AppTheme.amber)
+        } else {
+            return (t("强度：高"), AppTheme.emerald)
+        }
+    }
+
+    private var confirmStatus: (text: String, color: Color, mismatch: Bool) {
+        guard !confirmPwd.isEmpty else { return ("", .clear, false) }
+        if newPwd != confirmPwd {
+            return (t("两次输入不一致"), AppTheme.danger, true)
+        }
+        if newPwdInvalid {
+            return ("", .clear, false)
+        }
+        return (t("✓ 一致"), AppTheme.emerald, false)
+    }
+
+    private var canSubmit: Bool {
+        !store.isBusy && !currentPwd.isEmpty && newPwd.count >= 8 && !sameAsCurrent && confirmPwd == newPwd
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -493,7 +685,10 @@ struct ChangeMasterPasswordSheet: View {
                         text: $newPwd,
                         isDark: store.isDark,
                         isSecure: true,
-                        showEyeToggle: true
+                        showEyeToggle: true,
+                        borderHighlight: newPwdInvalid ? AppTheme.danger : nil,
+                        trailingLabelText: newPwdStatus.text.isEmpty ? nil : newPwdStatus.text,
+                        trailingLabelColor: newPwdStatus.color
                     )
                     FormTextFieldBox(
                         label: t("确认新主密码"),
@@ -501,7 +696,10 @@ struct ChangeMasterPasswordSheet: View {
                         text: $confirmPwd,
                         isDark: store.isDark,
                         isSecure: true,
-                        showEyeToggle: true
+                        showEyeToggle: true,
+                        borderHighlight: confirmStatus.mismatch ? AppTheme.danger : nil,
+                        trailingLabelText: confirmStatus.text.isEmpty ? nil : confirmStatus.text,
+                        trailingLabelColor: confirmStatus.color
                     )
 
                     Text(t("修改后将使用新密码重新加密本地数据；同步到云端后，其他设备需使用新主密码解锁。"))
@@ -513,6 +711,10 @@ struct ChangeMasterPasswordSheet: View {
                     Button {
                         if newPwd.count < 8 {
                             store.showToast(t("主密码至少 8 位"), warn: true)
+                            return
+                        }
+                        if newPwd == currentPwd {
+                            store.showToast(t("新主密码不能与当前主密码相同"), warn: true)
                             return
                         }
                         if newPwd != confirmPwd {
@@ -537,10 +739,10 @@ struct ChangeMasterPasswordSheet: View {
                         .foregroundColor(.white)
                         .frame(maxWidth: .infinity)
                         .frame(height: 46)
-                        .background(AppTheme.brand)
+                        .background(AppTheme.brand.opacity(canSubmit ? 1 : 0.45))
                         .cornerRadius(16)
                     }
-                    .disabled(store.isBusy)
+                    .disabled(!canSubmit)
                     .padding(.top, 4)
                 }
                 .padding(16)
@@ -564,6 +766,59 @@ struct AboutSheet: View {
 
     @State private var page: AboutSubpage = .root
     @State private var externalLinkTarget: (title: String, url: String)? = nil
+    @State private var checkingUpdate = false
+    @State private var updateTrailing = ""
+
+    private func runCheckUpdate() {
+        guard !checkingUpdate else { return }
+        checkingUpdate = true
+        Task {
+            defer { checkingUpdate = false }
+            guard let url = URL(string: "https://api.github.com/repos/NovanJex/SecureVault-Mobile/releases/latest") else {
+                store.showToast(t("检查更新失败，请检查网络连接"), warn: true)
+                return
+            }
+            var req = URLRequest(url: url, timeoutInterval: 10)
+            req.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+            req.setValue("SecureVault-Mobile/1.0.0", forHTTPHeaderField: "User-Agent")
+            do {
+                let (data, response) = try await URLSession.shared.data(for: req)
+                let code = (response as? HTTPURLResponse)?.statusCode ?? 0
+                if code == 404 {
+                    updateTrailing = t("已是最新")
+                    store.showToast(t("当前已是最新版本 v1.0.0"))
+                    return
+                }
+                guard (200...299).contains(code),
+                      let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+                    store.showToast(t("检查更新失败，请检查网络连接"), warn: true)
+                    return
+                }
+                let tag = ((obj["tag_name"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                let rawHtmlUrl = ((obj["html_url"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                let htmlUrl = rawHtmlUrl.isEmpty ? "\(repoUrl)/releases" : rawHtmlUrl
+                let clean = tag.trimmingCharacters(in: CharacterSet(charactersIn: "vV")).split(separator: "-").first.map(String.init) ?? ""
+                let rParts = clean.split(separator: ".").map { Int($0) ?? 0 }
+                let lParts = [1, 0, 0]
+                var newer = false
+                for idx in 0..<max(rParts.count, lParts.count) {
+                    let rv = idx < rParts.count ? rParts[idx] : 0
+                    let lv = idx < lParts.count ? lParts[idx] : 0
+                    if rv != lv { newer = rv > lv; break }
+                }
+                if newer && !tag.isEmpty {
+                    updateTrailing = t("发现新版本")
+                    let title = AppI18n.isChinese ? "新版本 \(tag)" : "New Version \(tag)"
+                    externalLinkTarget = (title: title, url: htmlUrl)
+                } else {
+                    updateTrailing = t("已是最新")
+                    store.showToast(t("当前已是最新版本 v1.0.0"))
+                }
+            } catch {
+                store.showToast(t("检查更新失败，请检查网络连接"), warn: true)
+            }
+        }
+    }
 
     private let repoUrl = "https://github.com/NovanJex/SecureVault-Mobile"
     private let issuesUrl = "https://github.com/NovanJex/SecureVault-Mobile/issues"
@@ -579,18 +834,24 @@ struct AboutSheet: View {
                 isDark: store.isDark
             )
 
-            ScrollView(showsIndicators: false) {
-                switch page {
-                case .root:
-                    aboutRootBody
-                case .privacy:
-                    privacyBody
-                case .security:
-                    securityBody
-                case .license:
-                    licenseBody
-                case .contact:
-                    contactBody
+            ScrollViewReader { proxy in
+                ScrollView(showsIndicators: false) {
+                    Color.clear.frame(height: 0).id("about_top")
+                    switch page {
+                    case .root:
+                        aboutRootBody
+                    case .privacy:
+                        privacyBody
+                    case .security:
+                        securityBody
+                    case .license:
+                        licenseBody
+                    case .contact:
+                        contactBody
+                    }
+                }
+                .onChange(of: page) { _ in
+                    proxy.scrollTo("about_top", anchor: .top)
                 }
             }
         }
@@ -665,8 +926,11 @@ struct AboutSheet: View {
                 InsetDivider(isDark: store.isDark)
                 aboutRow(t("联系我们")) { page = .contact }
                 InsetDivider(isDark: store.isDark)
-                aboutRow(t("检查更新"), trailing: t("已是最新")) {
-                    store.showToast(t("当前已是最新版本 v1.0.0"))
+                aboutRow(
+                    t("检查更新"),
+                    trailing: checkingUpdate ? t("检查中...") : (updateTrailing.isEmpty ? "v1.0.0" : updateTrailing)
+                ) {
+                    runCheckUpdate()
                 }
             }
             .background(AppTheme.cardBackground(store.isDark))
@@ -750,7 +1014,7 @@ struct AboutSheet: View {
                 body: AppI18n.isChinese
                     ? "「锁匣 · SecureVault」是一款离线优先的本地密码管理工具。以下内容说明本应用如何保护你的数据与使用系统权限。"
                     : "SecureVault is an offline-first local password manager. Here is how we protect your data and use device permissions.",
-                footer: AppI18n.isChinese ? "更新日期：2026 年 11 月" : "Updated: November 2026"
+                footer: AppI18n.isChinese ? "更新日期：2026 年 12 月" : "Updated: December 2026"
             )
             readingCard(
                 AppI18n.isChinese ? "一、我们不收集你的个人数据" : "1. Zero Data Collection",
@@ -774,7 +1038,7 @@ struct AboutSheet: View {
                 AppI18n.isChinese ? "四、系统权限使用说明" : "4. System Permissions",
                 body: AppI18n.isChinese
                     ? "1. 相机权限：仅在你主动点击扫描二维码添加两步验证密钥时申请，不会在后台调用或保存任何画面。\n2. 面容 / 指纹识别：仅在你开启「应用锁」时由系统完成本地身份验证，应用无法获取你的生物特征信息。\n3. 网络权限：仅用于你主动配置的 WebDAV 同步与手动检查版本更新。"
-                    : "1. Camera: Used only when scanning 2FA QR codes.\n2. Face ID / Touch ID: Local system authentication when App Lock is enabled.\n3. Network: Used only for your configured WebDAV sync.",
+                    : "1. Camera: Used only when scanning 2FA QR codes.\n2. Face ID / Touch ID: Local system authentication when App Lock is enabled.\n3. Network: Used only for your configured WebDAV sync and manual update checks.",
                 footer: AppI18n.isChinese ? "本应用不会申请定位、通讯录、短信、通话记录或后台常驻等无关权限。" : "No location, contacts, or unrelated permissions are requested."
             )
             readingCard(
@@ -815,7 +1079,7 @@ struct AboutSheet: View {
             readingCard(
                 AppI18n.isChinese ? "三、应用锁与防窥保护" : "3. App Lock & Privacy Shield",
                 body: AppI18n.isChinese
-                    ? "你可以在「首选项」中按需开启应用锁，支持系统面容、指纹与手势密码快速验证，并可设置切出后台后自动锁定。同时建议保持隐私保护开启，防止切后台或截屏时泄露敏感信息。"
+                    ? "你可以在「首选项」中按需开启应用锁，支持系统面容、指纹与手势密码快速验证，并可设置切出后台或前台无操作后自动锁定。同时建议保持隐私保护开启，防止切后台或截屏时泄露敏感信息。"
                     : "Enable App Lock in Preferences with Face ID, Touch ID, or Pattern Lock, and keep Background Privacy Shield on."
             )
             readingCard(
@@ -932,12 +1196,12 @@ struct AboutSheet: View {
                         Text(t("反馈邮箱"))
                             .font(.system(size: 12))
                             .foregroundColor(.primary.opacity(0.55))
-                        Text("feedback@suoxia.app")
+                        Text("NovanJex@gmail.com")
                             .font(.system(size: 14, weight: .medium))
                     }
                     Spacer()
                     Button(t("复制")) {
-                        KeychainAndBiometrics.copySensitive("feedback@suoxia.app")
+                        KeychainAndBiometrics.copySensitive("NovanJex@gmail.com")
                         store.showToast(t("已复制"))
                     }
                     .font(.system(size: 12, weight: .medium))
@@ -1031,6 +1295,10 @@ private struct KdbxExportPasswordSheet: View {
 
                 Button {
                     let pwd = password
+                    if pwd.count < 4 {
+                        store.showToast(t("请输入至少 4 位导出密码"), warn: true)
+                        return
+                    }
                     Task {
                         if await onConfirm(pwd) {
                             dismiss()

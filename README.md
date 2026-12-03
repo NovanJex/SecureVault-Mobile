@@ -1,24 +1,54 @@
-<h1 align="center">SecureVault Mobile</h1>
+<p align="center">
+  <img src="apps/harmonyos/AppScope/resources/base/media/app_icon.png" alt="锁匣 · SecureVault Mobile" width="120" height="120" />
+</p>
+
+<h1 align="center">锁匣 · SecureVault Mobile</h1>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-1.0.0-blue.svg" alt="version" />
-  <img src="https://img.shields.io/badge/Flutter-3.x-02569B?logo=flutter" alt="Flutter" />
-  <img src="https://img.shields.io/badge/Rust-FFI-orange?logo=rust" alt="Rust" />
-  <img src="https://img.shields.io/badge/platform-Android%20%7C%20iOS%20%7C%20HarmonyOS%20NEXT-lightgrey" alt="platform" />
+  <img src="https://img.shields.io/badge/version-1.0.0-4F46E5.svg" alt="version" />
+  <img src="https://img.shields.io/badge/HarmonyOS%20NEXT-ArkUI-0A59F7" alt="HarmonyOS NEXT" />
+  <img src="https://img.shields.io/badge/Android-Jetpack%20Compose-3DDC84?logo=android&logoColor=white" alt="Android" />
+  <img src="https://img.shields.io/badge/iOS-SwiftUI-000000?logo=apple" alt="iOS" />
+  <img src="https://img.shields.io/badge/Core-Rust%20🦀-orange?logo=rust" alt="Rust" />
   <img src="https://img.shields.io/badge/license-MIT-green" alt="license" />
 </p>
 
 <p align="center">
-  <b>零知识 · 纯本地 · 跨平台移动端密码管理器</b>
+  <b>零知识 · 离线优先 · 三端纯原生移动端密码管理器</b>
 </p>
 
 <p align="center">
-  基于 <b>Flutter + Rust FFI (`securevault_core`)</b> 构建。所有核心加解密、KDBX4 互操作、TOTP 动态码与 WebDAV 同步均在 Rust 底层完成，数据格式与 <a href="https://github.com/NovanJex/SecureVault">SecureVault 桌面端</a> 100% 互通。
+  采用 <b>HarmonyOS ArkUI / Android Jetpack Compose / iOS SwiftUI</b> 三端纯原生界面，共用一套 <b>Rust 加密核心（<code>securevault_core</code>）</b>：<br />
+  <b>AES-256-GCM</b> 认证加密、<b>Argon2id / PBKDF2</b>、<b>KeePass（.kdbx）</b>双向互通、<b>TOTP 两步验证</b>与 <b>WebDAV</b> 零知识同步。<br />
+  数据默认 100% 存储在设备本地私有沙盒，仅在你主动配置同步或手动检查更新时联网，与 SecureVault 桌面端数据格式 100% 互通。
 </p>
 
 <p align="center">
-  📖 <a href="README_EN.md">English Documentation</a> · 📋 <a href="CHANGELOG.md">更新日志</a> · 🤝 <a href="CONTRIBUTING.md">开发与贡献指南</a>
+  📖 <a href="README_EN.md">English Documentation</a> · 📋 <a href="CHANGELOG.md">更新日志</a> · 🤝 <a href="CONTRIBUTING.md">开发与贡献指南</a> · 🖥️ <a href="https://github.com/NovanJex/SecureVault">桌面端仓库</a>
 </p>
+
+---
+
+## 📥 下载与安装
+
+前往 [Releases](https://github.com/NovanJex/SecureVault-Mobile/releases) 页面获取最新版本：
+
+| 平台 | 系统要求 | Release 产物 / 安装方式 | 说明 |
+| --- | --- | --- | --- |
+| **HarmonyOS NEXT** | HarmonyOS 5.0+ (API 12+) | `SecureVault_vX.X.X_HarmonyOS_Unsigned.hap` | 支持自签侧载安装或 DevEco Studio 构建，适配手机与平板 |
+| **Android** | Android 8.0+ (API 26+) | `SecureVault_vX.X.X_Android.apk` | 支持 `arm64-v8a` / `armeabi-v7a` / `x86_64`，下载直接安装 |
+| **iOS** | iOS 15.0+ (iPhone & iPad) | `SecureVault_vX.X.X_iOS_Unsigned.ipa` | 支持自签侧载（AltStore / SideStore）或 Xcode 真机运行 |
+
+> 📦 **统一应用包名**：`com.novanjex.securevault`（中文桌面名 `锁匣`，英文桌面名 `SecureVault`）
+
+---
+
+## 🔄 与桌面端互通同步
+
+移动端与 SecureVault 桌面端（Windows / macOS / Linux · [前往下载](https://github.com/NovanJex/SecureVault/releases)）数据格式 **100% 互通**，支持两种方式无缝协作：
+
+1. **WebDAV 云端双向同步（推荐）**：在桌面端与手机端填写**相同的 WebDAV 服务器地址**（如 Nextcloud、坚果云、个人 NAS）并使用**相同主密码**，两端即可自动加密双向同步，云盘仅存密文 `vault.enc`。
+2. **离线文件互导**：在任意一端导出**锁匣加密备份（`.json`）**或 **KeePass 数据库（`.kdbx`）**，直接在另一端导入即可（加密 `.json` 完整保留凭证、文件夹与独立 2FA 验证器）。
 
 ---
 
@@ -26,56 +56,113 @@
 
 | 层级 | 技术 / 算法 | 说明 |
 | --- | --- | --- |
-| 密钥派生 | **Argon2id** (64MB) / **PBKDF2-SHA256** (10万次) | 双算法可选，抗 GPU/ASIC 暴力破解 |
+| 密钥派生 | **Argon2id** (64 MiB) / **PBKDF2-SHA256** (10 万次) | 抗 GPU/ASIC 暴力破解，自动兼容桌面端历史密文 |
 | 数据加密 | **AES-256-GCM** | 12-byte 随机 Nonce，认证加密防篡改 |
-| 跨端核心 | **Rust `securevault_core` (C-ABI FFI)** | 通过 `dart:ffi` + `Isolate.run` 异步调用 |
-| 硬件安全区 | **HUKS (鸿蒙) / Secure Enclave (iOS) / Keystore (Android)** | 生物识别解锁托管主密钥，连续失败 3 次强制回退主密码 |
-| 隐私防护 | **系统级防截屏 / 后台模糊** | 鸿蒙 `setWindowPrivacyMode` / Android `FLAG_SECURE` |
-| 剪贴板安全 | **30 秒自动擦除** | 复制敏感字段后自动清空系统剪贴板 |
+| 完整性校验 | **SHA-256** | 导入加密备份文件时自动校验防篡改 |
+| 共享核心 | **Rust `securevault_core`** | HarmonyOS N-API / Android JNI / iOS C-ABI 零拷贝原生桥接 |
+| 硬件密钥托管 | **HUKS (鸿蒙) / Keystore (Android) / Keychain (iOS)** | 快捷解锁密钥由硬件安全区托管，主密码永不落盘明文 |
+| 防窥与防截屏 | **系统级隐私窗口 + 原生后台模糊** | 鸿蒙 `setWindowPrivacyMode` + `foregroundBlurStyle` / Android `FLAG_SECURE` / iOS `.ultraThinMaterial` |
+| 同步传输 | **HTTPS WebDAV（rustls）** | 仅上传本地加密后的 `vault.enc`，网盘/NAS 服务端零知识无法读取 |
+| 隐私原则 | **默认完全离线** | 无账号注册、无官方服务器、无广告与统计埋点，卸载即彻底清除本地数据 |
 
 ---
 
 ## ✨ 核心功能
 
-- **🔐 全功能保险箱**：支持登录账号 / 虚拟卡券 / 安全备忘 / 密保资料 4 类凭证；文件夹管理与筛选、星标收藏、到期日期提醒、最近 5 条密码历史一键恢复、顶部独立回收站（回收站内禁止查看明文与复制）。
-- **🧬 生物识别硬件托管**：支持 HarmonyOS 7.0（3D 人脸 / 屏下指纹）、iOS Face ID / Touch ID、Android 生物识别；开启需先验证主密码，连续失败 3 次自动锁定并回退主密码。
-- **🔢 TOTP 两步验证**：内置 RFC 6238 动态验证码生成器（兼容 GitHub 等 80-bit 短密钥），实时 30 秒倒计时。
-- **🎲 密码生成器**：随机密码 + BIP39 2048 词库助记词双模式，实时熵值与破译时间估算、生成历史缓存。
-- **🛡️ 4 维度安全审计**：弱密码、跨服务复用、超 365 天老化、已知泄露特征碰撞；支持忽略警告、一键生成强密码修补、导出不含明文的 CSV 健康报告。
-- **☁️ WebDAV 零知识同步与互操作**：支持坚果云 / NAS / Nextcloud（本地加密后上传、三选一冲突处理）、KeePass KDBX4 双向导入导出、Chrome / Bitwarden / 1Password CSV 与 JSON 导入。
-- **🎨 原生级移动端交互**：浅色 / 深色主题自适应、中 / 英双语切换、原地锚定下拉菜单与日历选择器。
+### 🔐 保险箱管理
+- **四种凭证模板** — 登录账号、银行卡、安全备忘、身份信息，按类型展示专属字段与快捷复制
+- **文件夹与收藏** — 自定义创建/删除文件夹、顶部快捷筛选、星标收藏置顶
+- **密码历史与恢复** — 修改密码自动保留最近 5 条历史记录，支持随时查看、复制与一键恢复
+- **自定义字段与到期提醒** — 支持为任意凭证添加自定义字段，支持到期日提醒与过期状态标识
+- **回收站隔离** — 删除的凭证先移入回收站，可随时还原或二次确认彻底清空
+
+### 🛡️ 两步验证器（2FA）
+- **内置 RFC 6238 TOTP** — 自动聚合保险箱中带密钥的凭证与独立 2FA 令牌，30 秒实时倒计时
+- **系统扫码与手动录入** — 鸿蒙调起系统托管扫码（无需额外相机权限）、Android/iOS 原生扫码，支持 `otpauth://` 与 Base32 密钥（兼容 80-bit 短密钥）
+- **一键复制** — 点击即可快速复制当前 6 位动态验证码
+
+### 🎲 密码生成器
+- **随机强密码** — 可自定义长度、大小写/数字/符号开关（防全关）、一键排除易混淆字符（`0/O/1/l/I`）
+- **BIP39 助记词** — 内置标准 2048 英文词库，支持自定义词数、分隔符与首字母大写
+- **实时强度评估** — 按真实熵值动态展示「弱 / 中等 / 高 / 极强」与色彩分级
+
+### 🔑 应用锁与隐私保护
+- **多方式快捷解锁** — 支持系统面容识别、指纹识别、九宫格手势密码与主密码兜底；开启/关闭及修改手势均有身份核验闭环（修改手势内置三步安全流程与主密码找回入口）
+- **自动锁定（前后台双覆盖）** — 支持「切后台立即锁定 / 1 分钟 / 5 分钟 / 15 分钟」，同时覆盖切后台超时与前台无操作超时，前台闲置自动静默锁定，不干扰系统熄屏
+- **防截屏与后台隐私保护** — 默认开启，禁止截屏/录屏，上滑进入多任务或切应用瞬间触发原生系统级模糊/遮挡
+
+### ☁️ WebDAV 零知识同步（与桌面端 100% 互通）
+- **广泛兼容** — 支持 Nextcloud、坚果云、群晖/飞牛/威联通 NAS、Alist 等任意标准 HTTPS WebDAV 服务，内置通用图文配置指引与常用服务预设
+- **事件驱动双向同步** — 启动、切回前台与修改凭证后自动防抖同步；离线或弱网下自动保留待同步变更，网络恢复后静默补传
+- **冲突与异源密钥闭环** — 本机与云端同时修改时弹出三选一冲突处理；云端更换主密码后可平滑解密并自动同步密钥状态
+- **路径自动规范化** — 填写目录即可自动补全 `/vault.enc` 并实时预览，远端目录不存在时自动 `MKCOL` 创建
+
+### 📦 多格式导入与加密备份
+- **三步引导导入** — 支持锁匣加密备份（`.json`，含独立 2FA 令牌）、KeePass 数据库（`.kdbx`，完整保留银行卡/身份/笔记类型与自定义字段）、浏览器/第三方密码（Chrome / Edge / Safari / Firefox / Bitwarden `.csv` & `.json`，支持 RFC 4180 多行备注、UTF-8 BOM 与中英文表头）
+- **智能去重与策略选择** — 预览识别/新增/重复统计，支持「合并并跳过重复项 / 全部合并 / 完全覆盖」三种策略；全程本地离线解析，临时文件用后自动清理
+- **加密导出** — 一键导出锁匣加密备份（`.json`，自动排除回收站并包含独立 2FA）或自定义密码的 KeePass `.kdbx` 数据库
+
+### 🎨 原生体验与通用设置
+- **外观模式** — 支持 `自动（跟随系统） / 浅色 / 深色` 三态，实时响应系统深浅色切换
+- **多语言自适应** — 跟随系统语言自动切换中文 / 英文
+- **双导航栏样式（HarmonyOS）** — 支持「经典」与「悬浮毛玻璃」两种底部导航栏风格
+- **透明合规与版本检查** — 内置隐私政策、安全说明、开源许可与反馈入口，支持手动检查 GitHub Releases 新版本
 
 ---
 
-## 🛠️ 本地开发环境
+## 🛠️ 技术栈
 
-### 1. Rust 核心库测试（Windows / macOS / Linux）
+| 平台 / 模块 | 技术栈 | 说明 |
+| --- | --- | --- |
+| **共享核心** | `Rust` (`argon2`, `aes-gcm`, `keepass`, `reqwest`, `rustls`, `serde`) | 统一加密、KDBX4、TOTP 与 WebDAV 协议实现 |
+| **HarmonyOS NEXT** | `ArkTS` / `ArkUI V2` / `N-API (C++)` / `HUKS` / `UserAuthKit` / `ScanKit` | 纯原生鸿蒙界面与系统级安全能力 |
+| **Android** | `Kotlin` / `Jetpack Compose` / `Material 3` / `JNI (C++)` / `BiometricPrompt` / `ML Kit` | 纯原生 Android 界面与 Keystore 托管 |
+| **iOS** | `Swift 5.9` / `SwiftUI` / `C-ABI Static Lib` / `LocalAuthentication` / `Keychain` / `AVFoundation` | 纯原生 iOS 界面与毛玻璃隐私保护 |
 
-```bash
-cd rust
-cargo test
-```
+---
 
-### 2. macOS 15.7.2 一键运行 iOS 模拟器
-
-```bash
-chmod +x scripts/macos_run_sim.sh
-./scripts/macos_run_sim.sh
-```
-
-### 3. 目录结构
+## 📁 项目结构
 
 ```text
 securevault_app/
-├── .github/workflows/
-│   └── build-mobile.yml          # Android / iOS / HarmonyOS 三端 CI 构建
-├── rust/                         # 跨平台 Rust 核心库 (securevault_core)
-├── lib/                          # Flutter UI、状态管理、FFI 桥接与工具库
-├── test/                         # Dart 单元测试
-├── platform_overrides/           # Android / iOS / HarmonyOS 原生 MethodChannel 桥接
-├── scripts/                      # macOS iOS 模拟器一键启动脚本
+├── .github/workflows/                 # Rust / Android / iOS / HarmonyOS CI 与 Release 流水线
+│   ├── ci-rust-core.yml
+│   ├── ci-android.yml
+│   ├── ci-ios.yml
+│   ├── ci-harmonyos.yml
+│   └── release.yml
+├── core/rust/                         # 共享 Rust 核心库 (securevault_core)
+│   ├── src/lib.rs                     # 加密、KDBX4、TOTP、WebDAV 与 C-ABI 导出
+│   ├── src/bip39_words.rs             # BIP39 2048 词库
+│   └── include/                       # C 头文件（供 iOS / JNI / N-API 桥接）
+├── apps/
+│   ├── harmonyos/                     # HarmonyOS NEXT 原生工程 (com.novanjex.securevault)
+│   │   ├── AppScope/                  # 应用包名、图标与多语言名称
+│   │   └── entry/src/main/ets/        # ArkUI 页面、弹窗、Store、HUKS/生物识别/扫码服务
+│   ├── android/                       # Android 原生工程 (com.novanjex.securevault)
+│   │   └── app/src/main/java/         # Compose 页面、ViewModel、Keystore/Biometric 与 JNI 桥接
+│   └── ios/                           # iOS 原生工程 (com.novanjex.securevault)
+│       ├── project.yml                # XcodeGen 工程描述
+│       └── Suoxia/                    # SwiftUI 视图、VaultStore、Keychain、双语资源
 ├── README.md / README_EN.md
 ├── CHANGELOG.md
 ├── CONTRIBUTING.md
 └── LICENSE
 ```
+
+> 🛠️ 如需从源码自行编译或参与贡献，请参阅 [开发与贡献指南](CONTRIBUTING.md)。
+
+---
+
+## 📝 版本历史
+
+| 版本 | 日期 | 说明 |
+| --- | --- | --- |
+| `v1.0.0` | 2026-12-03 | 首个三端原生正式版发布：完整保险箱、2FA 验证器、密码生成器、应用锁与前后台自动锁定、WebDAV 双向加密同步、JSON/KDBX/CSV 导入导出、自动/浅/深色主题与 GitHub 检查更新 |
+
+---
+
+## 💬 反馈与开源许可
+
+- **问题反馈与建议**：[GitHub Issues](https://github.com/NovanJex/SecureVault-Mobile/issues) 或发送邮件至 `NovanJex@gmail.com`（反馈时请勿附带主密码或敏感凭证截图）
+- **开源协议**：本项目基于 [MIT License](LICENSE) 开源，核心加解密与同步代码完全公开透明，欢迎审阅与贡献。

@@ -69,7 +69,15 @@ fun VaultTabScreen(
             val qOk = q.isEmpty() ||
                 item.title.lowercase().contains(q) ||
                 item.username.lowercase().contains(q) ||
-                item.url.lowercase().contains(q)
+                item.url.lowercase().contains(q) ||
+                item.notes.lowercase().contains(q) ||
+                item.cardName.lowercase().contains(q) ||
+                item.cardNumber.lowercase().contains(q) ||
+                item.identityName.lowercase().contains(q) ||
+                item.identityEmail.lowercase().contains(q) ||
+                item.identityPhone.lowercase().contains(q) ||
+                item.identityAddress.lowercase().contains(q) ||
+                item.customFields.entries.any { (k, v) -> k.lowercase().contains(q) || v.lowercase().contains(q) }
             folderOk && catOk && qOk
         }
     }
@@ -227,9 +235,15 @@ fun VaultTabScreen(
                     Text(t("当前筛选下暂无凭证"), fontSize = 12.sp, color = p.fg.copy(alpha = 0.5f))
                 }
             } else {
+                val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
                 LazyColumn(
                     modifier = Modifier.fillMaxWidth().weight(1f),
-                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 84.dp),
+                    contentPadding = PaddingValues(
+                        start = 16.dp,
+                        end = 16.dp,
+                        top = 4.dp,
+                        bottom = if (vm.navStyle == "floating") 96.dp + navBarBottom else 20.dp
+                    ),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     items(filtered, key = { it.id }) { item ->
@@ -241,16 +255,18 @@ fun VaultTabScreen(
                             .ifEmpty { if (item.type == ItemType.NOTE) t("加密备忘") else "" }
                             .ifEmpty { if (isDefaultFolder(item.folder)) t("默认") else item.folder }
 
-                        val quickCopyVal = item.password
-                            .ifEmpty { item.cardNumber }
-                            .ifEmpty { item.notes }
-                            .ifEmpty { item.identityPhone }
-                            .ifEmpty { item.identityName }
-                        val quickCopyLbl = when (item.type) {
-                            ItemType.CARD -> t("卡号")
-                            ItemType.NOTE -> t("备忘")
-                            ItemType.IDENTITY -> t("姓名")
-                            ItemType.LOGIN -> t("密码")
+                        val (quickCopyLbl, quickCopyVal) = when (item.type) {
+                            ItemType.CARD -> t("卡号") to item.cardNumber
+                            ItemType.NOTE -> t("备忘") to item.notes
+                            ItemType.IDENTITY -> {
+                                if (item.identityName.isNotEmpty()) t("姓名") to item.identityName
+                                else if (item.identityPhone.isNotEmpty()) t("手机号") to item.identityPhone
+                                else t("邮箱") to item.identityEmail
+                            }
+                            ItemType.LOGIN -> {
+                                if (item.password.isNotEmpty()) t("密码") to item.password
+                                else t("账号") to item.username
+                            }
                         }
 
                         Surface(
@@ -277,6 +293,7 @@ fun VaultTabScreen(
                                                 fontWeight = FontWeight.SemiBold,
                                                 color = p.fg,
                                                 maxLines = 1,
+                                                softWrap = false,
                                                 overflow = TextOverflow.Ellipsis,
                                                 modifier = Modifier.weight(1f, fill = false)
                                             )
@@ -296,28 +313,47 @@ fun VaultTabScreen(
                                                     Text("2FA", fontSize = 10.sp, fontWeight = FontWeight.Medium, color = SvEmerald)
                                                 }
                                             }
+                                            val expBadge = computeExpiryBadge(
+                                                item.expiresAt,
+                                                t("已过期"),
+                                                t("今日到期")
+                                            ) { d -> tf("剩 %d 天", d) }
+                                            if (expBadge.show) {
+                                                val badgeCol = if (expBadge.expired) SvRose else SvAmber
+                                                Box(
+                                                    modifier = Modifier
+                                                        .clip(RoundedCornerShape(6.dp))
+                                                        .background(badgeCol.copy(alpha = 0.13f))
+                                                        .padding(horizontal = 5.dp, vertical = 1.dp)
+                                                ) {
+                                                    Text(expBadge.label, fontSize = 10.sp, fontWeight = FontWeight.Medium, color = badgeCol, maxLines = 1)
+                                                }
+                                            }
                                         }
                                         Text(
                                             subText,
                                             fontSize = 12.sp,
                                             color = p.fg.copy(alpha = 0.55f),
                                             maxLines = 1,
+                                            softWrap = false,
                                             overflow = TextOverflow.Ellipsis
                                         )
                                     }
 
                                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                        Box(
-                                            modifier = Modifier
-                                                .clip(CircleShape)
-                                                .background(SvIndigo.copy(alpha = 0.12f))
-                                                .clickable {
-                                                    BiometricAndKeystoreManager.copySensitive(ctx, quickCopyLbl, quickCopyVal)
-                                                    vm.showToast(tf("已复制%s", quickCopyLbl))
-                                                }
-                                                .padding(horizontal = 12.dp, vertical = 5.dp)
-                                        ) {
-                                            Text(t("复制"), fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = SvIndigo)
+                                        if (quickCopyVal.isNotEmpty()) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .clip(CircleShape)
+                                                    .background(SvIndigo.copy(alpha = 0.12f))
+                                                    .clickable {
+                                                        BiometricAndKeystoreManager.copySensitive(ctx, quickCopyLbl, quickCopyVal)
+                                                        vm.showToast(tf("已复制%s", quickCopyLbl))
+                                                    }
+                                                    .padding(horizontal = 12.dp, vertical = 5.dp)
+                                            ) {
+                                                Text(t("复制"), fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = SvIndigo)
+                                            }
                                         }
                                         Box(
                                             modifier = Modifier

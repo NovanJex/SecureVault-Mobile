@@ -193,9 +193,16 @@ fun DetailPage(
                                 }
                                 SvHairlineDivider(p)
                             }
-                            DetailCopyRow(p, t("卡号"), item.cardNumber.ifEmpty { "-" }, monospace = true) {
-                                BiometricAndKeystoreManager.copySensitive(ctx, t("卡号"), item.cardNumber)
-                                vm.showToast(tf("已复制%s", t("卡号")))
+                            if (item.cardNumber.isNotEmpty()) {
+                                DetailCopyRow(p, t("卡号"), item.cardNumber, monospace = true) {
+                                    BiometricAndKeystoreManager.copySensitive(ctx, t("卡号"), item.cardNumber)
+                                    vm.showToast(tf("已复制%s", t("卡号")))
+                                }
+                            } else {
+                                Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp)) {
+                                    Text(t("卡号"), fontSize = 12.sp, color = p.fg.copy(alpha = 0.55f))
+                                    Text("-", fontSize = 14.sp, fontWeight = FontWeight.Medium, color = p.fg)
+                                }
                             }
                             SvHairlineDivider(p)
                             Row(
@@ -251,16 +258,18 @@ fun DetailPage(
                                             color = SvIndigo,
                                             modifier = Modifier.clickable { showSecret = !showSecret }
                                         )
-                                        Text(
-                                            t("复制"),
-                                            fontSize = 12.sp,
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = SvIndigo,
-                                            modifier = Modifier.clickable {
-                                                BiometricAndKeystoreManager.copySensitive(ctx, t("备忘"), item.notes)
-                                                vm.showToast(tf("已复制%s", t("备忘")))
-                                            }
-                                        )
+                                        if (item.notes.isNotEmpty()) {
+                                            Text(
+                                                t("复制"),
+                                                fontSize = 12.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = SvIndigo,
+                                                modifier = Modifier.clickable {
+                                                    BiometricAndKeystoreManager.copySensitive(ctx, t("备忘"), item.notes)
+                                                    vm.showToast(tf("已复制%s", t("备忘")))
+                                                }
+                                            )
+                                        }
                                     }
                                 }
                                 Text(
@@ -299,9 +308,16 @@ fun DetailPage(
 
                     ItemType.LOGIN -> {
                         SvGroupedCard(p = p) {
-                            DetailCopyRow(p, t("账号"), item.username.ifEmpty { "-" }) {
-                                BiometricAndKeystoreManager.copySensitive(ctx, t("账号"), item.username)
-                                vm.showToast(tf("已复制%s", t("账号")))
+                            if (item.username.isNotEmpty()) {
+                                DetailCopyRow(p, t("账号"), item.username) {
+                                    BiometricAndKeystoreManager.copySensitive(ctx, t("账号"), item.username)
+                                    vm.showToast(tf("已复制%s", t("账号")))
+                                }
+                            } else {
+                                Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp)) {
+                                    Text(t("账号"), fontSize = 12.sp, color = p.fg.copy(alpha = 0.55f))
+                                    Text("-", fontSize = 14.sp, fontWeight = FontWeight.Medium, color = p.fg)
+                                }
                             }
                             SvHairlineDivider(p)
                             Column(
@@ -310,31 +326,33 @@ fun DetailPage(
                             ) {
                                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                                     Text(t("密码"), fontSize = 12.sp, color = p.fg.copy(alpha = 0.55f))
-                                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                                        Text(
-                                            t("大字查看"),
-                                            fontSize = 12.sp,
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = SvIndigo,
-                                            modifier = Modifier.clickable { largeTypePwd = item.password }
-                                        )
-                                        Text(
-                                            if (showSecret) t("隐藏") else t("显示"),
-                                            fontSize = 12.sp,
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = SvIndigo,
-                                            modifier = Modifier.clickable { showSecret = !showSecret }
-                                        )
-                                        Text(
-                                            t("复制"),
-                                            fontSize = 12.sp,
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = SvIndigo,
-                                            modifier = Modifier.clickable {
-                                                BiometricAndKeystoreManager.copySensitive(ctx, t("密码"), item.password)
-                                                vm.showToast(tf("已复制%s", t("密码")))
-                                            }
-                                        )
+                                    if (item.password.isNotEmpty()) {
+                                        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                            Text(
+                                                t("大字查看"),
+                                                fontSize = 12.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = SvIndigo,
+                                                modifier = Modifier.clickable { largeTypePwd = item.password }
+                                            )
+                                            Text(
+                                                if (showSecret) t("隐藏") else t("显示"),
+                                                fontSize = 12.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = SvIndigo,
+                                                modifier = Modifier.clickable { showSecret = !showSecret }
+                                            )
+                                            Text(
+                                                t("复制"),
+                                                fontSize = 12.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = SvIndigo,
+                                                modifier = Modifier.clickable {
+                                                    BiometricAndKeystoreManager.copySensitive(ctx, t("密码"), item.password)
+                                                    vm.showToast(tf("已复制%s", t("密码")))
+                                                }
+                                            )
+                                        }
                                     }
                                 }
                                 Box(
@@ -371,14 +389,20 @@ fun DetailPage(
                                         color = p.sub,
                                         border = BorderStroke(1.dp, p.border),
                                         modifier = Modifier.clickable {
+                                            val trimmedUrl = item.url.trim()
+                                            if (trimmedUrl.isEmpty()) return@clickable
+                                            val targetUrl = if (trimmedUrl.startsWith("http://", ignoreCase = true) || trimmedUrl.startsWith("https://", ignoreCase = true)) {
+                                                trimmedUrl
+                                            } else if (trimmedUrl.contains("://")) {
+                                                vm.showToast(t("无效的网址格式"), true)
+                                                return@clickable
+                                            } else {
+                                                "https://$trimmedUrl"
+                                            }
                                             runCatching {
-                                                val trimmedUrl = item.url.trim()
-                                                val targetUrl = if (trimmedUrl.startsWith("http://", ignoreCase = true) || trimmedUrl.startsWith("https://", ignoreCase = true)) {
-                                                    trimmedUrl
-                                                } else {
-                                                    "https://$trimmedUrl"
-                                                }
                                                 ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(targetUrl)))
+                                            }.onFailure {
+                                                vm.showToast(t("无效的网址格式"), true)
                                             }
                                         }
                                     ) {
@@ -392,8 +416,8 @@ fun DetailPage(
 
                 // Live TOTP Card
                 if (item.otpSecret.isNotBlank()) {
-                    val (code, rem) = remember(tick, item.otpSecret) {
-                        runCatching { RustCore.generateTotp(item.otpSecret) }.getOrDefault("------" to 30)
+                    val (code, rem, _) = remember(tick, item.otpSecret) {
+                        runCatching { RustCore.generateTotp(item.otpSecret) }.getOrDefault(RustCore.TotpResult("------", 30, 30))
                     }
                     val formatted = if (code.length == 6) "${code.substring(0, 3)} ${code.substring(3)}" else code
                     Surface(
@@ -433,6 +457,70 @@ fun DetailPage(
                                         .padding(horizontal = 14.dp, vertical = 8.dp)
                                 ) {
                                     Text(t("复制"), color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Expiry Date Card
+                if (item.expiresAt.isNotBlank()) {
+                    val expBadge = computeExpiryBadge(
+                        item.expiresAt,
+                        t("已过期"),
+                        t("今日到期")
+                    ) { d -> tf("剩 %d 天", d) }
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = p.card,
+                        border = BorderStroke(1.dp, p.border),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column {
+                                Text(t("到期提醒"), fontSize = 12.sp, color = p.fg.copy(alpha = 0.55f))
+                                Text(item.expiresAt, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, fontFamily = FontFamily.Monospace, color = p.fg)
+                            }
+                            if (expBadge.show) {
+                                val badgeCol = if (expBadge.expired) SvRose else SvAmber
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(badgeCol.copy(alpha = 0.13f))
+                                        .padding(horizontal = 8.dp, vertical = 3.dp)
+                                ) {
+                                    Text(expBadge.label, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = badgeCol)
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Custom Fields Card
+                if (item.customFields.isNotEmpty()) {
+                    SvGroupedCard(p = p) {
+                        Text(
+                            t("自定义字段"),
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = p.fg.copy(alpha = 0.55f),
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)
+                        )
+                        item.customFields.entries.forEach { (cfKey, cfVal) ->
+                            SvHairlineDivider(p)
+                            if (cfVal.isNotEmpty()) {
+                                DetailCopyRow(p, cfKey, cfVal) {
+                                    BiometricAndKeystoreManager.copySensitive(ctx, cfKey, cfVal)
+                                    vm.showToast(tf("已复制%s", cfKey))
+                                }
+                            } else {
+                                Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp)) {
+                                    Text(cfKey, fontSize = 12.sp, color = p.fg.copy(alpha = 0.55f))
+                                    Text("-", fontSize = 14.sp, fontWeight = FontWeight.Medium, color = p.fg)
                                 }
                             }
                         }
@@ -662,6 +750,15 @@ fun EditCredentialSheet(
     var idPhone by remember { mutableStateOf(existing?.identityPhone ?: "") }
     var idAddr by remember { mutableStateOf(existing?.identityAddress ?: "") }
     var notes by remember { mutableStateOf(existing?.notes ?: "") }
+    var expiresAt by remember { mutableStateOf(existing?.expiresAt ?: "") }
+    var customRows by remember {
+        mutableStateOf(
+            existing?.customFields?.entries?.mapIndexed { idx, e ->
+                Triple("cf_${idx}_${System.nanoTime()}", e.key, e.value)
+            } ?: emptyList()
+        )
+    }
+    val ctx = LocalContext.current
 
     var showQuickGen by remember { mutableStateOf(false) }
 
@@ -695,6 +792,39 @@ fun EditCredentialSheet(
                         vm.showToast(t("请填写标题"), true)
                         return@clickable
                     }
+                    if (itemType == ItemType.LOGIN && username.trim().isEmpty() && password.isEmpty() && url.trim().isEmpty() && otpSecret.trim().isEmpty()) {
+                        vm.showToast(t("请至少填写账号、密码、网址或两步验证密钥中的一项"), true)
+                        return@clickable
+                    }
+                    if (itemType == ItemType.CARD && cardNumber.trim().isEmpty()) {
+                        vm.showToast(t("请填写卡号"), true)
+                        return@clickable
+                    }
+                    if (itemType == ItemType.NOTE && notes.trim().isEmpty()) {
+                        vm.showToast(t("请填写备忘内容"), true)
+                        return@clickable
+                    }
+                    if (itemType == ItemType.IDENTITY && idName.trim().isEmpty() && idEmail.trim().isEmpty() && idPhone.trim().isEmpty() && idAddr.trim().isEmpty()) {
+                        vm.showToast(t("请至少填写一项身份信息"), true)
+                        return@clickable
+                    }
+                    var cleanOtp = if (itemType == ItemType.LOGIN) otpSecret.trim() else ""
+                    if (cleanOtp.isNotEmpty()) {
+                        val lowerOtp = cleanOtp.lowercase()
+                        if (lowerOtp.startsWith("otpauth://") || lowerOtp.startsWith("steam://")) {
+                            val parsed = runCatching { RustCore.parseOtpauthUri(cleanOtp) }.getOrNull()
+                            if (parsed == null || parsed.secret.isEmpty()) {
+                                vm.showToast(t("验证密钥格式无效"), true)
+                                return@clickable
+                            }
+                            cleanOtp = parsed.secret
+                        }
+                        val validOtp = runCatching { RustCore.generateTotp(cleanOtp) }.isSuccess
+                        if (!validOtp) {
+                            vm.showToast(t("验证密钥格式无效"), true)
+                            return@clickable
+                        }
+                    }
                     val draft = VaultItem(
                         id = existing?.id ?: System.currentTimeMillis().toString(),
                         type = itemType,
@@ -712,8 +842,13 @@ fun EditCredentialSheet(
                         identityPhone = idPhone,
                         identityAddress = idAddr,
                         notes = notes,
-                        otpSecret = otpSecret,
+                        otpSecret = cleanOtp,
                         isFavorite = existing?.isFavorite ?: false,
+                        expiresAt = expiresAt.trim(),
+                        customFields = customRows.mapNotNull { (_, k, v) ->
+                            val tk = k.trim()
+                            if (tk.isEmpty()) null else tk to v.trim()
+                        }.toMap(),
                         passwordHistory = existing?.passwordHistory ?: emptyList(),
                         rawJson = existing?.rawJson
                     )
@@ -899,6 +1034,137 @@ fun EditCredentialSheet(
                     SvInputField(p, idPhone, { idPhone = it }, t("手机号码"), label = t("手机号"), monospace = true)
                     SvInputField(p, idAddr, { idAddr = it }, t("居住地址、身份证号或密保问题"), label = t("地址 / 证件信息"))
                     SvTextAreaField(p, notes, { notes = it }, t("补充安全提示或恢复说明..."), label = t("备注（可选）"))
+                }
+            }
+
+            // Expiry Date Picker (Optional)
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                Text(t("到期提醒（可选）"), fontSize = 12.sp, color = p.fg.copy(alpha = 0.6f), modifier = Modifier.padding(horizontal = 4.dp))
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = p.card,
+                    border = BorderStroke(1.dp, p.border),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(46.dp)
+                        .clickable {
+                            val cal = java.util.Calendar.getInstance()
+                            val parts = expiresAt.split("-")
+                            if (parts.size == 3) {
+                                val y = parts[0].toIntOrNull()
+                                val m = parts[1].toIntOrNull()
+                                val d = parts[2].toIntOrNull()
+                                if (y != null && m != null && d != null) {
+                                    cal.set(y, m - 1, d)
+                                }
+                            }
+                            android.app.DatePickerDialog(
+                                ctx,
+                                { _, year, month, dayOfMonth ->
+                                    expiresAt = String.format(java.util.Locale.US, "%04d-%02d-%02d", year, month + 1, dayOfMonth)
+                                },
+                                cal.get(java.util.Calendar.YEAR),
+                                cal.get(java.util.Calendar.MONTH),
+                                cal.get(java.util.Calendar.DAY_OF_MONTH)
+                            ).show()
+                        }
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxSize().padding(horizontal = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = expiresAt.ifEmpty { t("选择到期日期") },
+                            fontSize = 14.sp,
+                            fontFamily = if (expiresAt.isNotEmpty()) FontFamily.Monospace else FontFamily.Default,
+                            color = if (expiresAt.isNotEmpty()) p.fg else p.fg.copy(alpha = 0.4f)
+                        )
+                        if (expiresAt.isNotEmpty()) {
+                            Text(
+                                "✕",
+                                fontSize = 14.sp,
+                                color = p.fg.copy(alpha = 0.5f),
+                                modifier = Modifier.clickable { expiresAt = "" }.padding(4.dp)
+                            )
+                        } else {
+                            Text("›", fontSize = 18.sp, color = p.fg.copy(alpha = 0.35f))
+                        }
+                    }
+                }
+            }
+
+            // Custom Fields (Optional)
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(t("自定义字段（可选）"), fontSize = 12.sp, color = p.fg.copy(alpha = 0.6f))
+                    if (customRows.isNotEmpty()) {
+                        Text(
+                            t("+ 添加字段"),
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = SvIndigo,
+                            modifier = Modifier.clickable {
+                                customRows = customRows + Triple("cf_${System.nanoTime()}", "", "")
+                            }
+                        )
+                    }
+                }
+                if (customRows.isEmpty()) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = p.card,
+                        border = BorderStroke(1.dp, p.border),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(44.dp)
+                            .clickable {
+                                customRows = customRows + Triple("cf_${System.nanoTime()}", "", "")
+                            }
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Text(t("+ 添加自定义字段"), fontSize = 13.sp, fontWeight = FontWeight.Medium, color = SvIndigo)
+                        }
+                    }
+                } else {
+                    customRows.forEach { (rowId, rowKey, rowVal) ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            SvInputField(
+                                p = p,
+                                value = rowKey,
+                                onValueChange = { nv ->
+                                    customRows = customRows.map { if (it.first == rowId) it.copy(second = nv) else it }
+                                },
+                                placeholder = t("字段名"),
+                                modifier = Modifier.weight(0.38f)
+                            )
+                            SvInputField(
+                                p = p,
+                                value = rowVal,
+                                onValueChange = { nv ->
+                                    customRows = customRows.map { if (it.first == rowId) it.copy(third = nv) else it }
+                                },
+                                placeholder = t("字段值"),
+                                modifier = Modifier.weight(0.62f)
+                            )
+                            Text(
+                                "✕",
+                                fontSize = 14.sp,
+                                color = p.fg.copy(alpha = 0.5f),
+                                modifier = Modifier
+                                    .clickable { customRows = customRows.filterNot { it.first == rowId } }
+                                    .padding(4.dp)
+                            )
+                        }
+                    }
                 }
             }
         }

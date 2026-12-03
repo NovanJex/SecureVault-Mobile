@@ -63,6 +63,10 @@ fun WebDavSheet(
 
     val preset = WEBDAV_PRESETS.firstOrNull { it.key == presetKey } ?: WEBDAV_PRESETS.first()
     val normPreview = remember(url) { normalizeWebDavUrlPreview(url) }
+    val busy = vm.webdavSyncing || vm.webdavTesting
+    val hasUnsavedChanges = vm.webdavConfigured && (
+        password.isNotEmpty() || normPreview != vm.webdavUrl || username.trim() != vm.webdavUser
+    )
 
     SvPageSheet(
         p = p,
@@ -132,7 +136,7 @@ fun WebDavSheet(
                                     ) {
                                         Column(modifier = Modifier.padding(8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                                             Text("锁匣本机加密", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = p.fg)
-                                            Text("高强度本地加密", fontSize = 9.sp, color = SvIndigo)
+                                            Text("仅你掌握主密码", fontSize = 9.sp, color = SvIndigo)
                                         }
                                     }
                                     Box(
@@ -185,7 +189,14 @@ fun WebDavSheet(
                             shape = RoundedCornerShape(8.dp),
                             color = if (on) SvIndigo.copy(alpha = 0.1f) else p.card,
                             border = BorderStroke(1.dp, if (on) SvIndigo.copy(alpha = 0.4f) else p.border),
-                            modifier = Modifier.clickable { presetKey = item.key }
+                            modifier = Modifier.clickable {
+                                presetKey = item.key
+                                val trimmed = url.trim()
+                                val untouched = trimmed.isEmpty() || WEBDAV_PRESETS.any { it.placeholder == trimmed }
+                                if (untouched) {
+                                    url = if (item.key == "jianguoyun") item.placeholder else ""
+                                }
+                            }
                         ) {
                             Text(
                                 t(item.label),
@@ -276,11 +287,7 @@ fun WebDavSheet(
                         }
                         SvSwitch(
                             checked = vm.webdavAutoSync,
-                            onCheckedChange = {
-                                vm.webdavAutoSync = it
-                                vm.saveMeta()
-                                vm.showToast(if (it) t("自动同步已开启") else t("手动同步"))
-                            }
+                            onCheckedChange = { vm.setWebDavAutoSync(it) }
                         )
                     }
                 }
@@ -319,21 +326,26 @@ fun WebDavSheet(
                         modifier = Modifier
                             .weight(1f)
                             .height(44.dp)
-                            .clickable(enabled = !vm.webdavSyncing) {
+                            .clickable(enabled = !busy) {
                                 vm.testWebDavConnection(url, username, password)
                             }
                     ) {
                         Box(contentAlignment = Alignment.Center) {
-                            Text(t("测试连接"), fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = p.fg)
+                            Text(
+                                if (vm.webdavTesting) t("测试中...") else t("测试连接"),
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (busy) p.fg.copy(alpha = 0.5f) else p.fg
+                            )
                         }
                     }
                     Surface(
                         shape = RoundedCornerShape(16.dp),
-                        color = SvIndigo,
+                        color = if (busy) SvIndigo.copy(alpha = 0.55f) else SvIndigo,
                         modifier = Modifier
                             .weight(1f)
                             .height(44.dp)
-                            .clickable(enabled = !vm.webdavSyncing) {
+                            .clickable(enabled = !busy) {
                                 vm.saveWebDavConfig(url, username, password) {
                                     password = ""
                                 }
@@ -352,16 +364,20 @@ fun WebDavSheet(
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(44.dp)
-                        .clickable(enabled = !vm.webdavSyncing) {
-                            vm.triggerWebDavSync(manual = true)
+                        .clickable(enabled = !busy) {
+                            if (hasUnsavedChanges) {
+                                vm.showToast(t("配置有修改，请先保存配置"), true)
+                            } else {
+                                vm.triggerWebDavSync(manual = true)
+                            }
                         }
                 ) {
                     Box(contentAlignment = Alignment.Center) {
                         Text(
-                            if (vm.webdavSyncing) "..." else t("立即同步"),
+                            if (vm.webdavSyncing) t("同步中...") else t("立即同步"),
                             fontSize = 13.sp,
                             fontWeight = FontWeight.SemiBold,
-                            color = if (vm.webdavConfigured) SvIndigo else p.fg.copy(alpha = 0.5f)
+                            color = if (vm.webdavConfigured && !busy) SvIndigo else p.fg.copy(alpha = 0.5f)
                         )
                     }
                 }
@@ -372,8 +388,8 @@ fun WebDavSheet(
                             t("断开同步"),
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Medium,
-                            color = SvRose,
-                            modifier = Modifier.clickable { showDisconnectConfirm = true }.padding(4.dp)
+                            color = if (busy) SvRose.copy(alpha = 0.45f) else SvRose,
+                            modifier = Modifier.clickable(enabled = !busy) { showDisconnectConfirm = true }.padding(4.dp)
                         )
                     }
                 }
@@ -465,7 +481,7 @@ fun RemoteSaltPasswordDialog(
                 ) {
                     Text(t("输入云端保险箱主密码"), fontSize = 14.sp, fontWeight = FontWeight.Bold, color = p.fg, textAlign = TextAlign.Center)
                     Text(
-                        t("云端备份使用了不同的加密盐值，请输入对应的主密码以解密并同步。"),
+                        t("云端备份的加密信息与本机不同，请输入对应的主密码以解密并同步。"),
                         fontSize = 12.sp,
                         color = p.fg.copy(alpha = 0.65f),
                         textAlign = TextAlign.Center
@@ -610,7 +626,14 @@ fun ImportFlowSheet(
                 }
                 val dupCount = dupFlags.count { it }
                 val newCount = data.items.size - dupCount
+                val existingTotpSecrets = remember(vm.standaloneTotps) {
+                    vm.standaloneTotps.map { it.secret.trim().uppercase(java.util.Locale.ROOT) }.toSet()
+                }
+                val newTotpCount = remember(data, existingTotpSecrets) {
+                    data.standaloneTotps.count { it.secret.trim().uppercase(java.util.Locale.ROOT) !in existingTotpSecrets }
+                }
                 val finalCount = if (strategy == ImportStrategy.SKIP_DUPLICATES) newCount else data.items.size
+                val isNoOpSkip = strategy == ImportStrategy.SKIP_DUPLICATES && newCount == 0 && newTotpCount == 0
 
                 val needsOnboardingMasterPwd = !vm.hasVault && (data.sourcePassword == null || data.sourcePassword.length < 8)
                 var onboardingPwd1 by remember(data) { mutableStateOf("") }
@@ -618,7 +641,7 @@ fun ImportFlowSheet(
                 val onboardingMismatch = onboardingPwd2.isNotEmpty() && onboardingPwd1 != onboardingPwd2
                 val onboardingMatched = onboardingPwd2.isNotEmpty() && onboardingPwd1 == onboardingPwd2
                 val onboardingPwdValid = !needsOnboardingMasterPwd || (onboardingPwd1.length >= 8 && onboardingPwd1 == onboardingPwd2)
-                val canSubmit = !vm.isBusy && onboardingPwdValid
+                val canSubmit = !vm.isBusy && onboardingPwdValid && !isNoOpSkip
 
                 Column(modifier = Modifier.fillMaxWidth().weight(1f, fill = false)) {
                     Column(
@@ -791,7 +814,10 @@ fun ImportFlowSheet(
                         ) {
                             Box(contentAlignment = Alignment.Center) {
                                 Text(
-                                    text = if (vm.isBusy) "..." else if (strategy == ImportStrategy.OVERWRITE) "覆盖并导入（$finalCount 条）" else "确认导入（$finalCount 条）",
+                                    text = if (vm.isBusy) "..."
+                                    else if (isNoOpSkip) t("所有条目均已存在，无需重复导入")
+                                    else if (strategy == ImportStrategy.OVERWRITE) "覆盖并导入（$finalCount 条）"
+                                    else "确认导入（$finalCount 条）",
                                     color = Color.White,
                                     fontSize = 14.sp,
                                     fontWeight = FontWeight.SemiBold
@@ -900,32 +926,60 @@ fun ExportFormatSheet(
     onPickKdbx: () -> Unit
 ) {
     SvActionSheet(p = p, onDismiss = onDismiss) {
-        Text(t("导出加密备份"), fontSize = 14.sp, fontWeight = FontWeight.Bold, color = p.fg, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth())
-        Surface(shape = RoundedCornerShape(16.dp), color = p.sub, border = BorderStroke(1.dp, p.border), modifier = Modifier.fillMaxWidth()) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxWidth()) {
+            Text(t("导出加密备份"), fontSize = 15.sp, fontWeight = FontWeight.Bold, color = p.fg, textAlign = TextAlign.Center)
+            Text(
+                t("选择导出格式，全程在设备本地加密生成"),
+                fontSize = 12.sp,
+                color = p.fg.copy(alpha = 0.6f),
+                textAlign = TextAlign.Center,
+                modifier = Modifier.padding(top = 4.dp)
+            )
+        }
+        Surface(shape = RoundedCornerShape(16.dp), color = p.card, border = BorderStroke(1.dp, p.border), modifier = Modifier.fillMaxWidth()) {
             Column {
-                Text(
-                    t("导出为 锁匣加密备份 (.json)"),
-                    fontSize = 14.sp,
-                    color = p.fg,
-                    modifier = Modifier.fillMaxWidth().clickable { onDismiss(); onPickJson() }.padding(16.dp)
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth().clickable { onDismiss(); onPickJson() }.padding(horizontal = 16.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 8.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(t("锁匣加密备份 (.json)"), fontSize = 14.sp, fontWeight = FontWeight.Medium, color = p.fg)
+                            Surface(shape = RoundedCornerShape(6.dp), color = SvIndigo.copy(alpha = 0.12f)) {
+                                Text(
+                                    t("推荐"),
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = SvIndigo,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                )
+                            }
+                        }
+                        Text(t("使用当前主密码加密，含凭证、文件夹与独立验证器"), fontSize = 11.sp, color = p.fg.copy(alpha = 0.55f))
+                    }
+                    Text("›", fontSize = 18.sp, color = p.fg.copy(alpha = 0.4f))
+                }
                 SvHairlineDivider(p)
-                Text(
-                    t("导出为 KeePass (.kdbx)"),
-                    fontSize = 14.sp,
-                    color = p.fg,
-                    modifier = Modifier.fillMaxWidth().clickable { onDismiss(); onPickKdbx() }.padding(16.dp)
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth().clickable { onDismiss(); onPickKdbx() }.padding(horizontal = 16.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 8.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Text(t("KeePass 数据库 (.kdbx)"), fontSize = 14.sp, fontWeight = FontWeight.Medium, color = p.fg)
+                        Text(t("通用标准格式，可自定义密码导入其他密码管理器"), fontSize = 11.sp, color = p.fg.copy(alpha = 0.55f))
+                    }
+                    Text("›", fontSize = 18.sp, color = p.fg.copy(alpha = 0.4f))
+                }
             }
         }
         Surface(
-            shape = RoundedCornerShape(16.dp),
-            color = p.sub,
+            shape = RoundedCornerShape(14.dp),
+            color = p.card,
             border = BorderStroke(1.dp, p.border),
             modifier = Modifier.fillMaxWidth().height(44.dp).clickable { onDismiss() }
         ) {
             Box(contentAlignment = Alignment.Center) {
-                Text(t("取消"), fontSize = 14.sp, fontWeight = FontWeight.Medium, color = p.fg)
+                Text(t("取消"), fontSize = 14.sp, fontWeight = FontWeight.Medium, color = p.fg.copy(alpha = 0.75f))
             }
         }
     }
@@ -955,7 +1009,7 @@ fun KdbxExportPasswordDialog(
                 ) {
                     Text(t("设置 KeePass 导出密码"), fontSize = 14.sp, fontWeight = FontWeight.Bold, color = p.fg, textAlign = TextAlign.Center)
                     Text(t("输入用于加密 .kdbx 文件的密码"), fontSize = 12.sp, color = p.fg.copy(alpha = 0.65f), textAlign = TextAlign.Center)
-                    SvInputField(p, pwd, { pwd = it }, t("输入主密码"), isPassword = true)
+                    SvInputField(p, pwd, { pwd = it }, t("输入导出密码"), isPassword = true)
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Surface(
                             shape = RoundedCornerShape(12.dp),
@@ -971,7 +1025,7 @@ fun KdbxExportPasswordDialog(
                             shape = RoundedCornerShape(12.dp),
                             color = SvIndigo,
                             modifier = Modifier.weight(1f).height(40.dp).clickable {
-                                if (pwd.isNotEmpty()) onConfirm(pwd) else onEmptyPassword()
+                                if (pwd.length >= 4) onConfirm(pwd) else onEmptyPassword()
                             }
                         ) {
                             Box(contentAlignment = Alignment.Center) {

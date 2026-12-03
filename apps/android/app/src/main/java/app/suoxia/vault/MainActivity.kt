@@ -8,11 +8,22 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Lock
@@ -24,8 +35,13 @@ import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.VerifiedUser
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -63,11 +79,20 @@ class MainActivity : FragmentActivity() {
         super.onStop()
         vm.onAppBackgrounded()
     }
+
+    override fun onUserInteraction() {
+        super.onUserInteraction()
+        vm.recordUserActivity()
+    }
 }
 
 @Composable
 fun SuoxiaRootApp(activity: FragmentActivity, vm: VaultViewModel) {
     val ctx = LocalContext.current
+    val systemDark = androidx.compose.foundation.isSystemInDarkTheme()
+    LaunchedEffect(systemDark) {
+        vm.updateSystemDark(systemDark)
+    }
     val p = remember(vm.isDark) { svPalette(vm.isDark) }
 
     // Shared modal state across Onboarding & Home
@@ -82,10 +107,29 @@ fun SuoxiaRootApp(activity: FragmentActivity, vm: VaultViewModel) {
     var stagedPath by remember { mutableStateOf("") }
     var importPreview by remember { mutableStateOf<ImportPreviewData?>(null) }
 
+    LaunchedEffect(vm.screen, vm.requireUnlock, vm.autoLock) {
+        if (vm.screen == AppScreen.HOME && vm.requireUnlock) {
+            while (true) {
+                delay(1000L)
+                vm.checkForegroundIdleLock()
+            }
+        }
+    }
+
     var showExportFormatSheet by remember { mutableStateOf(false) }
     var showKdbxPwdDialog by remember { mutableStateOf(false) }
     var pendingKdbxPassword by remember { mutableStateOf("") }
     var pendingExportName by remember { mutableStateOf("") }
+
+    LaunchedEffect(vm.screen) {
+        if (vm.screen != AppScreen.HOME) {
+            showWebDavSheet = false
+            showImportSheet = false
+            showExportFormatSheet = false
+            showKdbxPwdDialog = false
+            pendingKdbxPassword = ""
+        }
+    }
 
     // Android SAF Launchers
     val openImportDocLauncher = rememberLauncherForActivityResult(
@@ -145,38 +189,51 @@ fun SuoxiaRootApp(activity: FragmentActivity, vm: VaultViewModel) {
 
     CompositionLocalProvider(LocalSvToastState provides SvToastState(vm.toastMsg, vm.toastWarn)) {
         Box(modifier = Modifier.fillMaxSize().background(p.bg)) {
-            when (vm.screen) {
-                AppScreen.ONBOARDING -> OnboardingScreen(
-                    p = p,
-                    vm = vm,
-                    onOpenWebDavRestore = {
-                        webDavOnboardingMode = true
-                        showWebDavSheet = true
-                    },
-                    onOpenImport = {
-                        importStep = "pick"
-                        importPreview = null
-                        showImportSheet = true
+            AnimatedContent(
+                targetState = vm.screen,
+                transitionSpec = {
+                    if (initialState == AppScreen.UNLOCK && targetState == AppScreen.HOME) {
+                        (fadeIn(tween(300)) + scaleIn(initialScale = 0.97f, animationSpec = tween(300))) togetherWith
+                            (fadeOut(tween(260)) + scaleOut(targetScale = 1.04f, animationSpec = tween(260)))
+                    } else {
+                        fadeIn(tween(220)) togetherWith fadeOut(tween(180))
                     }
-                )
-                AppScreen.UNLOCK -> UnlockScreen(p = p, activity = activity, vm = vm)
-                AppScreen.HOME -> HomeShell(
-                    p = p,
-                    activity = activity,
-                    vm = vm,
-                    onOpenWebDav = {
-                        webDavOnboardingMode = false
-                        showWebDavSheet = true
-                    },
-                    onOpenImport = {
-                        importStep = "pick"
-                        importPreview = null
-                        showImportSheet = true
-                    },
-                    onOpenExport = {
-                        showExportFormatSheet = true
-                    }
-                )
+                },
+                label = "rootScreenTransition"
+            ) { currentScreen ->
+                when (currentScreen) {
+                    AppScreen.ONBOARDING -> OnboardingScreen(
+                        p = p,
+                        vm = vm,
+                        onOpenWebDavRestore = {
+                            webDavOnboardingMode = true
+                            showWebDavSheet = true
+                        },
+                        onOpenImport = {
+                            importStep = "pick"
+                            importPreview = null
+                            showImportSheet = true
+                        }
+                    )
+                    AppScreen.UNLOCK -> UnlockScreen(p = p, activity = activity, vm = vm)
+                    AppScreen.HOME -> HomeShell(
+                        p = p,
+                        activity = activity,
+                        vm = vm,
+                        onOpenWebDav = {
+                            webDavOnboardingMode = false
+                            showWebDavSheet = true
+                        },
+                        onOpenImport = {
+                            importStep = "pick"
+                            importPreview = null
+                            showImportSheet = true
+                        },
+                        onOpenExport = {
+                            showExportFormatSheet = true
+                        }
+                    )
+                }
             }
 
             // Global WebDAV Sheet
@@ -205,7 +262,9 @@ fun SuoxiaRootApp(activity: FragmentActivity, vm: VaultViewModel) {
                         openImportDocLauncher.launch(arrayOf("*/*"))
                     },
                     onDecryptSubmit = { pwd ->
+                        val pathToClean = stagedPath
                         vm.decryptImportFile(stagedPath, stagedFileName, importSource, pwd) { preview ->
+                            vm.cleanupStagedImportFile(pathToClean)
                             stagedPath = ""
                             importPreview = preview
                             importStep = "preview"
@@ -247,7 +306,7 @@ fun SuoxiaRootApp(activity: FragmentActivity, vm: VaultViewModel) {
                 KdbxExportPasswordDialog(
                     p = p,
                     onDismiss = { showKdbxPwdDialog = false },
-                    onEmptyPassword = { vm.showToast(t("请输入导出密码"), true) },
+                    onEmptyPassword = { vm.showToast(t("请输入至少 4 位导出密码"), true) },
                     onConfirm = { pwd ->
                         showKdbxPwdDialog = false
                         pendingKdbxPassword = pwd
@@ -286,6 +345,7 @@ fun HomeShell(
     var showFoldersSheet by remember { mutableStateOf(false) }
     var showTrashSheet by remember { mutableStateOf(false) }
     var showAddTotpSheet by remember { mutableStateOf(false) }
+    var editingTotp by remember { mutableStateOf<StandaloneTotp?>(null) }
     var showEditSheet by remember { mutableStateOf(false) }
     var editingItem by remember { mutableStateOf<VaultItem?>(null) }
     var scannedOtpForEdit by remember { mutableStateOf<String?>(null) }
@@ -313,75 +373,183 @@ fun HomeShell(
         }
     }
 
+    val density = LocalDensity.current
+    val imeVisible = WindowInsets.ime.getBottom(density) > 0
+    val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+
+    @Composable
+    fun TabBody() {
+        when (vm.activeTab) {
+            HomeTab.VAULT -> VaultTabScreen(
+                p = p,
+                vm = vm,
+                onNewCredential = {
+                    editingItem = null
+                    showEditSheet = true
+                },
+                onSelectItem = { detailItemId = it.id },
+                onOpenFolders = { showFoldersSheet = true },
+                onOpenTrash = { showTrashSheet = true }
+            )
+            HomeTab.TOTP -> TotpTabScreen(
+                p = p,
+                vm = vm,
+                onAddToken = {
+                    editingTotp = null
+                    showAddTotpSheet = true
+                },
+                onEditToken = { tok ->
+                    editingTotp = tok
+                    showAddTotpSheet = true
+                }
+            )
+            HomeTab.GENERATOR -> GeneratorTabScreen(p = p, vm = vm)
+            HomeTab.SETTINGS -> SettingsTabScreen(
+                p = p,
+                activity = activity,
+                vm = vm,
+                onOpenWebDav = onOpenWebDav,
+                onOpenImport = onOpenImport,
+                onOpenExport = onOpenExport
+            )
+        }
+    }
+
     Box(modifier = Modifier.fillMaxSize()) {
-        Scaffold(
-            containerColor = p.bg,
-            contentWindowInsets = WindowInsets(0, 0, 0, 0),
-            bottomBar = {
-                NavigationBar(
-                    containerColor = p.card,
-                    tonalElevation = 0.dp
-                ) {
-                    HomeTab.entries.forEach { tab ->
-                        val selected = vm.activeTab == tab
-                        NavigationBarItem(
-                            selected = selected,
-                            onClick = { vm.activeTab = tab },
-                            colors = NavigationBarItemDefaults.colors(
-                                selectedIconColor = SvIndigo,
-                                selectedTextColor = SvIndigo,
-                                unselectedIconColor = p.fg.copy(alpha = 0.45f),
-                                unselectedTextColor = p.fg.copy(alpha = 0.45f),
-                                indicatorColor = SvIndigo.copy(alpha = 0.1f)
-                            ),
-                            icon = {
+        if (vm.navStyle == "floating") {
+            Box(modifier = Modifier.fillMaxSize().background(p.bg)) {
+                TabBody()
+
+                if (!imeVisible) {
+                    // Subtle bottom feather scrim so cards softly peek beneath the floating capsule
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .fillMaxWidth()
+                            .height(84.dp + navBarBottom)
+                            .background(
+                                Brush.verticalGradient(
+                                    colors = if (vm.isDark) {
+                                        listOf(Color(0x000B0F19), Color(0x660B0F19), Color(0xB30B0F19))
+                                    } else {
+                                        listOf(Color(0x00F2F2F7), Color(0x66F2F2F7), Color(0xADF2F2F7))
+                                    }
+                                )
+                            )
+                    )
+
+                    // Floating frosted-translucent capsule bar (Plan A: zero third-party deps, consistent API 26-35)
+                    Surface(
+                        shape = RoundedCornerShape(28.dp),
+                        color = if (vm.isDark) Color(0xE61E1F29) else Color(0xEBFFFFFF),
+                        border = BorderStroke(
+                            0.8.dp,
+                            if (vm.isDark) Color(0x2EFFFFFF) else Color(0xFFE5E7F0)
+                        ),
+                        shadowElevation = 12.dp,
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .padding(horizontal = 20.dp)
+                            .navigationBarsPadding()
+                            .padding(bottom = 8.dp)
+                            .fillMaxWidth()
+                            .height(56.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(horizontal = 6.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            HomeTab.entries.forEach { tab ->
+                                val selected = vm.activeTab == tab
                                 val icon = when (tab) {
                                     HomeTab.VAULT -> if (selected) Icons.Filled.Lock else Icons.Outlined.Lock
                                     HomeTab.TOTP -> if (selected) Icons.Filled.VerifiedUser else Icons.Outlined.VerifiedUser
                                     HomeTab.GENERATOR -> if (selected) Icons.Filled.Key else Icons.Outlined.Key
                                     HomeTab.SETTINGS -> if (selected) Icons.Filled.Settings else Icons.Outlined.Settings
                                 }
-                                Icon(icon, contentDescription = t(tab.label))
-                            },
-                            label = {
-                                Text(
-                                    t(tab.label),
-                                    fontSize = 11.sp,
-                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal
-                                )
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.Center,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .fillMaxHeight()
+                                        .clip(RoundedCornerShape(22.dp))
+                                        .background(
+                                            if (selected) SvIndigo.copy(alpha = if (vm.isDark) 0.22f else 0.11f)
+                                            else Color.Transparent
+                                        )
+                                        .clickable(
+                                            interactionSource = remember { MutableInteractionSource() },
+                                            indication = null
+                                        ) { vm.activeTab = tab }
+                                ) {
+                                    Icon(
+                                        imageVector = icon,
+                                        contentDescription = t(tab.label),
+                                        tint = if (selected) SvIndigo else p.fg.copy(alpha = 0.50f),
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                    Spacer(modifier = Modifier.height(2.dp))
+                                    Text(
+                                        text = t(tab.label),
+                                        fontSize = 10.sp,
+                                        lineHeight = 12.sp,
+                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                        color = if (selected) SvIndigo else p.fg.copy(alpha = 0.50f),
+                                        maxLines = 1
+                                    )
+                                }
                             }
-                        )
+                        }
                     }
                 }
             }
-        ) { innerPadding ->
-            Box(modifier = Modifier.fillMaxSize().padding(innerPadding)) {
-                when (vm.activeTab) {
-                    HomeTab.VAULT -> VaultTabScreen(
-                        p = p,
-                        vm = vm,
-                        onNewCredential = {
-                            editingItem = null
-                            showEditSheet = true
-                        },
-                        onSelectItem = { detailItemId = it.id },
-                        onOpenFolders = { showFoldersSheet = true },
-                        onOpenTrash = { showTrashSheet = true }
-                    )
-                    HomeTab.TOTP -> TotpTabScreen(
-                        p = p,
-                        vm = vm,
-                        onAddToken = { showAddTotpSheet = true }
-                    )
-                    HomeTab.GENERATOR -> GeneratorTabScreen(p = p, vm = vm)
-                    HomeTab.SETTINGS -> SettingsTabScreen(
-                        p = p,
-                        activity = activity,
-                        vm = vm,
-                        onOpenWebDav = onOpenWebDav,
-                        onOpenImport = onOpenImport,
-                        onOpenExport = onOpenExport
-                    )
+        } else {
+            Scaffold(
+                containerColor = p.bg,
+                contentWindowInsets = WindowInsets(0, 0, 0, 0),
+                bottomBar = {
+                    NavigationBar(
+                        containerColor = p.card,
+                        tonalElevation = 0.dp
+                    ) {
+                        HomeTab.entries.forEach { tab ->
+                            val selected = vm.activeTab == tab
+                            NavigationBarItem(
+                                selected = selected,
+                                onClick = { vm.activeTab = tab },
+                                colors = NavigationBarItemDefaults.colors(
+                                    selectedIconColor = SvIndigo,
+                                    selectedTextColor = SvIndigo,
+                                    unselectedIconColor = p.fg.copy(alpha = 0.45f),
+                                    unselectedTextColor = p.fg.copy(alpha = 0.45f),
+                                    indicatorColor = SvIndigo.copy(alpha = 0.1f)
+                                ),
+                                icon = {
+                                    val icon = when (tab) {
+                                        HomeTab.VAULT -> if (selected) Icons.Filled.Lock else Icons.Outlined.Lock
+                                        HomeTab.TOTP -> if (selected) Icons.Filled.VerifiedUser else Icons.Outlined.VerifiedUser
+                                        HomeTab.GENERATOR -> if (selected) Icons.Filled.Key else Icons.Outlined.Key
+                                        HomeTab.SETTINGS -> if (selected) Icons.Filled.Settings else Icons.Outlined.Settings
+                                    }
+                                    Icon(icon, contentDescription = t(tab.label))
+                                },
+                                label = {
+                                    Text(
+                                        t(tab.label),
+                                        fontSize = 11.sp,
+                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal
+                                    )
+                                }
+                            )
+                        }
+                    }
+                }
+            ) { innerPadding ->
+                Box(modifier = Modifier.fillMaxSize().padding(innerPadding)) {
+                    TabBody()
                 }
             }
         }
@@ -419,8 +587,12 @@ fun HomeShell(
         AddTotpSheet(
             p = p,
             vm = vm,
+            existing = editingTotp,
             onScanQr = { requestCameraQr("standalone") },
-            onDismiss = { showAddTotpSheet = false }
+            onDismiss = {
+                showAddTotpSheet = false
+                editingTotp = null
+            }
         )
     }
 
@@ -453,8 +625,9 @@ fun HomeShell(
                     try {
                         val (issuer, acc, sec) = RustCore.parseOtpauthUri(uri)
                         if (qrTargetMode == "standalone") {
-                            vm.addStandaloneTotp(issuer, acc, sec)
-                            showAddTotpSheet = false
+                            if (vm.addStandaloneTotp(issuer, acc, sec)) {
+                                showAddTotpSheet = false
+                            }
                         } else {
                             scannedOtpForEdit = sec
                             vm.showToast(t("已识别并填入验证密钥"))

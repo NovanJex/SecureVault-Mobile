@@ -23,7 +23,7 @@ struct VaultListView: View {
             if store.activeFolder == VaultHelpers.defaultFolderKey {
                 if VaultHelpers.normalizeFolderName(item.folder) != VaultHelpers.defaultFolderKey { return false }
             } else if store.activeFolder != VaultHelpers.allFoldersKey {
-                if item.folder != store.activeFolder { return false }
+                if VaultHelpers.normalizeFolderName(item.folder) != VaultHelpers.normalizeFolderName(store.activeFolder) { return false }
             }
             switch store.activeCat {
             case .all: break
@@ -38,6 +38,13 @@ struct VaultListView: View {
                 || item.username.lowercased().contains(q)
                 || item.url.lowercased().contains(q)
                 || item.notes.lowercased().contains(q)
+                || item.cardName.lowercased().contains(q)
+                || item.cardNumber.lowercased().contains(q)
+                || item.identityName.lowercased().contains(q)
+                || item.identityEmail.lowercased().contains(q)
+                || item.identityPhone.lowercased().contains(q)
+                || item.identityAddress.lowercased().contains(q)
+                || item.customFields.contains(where: { $0.key.lowercased().contains(q) || $0.value.lowercased().contains(q) })
         }
     }
 
@@ -196,7 +203,7 @@ struct VaultListView: View {
                                 }
                             }
                             .padding(.horizontal, 16)
-                            .padding(.bottom, 84)
+                            .padding(.bottom, store.navStyle == "floating" ? 148 : 84)
                         }
                     }
                 }
@@ -215,10 +222,13 @@ struct VaultListView: View {
                         .shadow(color: AppTheme.brand.opacity(0.32), radius: 10, y: 4)
                 }
                 .padding(.trailing, 16)
-                .padding(.bottom, 16)
+                .padding(.bottom, store.navStyle == "floating" ? 84 : 16)
                 .accessibilityLabel(t("新建凭证"))
             }
             .navigationBarHidden(true)
+            .onAppear {
+                store.isDetailPresented = false
+            }
             .sheet(item: $activeSheet) { sheet in
                 switch sheet {
                 case .folders:
@@ -268,6 +278,18 @@ private struct VaultItemRowCard: View {
                         .background(AppTheme.emerald.opacity(0.12))
                         .cornerRadius(5)
                     }
+                    let expBadge = VaultHelpers.expiryBadge(for: item.expiresAt)
+                    if expBadge.show {
+                        let col = expBadge.expired ? AppTheme.danger : AppTheme.amber
+                        Text(expBadge.label)
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundColor(col)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 2)
+                            .background(col.opacity(0.13))
+                            .cornerRadius(5)
+                            .fixedSize()
+                    }
                 }
                 Text(item.subtitleText)
                     .font(.system(size: 12))
@@ -275,16 +297,18 @@ private struct VaultItemRowCard: View {
                     .lineLimit(1)
             }
             Spacer(minLength: 8)
-            Button(action: onQuickCopy) {
-                Text(t("复制"))
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundColor(AppTheme.brand)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 6)
-                    .background(AppTheme.brand.opacity(0.08))
-                    .cornerRadius(8)
+            if !item.quickCopyValue.isEmpty {
+                Button(action: onQuickCopy) {
+                    Text(t("复制"))
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundColor(AppTheme.brand)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .background(AppTheme.brand.opacity(0.08))
+                        .cornerRadius(8)
+                }
+                .buttonStyle(.plain)
             }
-            .buttonStyle(.plain)
         }
         .padding(14)
         .background(AppTheme.cardBackground(isDark))

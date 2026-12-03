@@ -3,26 +3,26 @@ import { evaluatePasswordStrength } from '../models/VaultModels';
 import { SecurityService } from '../services/SecurityService';
 import { vaultStore } from '../state/VaultStore';
 import { GesturePad } from './GesturePad';
-import { getPalette, ThemePalette } from './UiTheme';
+import { getPalette, sheetScrollMaxHeight, ThemePalette } from './UiTheme';
 
 @ComponentV2
 export struct OnboardingView {
   @Param onCreateVault: () => void = () => {};
   @Param onRestoreBackup: () => void = () => {};
+  @Local pulseOn: boolean = false;
 
   private p(): ThemePalette {
     return getPalette(vaultStore.theme);
   }
 
   @Builder
-  FeatureCard(iconLabel: string, tintBg: string, tintFg: string, title: string, desc: string) {
+  FeatureCard(iconRes: Resource, tintBg: string, tintFg: string, title: string, desc: string) {
     Row({ space: 14 }) {
       Stack() {
         Circle({ width: 40, height: 40 }).fill(tintBg)
-        Text(iconLabel)
-          .fontSize(16)
-          .fontWeight(FontWeight.Bold)
-          .fontColor(tintFg)
+        SymbolGlyph(iconRes)
+          .fontSize(19)
+          .fontColor([tintFg])
       }
       Column({ space: 3 }) {
         Text(title)
@@ -49,21 +49,38 @@ export struct OnboardingView {
       Column({ space: 20 }) {
         Column({ space: 14 }) {
           Stack() {
-            Circle({ width: 92, height: 92 }).fill('#224F46E5')
-            Circle({ width: 72, height: 72 }).fill('#2E4F46E5')
+            // Prototype: w-24 outer ring (indigo/15 animate-pulse) · inset-2.5 inner ring (indigo/20) · w-14 gradient core
+            Circle({ width: 96, height: 96 })
+              .fill('#264F46E5')
+              .opacity(this.pulseOn ? 0.42 : 1.0)
+              .scale(this.pulseOn ? { x: 1.08, y: 1.08 } : { x: 0.96, y: 0.96 })
+              .animation({
+                duration: 1600,
+                curve: Curve.EaseInOut,
+                iterations: -1,
+                playMode: PlayMode.Alternate,
+              })
+              .onAppear(() => {
+                this.pulseOn = true;
+              })
+            Circle({ width: 76, height: 76 }).fill('#334F46E5')
             Stack() {
-              Text('🛡')
-                .fontSize(26)
-                .fontColor('#FFFFFF')
+              Image($r('app.media.brand_shield_lock_white'))
+                .width(30)
+                .height(30)
+                .objectFit(ImageFit.Contain)
             }
             .width(56)
             .height(56)
             .borderRadius(28)
             .linearGradient({
-              angle: 135,
-              colors: [['#4F46E5', 0.0], ['#7C3AED', 1.0]],
+              angle: 45,
+              colors: [['#4F46E5', 0.0], ['#8B5CF6', 1.0]],
             })
+            .shadow({ radius: 14, color: '#4D4F46E5', offsetX: 0, offsetY: 6 })
           }
+          .width(108)
+          .height(108)
           Column({ space: 6 }) {
             Text(t('锁匣 · SecureVault'))
               .fontSize(21)
@@ -79,28 +96,28 @@ export struct OnboardingView {
 
         Column({ space: 12 }) {
           this.FeatureCard(
-            '🔒',
+            $r('sys.symbol.lock'),
             '#1A4F46E5',
             '#4F46E5',
             t('本地离线加密'),
             t('不设官方服务器，主密码仅由你本人掌握')
           )
           this.FeatureCard(
-            '☁',
+            $r('sys.symbol.icloud'),
             '#1A0284C7',
             '#0284C7',
             t('自主多端同步'),
-            t('连接个人网盘或 NAS，手机与电脑加密互通')
+            t('连接个人网盘或 NAS，多端加密互通')
           )
           this.FeatureCard(
-            '◎',
+            $r('sys.symbol.checkmark_shield'),
             '#1A059669',
             '#059669',
             t('灵活应用锁'),
             t('支持面容、指纹与手势密码，按需自由开启')
           )
         }
-        .padding({ left: 24, right: 24 })
+        .padding({ left: 20, right: 20 })
 
         Column({ space: 10 }) {
           Button(t('创建新保险箱'))
@@ -115,6 +132,7 @@ export struct OnboardingView {
               angle: 90,
               colors: [['#4F46E5', 0.0], ['#7C3AED', 1.0]],
             })
+            .shadow({ radius: 14, color: '#384F46E5', offsetX: 0, offsetY: 6 })
             .onClick(() => {
               this.onCreateVault();
             })
@@ -132,7 +150,7 @@ export struct OnboardingView {
               this.onRestoreBackup();
             })
         }
-        .padding({ left: 24, right: 24, bottom: 28 })
+        .padding({ left: 20, right: 20, bottom: 28 })
       }
       .width('100%')
       .constraintSize({ minHeight: '100%' })
@@ -141,6 +159,7 @@ export struct OnboardingView {
     .width('100%')
     .height('100%')
     .layoutWeight(1)
+    .align(Alignment.TopStart)
     .scrollBar(BarState.Off)
   }
 }
@@ -197,25 +216,32 @@ export struct CreateVaultSheet {
   build() {
     Column() {
       // Sheet Header
-      Row() {
-        Text(t('取消'))
-          .fontSize(14)
-          .fontWeight(FontWeight.Medium)
-          .fontColor(this.p().fgMain)
-          .opacity(0.6)
-          .onClick(() => {
-            this.onClose();
-          })
+      Stack({ alignContent: Alignment.Center }) {
         Text(t('创建新保险箱'))
           .fontSize(15)
           .fontWeight(FontWeight.Bold)
           .fontColor(this.p().fgMain)
-        Text('').width(40)
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+          .padding({ left: 60, right: 60 })
+
+        Row() {
+          Text(t('取消'))
+            .fontSize(14)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.p().fgMain)
+            .opacity(0.6)
+            .onClick(() => {
+              this.onClose();
+            })
+        }
+        .width('100%')
+        .justifyContent(FlexAlign.Start)
+        .alignItems(VerticalAlign.Center)
       }
       .width('100%')
       .height(44)
       .padding({ left: 16, right: 16 })
-      .justifyContent(FlexAlign.SpaceBetween)
       .border({ width: { bottom: 0.5 }, color: this.p().divider })
 
       Scroll() {
@@ -238,11 +264,11 @@ export struct CreateVaultSheet {
           Column({ space: 6 }) {
             Row() {
               Text(t('主密码（至少 8 位）'))
-                .fontSize(11)
+                .fontSize(12)
                 .fontColor(this.p().fgMain)
                 .opacity(0.6)
               Text(this.strengthText())
-                .fontSize(11)
+                .fontSize(12)
                 .fontWeight(FontWeight.Medium)
                 .fontColor(this.strengthColor())
             }
@@ -254,10 +280,11 @@ export struct CreateVaultSheet {
               TextInput({ placeholder: t('输入高强度主密码'), text: this.pwd1 })
                 .type(this.showPwd1 ? InputType.Normal : InputType.Password)
                 .showPasswordIcon(false)
-                .fontSize(12)
+                .fontSize(14)
                 .fontColor(this.p().fgMain)
                 .placeholderColor(this.p().placeholder)
-                .placeholderFont({ size: 12 })
+                .placeholderFont({ size: 14 })
+                .padding({ left: 0, right: 0 })
                 .backgroundColor(Color.Transparent)
                 .layoutWeight(1)
                 .height('100%')
@@ -274,8 +301,8 @@ export struct CreateVaultSheet {
                 })
             }
             .width('100%')
-            .height(40)
-            .padding({ left: 12, right: 10 })
+            .height(46)
+            .padding({ left: 14, right: 12 })
             .borderRadius(12)
             .backgroundColor(this.p().bgCard)
             .border({ width: 1, color: this.p().border })
@@ -285,11 +312,11 @@ export struct CreateVaultSheet {
           Column({ space: 6 }) {
             Row() {
               Text(t('确认主密码'))
-                .fontSize(11)
+                .fontSize(12)
                 .fontColor(this.p().fgMain)
                 .opacity(0.6)
               Text(this.matchText())
-                .fontSize(11)
+                .fontSize(12)
                 .fontWeight(FontWeight.Medium)
                 .fontColor(this.matchColor())
             }
@@ -301,10 +328,11 @@ export struct CreateVaultSheet {
               TextInput({ placeholder: t('再次输入以确认'), text: this.pwd2 })
                 .type(this.showPwd2 ? InputType.Normal : InputType.Password)
                 .showPasswordIcon(false)
-                .fontSize(12)
+                .fontSize(14)
                 .fontColor(this.p().fgMain)
                 .placeholderColor(this.p().placeholder)
-                .placeholderFont({ size: 12 })
+                .placeholderFont({ size: 14 })
+                .padding({ left: 0, right: 0 })
                 .backgroundColor(Color.Transparent)
                 .layoutWeight(1)
                 .height('100%')
@@ -321,8 +349,8 @@ export struct CreateVaultSheet {
                 })
             }
             .width('100%')
-            .height(40)
-            .padding({ left: 12, right: 10 })
+            .height(46)
+            .padding({ left: 14, right: 12 })
             .borderRadius(12)
             .backgroundColor(this.p().bgCard)
             .border({
@@ -385,8 +413,11 @@ export struct CreateVaultSheet {
               }
             })
         }
-        .padding(16)
+        .padding({ left: 16, right: 16, top: 16, bottom: 16 })
       }
+      .width('100%')
+      .constraintSize({ maxHeight: sheetScrollMaxHeight() })
+      .align(Alignment.TopStart)
       .scrollBar(BarState.Off)
     }
     .width('100%')
@@ -398,260 +429,741 @@ export struct CreateVaultSheet {
 export struct UnlockView {
   @Local unlockPwd: string = '';
   @Local showPwd: boolean = false;
-  @Local forcePwdUnlock: boolean = false;
+  @Local unlockMode: 'biometric' | 'gesture' | 'password' = 'password';
   @Local unlocking: boolean = false;
+  @Local bioAuthenticating: boolean = false;
+  @Local pwdError: string = '';
+  @Local bioError: string = '';
+  @Local gestureFails: number = 0;
+  @Local pulseOn: boolean = false;
+  @Local scanOn: boolean = false;
+  @Local shakeX: number = 0;
+  private autoBioTriggered: boolean = false;
 
   private p(): ThemePalette {
     return getPalette(vaultStore.theme);
   }
 
-  private async runBiometric(): Promise<void> {
-    const ok = await SecurityService.authenticateBiometric(
-      vaultStore.bioFaceOn,
-      vaultStore.bioFingerOn
-    );
-    if (ok) {
-      await vaultStore.unlockWithBiometricSuccess();
+  private isDark(): boolean {
+    return vaultStore.theme === 'dark';
+  }
+
+  private hasBiometric(): boolean {
+    return vaultStore.bioFaceOn || vaultStore.bioFingerOn;
+  }
+
+  private hasGesture(): boolean {
+    return vaultStore.gestureOn && vaultStore.gesturePattern.length >= 4;
+  }
+
+  private isBothBiometric(): boolean {
+    return vaultStore.bioFaceOn && vaultStore.bioFingerOn;
+  }
+
+  private biometricPrimaryLabel(): string {
+    if (this.isBothBiometric()) {
+      return t('轻触使用面容 / 指纹解锁');
+    }
+    return vaultStore.bioFaceOn ? t('轻触使用面容识别解锁') : t('轻触使用指纹识别解锁');
+  }
+
+  private biometricSubLabel(): string {
+    if (this.isBothBiometric()) {
+      return t('优先面容 · 失败时可切换指纹');
+    }
+    return vaultStore.bioFaceOn ? t('仅在设备本地完成验证') : t('按压指纹传感器以解锁');
+  }
+
+  private biometricShortLabel(): string {
+    if (this.isBothBiometric()) {
+      return t('面容 / 指纹解锁');
+    }
+    return vaultStore.bioFaceOn ? t('面容解锁') : t('指纹解锁');
+  }
+
+  private pillBg(): string {
+    return this.isDark() ? '#14FFFFFF' : '#0B0F172A';
+  }
+
+  private softBtnBg(): string {
+    return this.isDark() ? '#12FFFFFF' : '#100F172A';
+  }
+
+  private softBtnFg(): string {
+    return this.isDark() ? '#57F8FAFC' : '#5C0F172A';
+  }
+
+  @Builder
+  SwitchPill(label: string, onTap: () => void) {
+    Text(label)
+      .fontSize(12)
+      .fontWeight(FontWeight.Medium)
+      .fontColor(this.p().fgSub)
+      .padding({ left: 13, right: 13, top: 7, bottom: 7 })
+      .borderRadius(999)
+      .backgroundColor(this.pillBg())
+      .onClick(onTap)
+  }
+
+  aboutToAppear(): void {
+    const shouldAutoBio = !vaultStore.suppressNextAutoBio;
+    vaultStore.suppressNextAutoBio = false;
+    if (this.hasBiometric()) {
+      this.unlockMode = 'biometric';
+      if (shouldAutoBio && !this.autoBioTriggered) {
+        this.autoBioTriggered = true;
+        setTimeout(() => {
+          if (vaultStore.screen === 'unlock' && this.unlockMode === 'biometric') {
+            this.runBiometric(true);
+          }
+        }, 220);
+      }
+    } else if (this.hasGesture()) {
+      this.unlockMode = 'gesture';
+    } else {
+      this.unlockMode = 'password';
+    }
+  }
+
+  private async submitMasterPassword(): Promise<void> {
+    if (this.unlocking || this.unlockPwd.length === 0) {
+      return;
+    }
+    this.unlocking = true;
+    this.pwdError = '';
+    try {
+      const ok = await vaultStore.unlockWithPassword(this.unlockPwd);
+      if (ok) {
+        this.unlockPwd = '';
+      } else {
+        this.pwdError = t('主密码不正确，请重试');
+        this.triggerShake();
+      }
+    } finally {
+      this.unlocking = false;
+    }
+  }
+
+  private triggerShake(): void {
+    const seq: number[] = [-7, 7, -5, 5, -2, 0];
+    seq.forEach((dx: number, idx: number) => {
+      setTimeout(() => {
+        this.shakeX = dx;
+      }, idx * 52);
+    });
+  }
+
+  private async runBiometric(isAuto: boolean = false): Promise<void> {
+    if (this.bioAuthenticating) {
+      return;
+    }
+    this.bioAuthenticating = true;
+    this.bioError = '';
+    const authStartedAt = Date.now();
+    const hasGesture = this.hasGesture();
+    const customFallbackLabel = hasGesture ? t('使用手势密码') : t('使用主密码');
+    try {
+      const outcome = await SecurityService.authenticateBiometricDetailed(
+        vaultStore.bioFaceOn,
+        vaultStore.bioFingerOn,
+        customFallbackLabel
+      );
+      if (outcome === 'success') {
+        const authElapsed = Date.now() - authStartedAt;
+        // Fast pass (<1.8s): 260ms; Retry modal shown (>=1.8s): 520ms for checkmark + slide-out dismiss
+        const revealDelayMs = authElapsed >= 1800 ? 520 : 260;
+        const unlocked = await vaultStore.unlockWithBiometricSuccess(revealDelayMs);
+        if (!unlocked) {
+          // Local HUKS key unwrap failed: fall back directly to master password so user is never stuck
+          this.unlockMode = 'password';
+        }
+      } else if (outcome === 'switch_custom') {
+        this.unlockMode = hasGesture ? 'gesture' : 'password';
+      } else if (outcome === 'failed') {
+        if (hasGesture) {
+          this.unlockMode = 'gesture';
+          vaultStore.showToast(t('生物识别未通过，已切换手势密码'), true);
+        } else {
+          this.unlockMode = 'password';
+          vaultStore.showToast(t('生物识别暂不可用，请使用主密码解锁'), true);
+        }
+      }
+    } finally {
+      this.bioAuthenticating = false;
     }
   }
 
   build() {
-    Scroll() {
-      Column({ space: 20 }) {
-        Column({ space: 10 }) {
-          Stack() {
-            Text('🔒').fontSize(28).fontColor('#FFFFFF')
-          }
-          .width(64)
-          .height(64)
-          .borderRadius(20)
-          .backgroundColor(this.p().brand)
+    Stack({ alignContent: Alignment.Top }) {
+      // Seamless top atmospheric radial glow extending behind the system status bar
+      Column()
+        .width('100%')
+        .height(380)
+        .radialGradient({
+          center: ['50%', 40],
+          radius: 320,
+          colors: this.isDark()
+            ? [['#2E6366F1', 0.0], ['#128B5CF6', 0.45], ['#000B0F19', 1.0]]
+            : [['#1A6366F1', 0.0], ['#0A7C3AED', 0.45], ['#00F2F2F7', 1.0]],
+        })
+        .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.TOP])
+        .hitTestBehavior(HitTestMode.None)
 
-          Text(t('锁匣已锁定'))
-            .fontSize(20)
-            .fontWeight(FontWeight.Bold)
-            .fontColor(this.p().fgMain)
+      Scroll() {
+        Column() {
+          Blank().layoutWeight(4)
 
-          Text(
-            vaultStore.gestureOn && !this.forcePwdUnlock
-              ? t('绘制手势图案或验证生物特征以解锁')
-              : t('请验证身份以解锁')
-          )
-            .fontSize(12)
-            .fontColor(this.p().fgMain)
-            .opacity(0.6)
-        }
-        .margin({ top: 48 })
-
-        if (vaultStore.gestureOn && !this.forcePwdUnlock) {
-          Column({ space: 20 }) {
-            GesturePad({
-              onPatternComplete: (pat: string) => {
-                vaultStore.unlockWithGesture(pat);
-              },
-            })
-            Row({ space: 20 }) {
-              if (vaultStore.bioFaceOn || vaultStore.bioFingerOn) {
-                Text(vaultStore.bioFaceOn ? t('面容识别解锁') : t('指纹识别解锁'))
-                  .fontSize(13)
-                  .fontWeight(FontWeight.Medium)
-                  .fontColor(this.p().brand)
-                  .onClick(() => {
-                    this.runBiometric();
+          // Brand Hero + Floating Vault Card (optically centered slightly above midpoint)
+          Column({ space: 0 }) {
+            // Brand hero (matches onboarding breathing concentric rings)
+            Column({ space: 12 }) {
+              Stack() {
+                Circle({ width: 92, height: 92 })
+                  .fill('#1F4F46E5')
+                  .opacity(this.pulseOn ? 0.36 : 0.92)
+                  .scale(this.pulseOn ? { x: 1.08, y: 1.08 } : { x: 0.95, y: 0.95 })
+                  .animation({
+                    duration: 1800,
+                    curve: Curve.EaseInOut,
+                    iterations: -1,
+                    playMode: PlayMode.Alternate,
                   })
+                  .onAppear(() => {
+                    this.pulseOn = true;
+                  })
+                Circle({ width: 70, height: 70 }).fill('#294F46E5')
+                Stack() {
+                  Image($r('app.media.brand_shield_lock_white'))
+                    .width(27)
+                    .height(27)
+                    .objectFit(ImageFit.Contain)
+                }
+                .width(54)
+                .height(54)
+                .borderRadius(27)
+                .linearGradient({
+                  angle: 135,
+                  colors: [['#4F46E5', 0.0], ['#8B5CF6', 1.0]],
+                })
+                .shadow({ radius: 22, color: '#594F46E5', offsetX: 0, offsetY: 10 })
               }
-              Text(t('改用主密码'))
-                .fontSize(13)
-                .fontWeight(FontWeight.Medium)
-                .fontColor(this.p().brand)
-                .onClick(() => {
-                  this.forcePwdUnlock = true;
-                })
+              .width(96)
+              .height(96)
+
+              Column({ space: 6 }) {
+                Text(t('锁匣 · SecureVault'))
+                  .fontSize(21)
+                  .fontWeight(FontWeight.Bold)
+                  .fontColor(this.p().fgMain)
+
+                Text(t('保险库已锁定，验证身份以继续'))
+                  .fontSize(13)
+                  .fontColor(this.p().fgSub)
+                  .textAlign(TextAlign.Center)
+                  .padding({ left: 16, right: 16 })
+              }
             }
-          }
-        } else {
-          Column({ space: 12 }) {
-            Row({ space: 6 }) {
-              TextInput({ placeholder: t('输入主密码'), text: this.unlockPwd })
-                .type(this.showPwd ? InputType.Normal : InputType.Password)
-                .showPasswordIcon(false)
-                .fontSize(12)
-                .fontColor(this.p().fgMain)
-                .placeholderColor(this.p().placeholder)
-                .placeholderFont({ size: 12 })
-                .backgroundColor(Color.Transparent)
-                .layoutWeight(1)
-                .height('100%')
-                .onChange((v: string) => {
-                  this.unlockPwd = v;
-                })
-              SymbolGlyph(this.showPwd ? $r('sys.symbol.eye_slash') : $r('sys.symbol.eye'))
-                .fontSize(17)
-                .fontColor([this.p().fgMain])
-                .opacity(0.5)
-                .padding({ left: 6, right: 4 })
-                .onClick(() => {
-                  this.showPwd = !this.showPwd;
-                })
+            .margin({ top: 24, bottom: 26 })
+
+            // Minimalist Floating Vault Card
+            Column({ space: 0 }) {
+              if (this.unlockMode === 'biometric' && this.hasBiometric()) {
+                Column({ space: 0 }) {
+                  Column({ space: 14 }) {
+                    Stack() {
+                      Stack()
+                        .width(90)
+                        .height(90)
+                        .borderRadius(45)
+                        .backgroundColor(this.isDark() ? '#146366F1' : '#0D4F46E5')
+                      Stack() {
+                        Image(
+                          vaultStore.bioFaceOn
+                            ? $r('app.media.ic_face_unlock')
+                            : $r('app.media.ic_fingerprint_unlock')
+                        )
+                          .width(34)
+                          .height(34)
+                          .fillColor(this.p().brand)
+                          .objectFit(ImageFit.Contain)
+                          .translate({ y: vaultStore.bioFaceOn ? (this.scanOn ? 3 : -3) : 0 })
+                          .opacity(vaultStore.bioFaceOn ? (this.scanOn ? 1.0 : 0.72) : 1.0)
+                          .animation(
+                            vaultStore.bioFaceOn
+                              ? {
+                                  duration: 1500,
+                                  curve: Curve.EaseInOut,
+                                  iterations: -1,
+                                  playMode: PlayMode.Alternate,
+                                }
+                              : undefined
+                          )
+                          .onAppear(() => {
+                            this.scanOn = true;
+                          })
+                      }
+                      .width(74)
+                      .height(74)
+                      .borderRadius(37)
+                      .backgroundColor(this.p().brandSoft)
+                    }
+                    .width(90)
+                    .height(90)
+
+                    Column({ space: 5 }) {
+                      Text(this.bioAuthenticating ? t('正在验证...') : this.biometricPrimaryLabel())
+                        .fontSize(15)
+                        .fontWeight(600)
+                        .fontColor(this.p().brand)
+                      Text(this.biometricSubLabel())
+                        .fontSize(11.5)
+                        .fontColor(this.p().fgSub)
+                        .opacity(0.8)
+                    }
+
+                    if (this.bioError.length > 0) {
+                      Text(this.bioError)
+                        .fontSize(11.5)
+                        .fontWeight(FontWeight.Medium)
+                        .fontColor(this.p().danger)
+                        .padding({ left: 12, right: 12, top: 5, bottom: 5 })
+                        .borderRadius(999)
+                        .backgroundColor(this.p().dangerSoft)
+                        .textAlign(TextAlign.Center)
+                    }
+                  }
+                  .width('100%')
+                  .padding({ top: 14, bottom: 10 })
+                  .onClick(() => {
+                    this.runBiometric(false);
+                  })
+
+                  Row({ space: 10 }) {
+                    if (this.hasGesture()) {
+                      this.SwitchPill(t('手势密码'), () => {
+                        this.bioError = '';
+                        this.unlockMode = 'gesture';
+                      })
+                    }
+                    this.SwitchPill(t('主密码'), () => {
+                      this.bioError = '';
+                      this.unlockMode = 'password';
+                    })
+                  }
+                  .margin({ top: 16 })
+                }
+                .width('100%')
+                .alignItems(HorizontalAlign.Center)
+                .transition(TransitionEffect.OPACITY.animation({ duration: 200, curve: Curve.EaseOut }))
+              } else if (this.unlockMode === 'gesture' && this.hasGesture()) {
+                Column({ space: 0 }) {
+                  GesturePad({
+                    onPatternComplete: async (pat: string) => {
+                      const patternMatched = vaultStore.verifyGesturePattern(pat);
+                      const ok = await vaultStore.unlockWithGesture(pat);
+                      if (ok) {
+                        this.gestureFails = 0;
+                      } else if (patternMatched) {
+                        // Pattern matched but HUKS key unwrap failed: switch directly to master password
+                        this.gestureFails = 0;
+                        this.unlockMode = 'password';
+                      } else {
+                        this.gestureFails += 1;
+                        if (this.gestureFails >= 5) {
+                          this.gestureFails = 0;
+                          this.unlockMode = 'password';
+                          vaultStore.showToast(t('手势连续错误过多，请使用主密码解锁'), true);
+                        }
+                      }
+                    },
+                  })
+                  Row({ space: 10 }) {
+                    if (this.hasBiometric()) {
+                      this.SwitchPill(this.biometricShortLabel(), () => {
+                        this.unlockMode = 'biometric';
+                        this.runBiometric(false);
+                      })
+                    }
+                    this.SwitchPill(t('主密码'), () => {
+                      this.unlockMode = 'password';
+                    })
+                  }
+                  .margin({ top: 16 })
+                }
+                .width('100%')
+                .alignItems(HorizontalAlign.Center)
+                .transition(TransitionEffect.OPACITY.animation({ duration: 200, curve: Curve.EaseOut }))
+              } else {
+                Column({ space: 12 }) {
+                  Row({ space: 10 }) {
+                    SymbolGlyph($r('sys.symbol.key'))
+                      .fontSize(17)
+                      .fontColor([
+                        this.pwdError.length > 0
+                          ? this.p().danger
+                          : (this.unlockPwd.length > 0 ? this.p().brand : this.p().fgMain),
+                      ])
+                      .opacity(this.pwdError.length > 0 || this.unlockPwd.length > 0 ? 0.92 : 0.38)
+                    TextInput({ placeholder: t('输入主密码'), text: this.unlockPwd })
+                      .type(this.showPwd ? InputType.Normal : InputType.Password)
+                      .showPasswordIcon(false)
+                      .enterKeyType(EnterKeyType.Go)
+                      .fontSize(15)
+                      .fontColor(this.p().fgMain)
+                      .placeholderColor(this.p().placeholder)
+                      .placeholderFont({ size: 15 })
+                      .padding({ left: 0, right: 0 })
+                      .backgroundColor(Color.Transparent)
+                      .layoutWeight(1)
+                      .height('100%')
+                      .onChange((v: string) => {
+                        this.unlockPwd = v;
+                        if (this.pwdError.length > 0) {
+                          this.pwdError = '';
+                        }
+                      })
+                      .onSubmit(() => {
+                        this.submitMasterPassword();
+                      })
+                    SymbolGlyph(this.showPwd ? $r('sys.symbol.eye_slash') : $r('sys.symbol.eye'))
+                      .fontSize(18)
+                      .fontColor([this.p().fgMain])
+                      .opacity(0.45)
+                      .padding({ left: 6, right: 2 })
+                      .onClick(() => {
+                        this.showPwd = !this.showPwd;
+                      })
+                  }
+                  .width('100%')
+                  .height(50)
+                  .padding({ left: 14, right: 12 })
+                  .borderRadius(14)
+                  .backgroundColor(this.p().bgSub)
+                  .border({
+                    width: 1.5,
+                    color: this.pwdError.length > 0
+                      ? this.p().danger
+                      : (this.unlockPwd.length > 0 ? this.p().brand : Color.Transparent),
+                  })
+                  .translate({ x: this.shakeX })
+                  .animation({ duration: 50, curve: Curve.EaseInOut })
+
+                  if (this.pwdError.length > 0) {
+                    Text(this.pwdError)
+                      .fontSize(12)
+                      .fontWeight(FontWeight.Medium)
+                      .fontColor(this.p().danger)
+                      .width('100%')
+                      .padding({ left: 4 })
+                  }
+
+                  Row({ space: 8 }) {
+                    if (this.unlocking) {
+                      LoadingProgress()
+                        .width(18)
+                        .height(18)
+                        .color('#FFFFFF')
+                    }
+                    Text(this.unlocking ? t('处理中...') : t('解锁'))
+                      .fontSize(15)
+                      .fontWeight(600)
+                      .fontColor(!this.unlocking && this.unlockPwd.length > 0 ? '#FFFFFF' : (this.unlocking ? '#FFFFFF' : this.softBtnFg()))
+                  }
+                  .justifyContent(FlexAlign.Center)
+                  .width('100%')
+                  .height(50)
+                  .borderRadius(14)
+                  .backgroundColor(this.unlockPwd.length > 0 ? Color.Transparent : this.softBtnBg())
+                  .linearGradient(
+                    this.unlockPwd.length > 0
+                      ? {
+                          angle: 135,
+                          colors: [['#4F46E5', 0.0], ['#7C3AED', 1.0]],
+                        }
+                      : undefined
+                  )
+                  .shadow(
+                    this.unlockPwd.length > 0
+                      ? { radius: 18, color: '#454F46E5', offsetX: 0, offsetY: 8 }
+                      : undefined
+                  )
+                  .enabled(!this.unlocking && this.unlockPwd.length > 0)
+                  .onClick(() => {
+                    this.submitMasterPassword();
+                  })
+
+                  if (this.hasBiometric() || this.hasGesture()) {
+                    Row({ space: 10 }) {
+                      if (this.hasBiometric()) {
+                        this.SwitchPill(this.biometricShortLabel(), () => {
+                          this.unlockMode = 'biometric';
+                          this.runBiometric(false);
+                        })
+                      }
+                      if (this.hasGesture()) {
+                        this.SwitchPill(t('手势密码'), () => {
+                          this.unlockMode = 'gesture';
+                        })
+                      }
+                    }
+                    .margin({ top: 6 })
+                  }
+                }
+                .width('100%')
+                .alignItems(HorizontalAlign.Center)
+                .transition(TransitionEffect.OPACITY.animation({ duration: 200, curve: Curve.EaseOut }))
+              }
             }
             .width('100%')
-            .height(44)
-            .padding({ left: 14, right: 10 })
-            .borderRadius(12)
+            .padding(20)
+            .borderRadius(24)
             .backgroundColor(this.p().bgCard)
-            .border({ width: 1, color: this.p().border })
-
-            Button(this.unlocking ? t('处理中...') : t('解锁'))
-              .width('100%')
-              .height(46)
-              .borderRadius(16)
-              .fontSize(14)
-              .fontWeight(FontWeight.Medium)
-              .backgroundColor(this.p().brand)
-              .fontColor('#FFFFFF')
-              .enabled(!this.unlocking)
-              .onClick(async () => {
-                this.unlocking = true;
-                try {
-                  const ok = await vaultStore.unlockWithPassword(this.unlockPwd);
-                  if (ok) {
-                    this.unlockPwd = '';
-                  }
-                } finally {
-                  this.unlocking = false;
-                }
-              })
-
-            if (vaultStore.bioFaceOn || vaultStore.bioFingerOn) {
-              Button(vaultStore.bioFaceOn ? t('面容识别解锁') : t('指纹识别解锁'))
-                .width('100%')
-                .height(44)
-                .borderRadius(16)
-                .fontSize(13)
-                .fontWeight(FontWeight.Medium)
-                .backgroundColor(this.p().bgCard)
-                .fontColor(this.p().fgMain)
-                .border({ width: 1, color: this.p().border })
-                .onClick(() => {
-                  this.runBiometric();
-                })
-            }
-
-            if (vaultStore.gestureOn) {
-              Text(t('改用手势密码解锁'))
-                .fontSize(13)
-                .fontWeight(FontWeight.Medium)
-                .fontColor(this.p().brand)
-                .margin({ top: 4 })
-                .onClick(() => {
-                  this.forcePwdUnlock = false;
-                })
-            }
+            .border({
+              width: 1,
+              color: this.isDark() ? '#1AFFFFFF' : '#0F0F172A',
+            })
+            .shadow({
+              radius: this.isDark() ? 36 : 30,
+              color: this.isDark() ? '#80000000' : '#140F172A',
+              offsetX: 0,
+              offsetY: 12,
+            })
+            .alignItems(HorizontalAlign.Center)
           }
-          .padding({ left: 24, right: 24 })
-        }
+          .width('100%')
+          .padding({ left: 22, right: 22 })
+          .alignItems(HorizontalAlign.Center)
 
-        Text(t('本地数据已加密保护'))
-          .fontSize(11)
-          .fontColor(this.p().fgMain)
-          .opacity(0.45)
-          .margin({ bottom: 24 })
+          Blank().layoutWeight(5)
+
+          Row({ space: 5 }) {
+            SymbolGlyph($r('sys.symbol.checkmark_shield'))
+              .fontSize(12)
+              .fontColor([this.p().fgSub])
+              .opacity(0.65)
+            Text(t('本地数据已加密保护'))
+              .fontSize(11)
+              .fontColor(this.p().fgSub)
+              .opacity(0.7)
+          }
+          .padding({ left: 12, right: 12, top: 6, bottom: 6 })
+          .borderRadius(999)
+          .backgroundColor(this.pillBg())
+          .margin({ top: 24, bottom: SecurityService.sheetBottomPad(18) })
+        }
+        .width('100%')
+        .constraintSize({ minHeight: '100%' })
+        .alignItems(HorizontalAlign.Center)
       }
       .width('100%')
-      .constraintSize({ minHeight: '100%' })
-      .justifyContent(FlexAlign.SpaceBetween)
+      .height('100%')
+      .align(Alignment.TopStart)
+      .scrollBar(BarState.Off)
     }
     .width('100%')
     .height('100%')
     .layoutWeight(1)
-    .scrollBar(BarState.Off)
+    .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM])
   }
 }
 
 @ComponentV2
 export struct GestureSetupSheet {
   @Param onClose: () => void = () => {};
+  @Local isEditMode: boolean = false;
+  @Local verifiedOld: boolean = false;
+  @Local useMasterPwd: boolean = false;
+  @Local pwdInput: string = '';
+  @Local showPwd: boolean = false;
+  @Local verifyingPwd: boolean = false;
   @Local firstDraw: string = '';
+
+  aboutToAppear(): void {
+    this.isEditMode = vaultStore.gestureOn && vaultStore.gesturePattern.length >= 4;
+    this.verifiedOld = !this.isEditMode;
+    this.useMasterPwd = false;
+    this.pwdInput = '';
+    this.firstDraw = '';
+  }
 
   private p(): ThemePalette {
     return getPalette(vaultStore.theme);
   }
 
+  private promptTitle(): string {
+    if (!this.verifiedOld) {
+      return t('请绘制原手势密码');
+    }
+    if (this.firstDraw.length > 0) {
+      return t('请再绘制一次以确认');
+    }
+    return this.isEditMode ? t('绘制新解锁图案（至少 4 个点）') : t('绘制解锁图案（至少 4 个点）');
+  }
+
   build() {
     Column() {
-      Row() {
-        Text(t('取消'))
-          .fontSize(14)
-          .fontWeight(FontWeight.Medium)
-          .fontColor(this.p().fgMain)
-          .opacity(0.6)
-          .onClick(() => {
-            this.onClose();
-          })
-        Text(t('手势密码'))
+      Stack({ alignContent: Alignment.Center }) {
+        Text(this.isEditMode ? t('修改手势密码') : t('设置手势密码'))
           .fontSize(15)
           .fontWeight(FontWeight.Bold)
           .fontColor(this.p().fgMain)
-        Text('').width(40)
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+          .padding({ left: 60, right: 60 })
+
+        Row() {
+          Text(t('取消'))
+            .fontSize(14)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.p().fgMain)
+            .opacity(0.6)
+            .onClick(() => {
+              this.onClose();
+            })
+        }
+        .width('100%')
+        .justifyContent(FlexAlign.Start)
+        .alignItems(VerticalAlign.Center)
       }
       .width('100%')
       .height(44)
       .padding({ left: 16, right: 16 })
-      .justifyContent(FlexAlign.SpaceBetween)
       .border({ width: { bottom: 0.5 }, color: this.p().divider })
 
-      Column({ space: 18 }) {
-        Text(
-          this.firstDraw.length > 0
-            ? t('请再绘制一次以确认')
-            : t('绘制解锁图案（至少 4 个点）')
-        )
-          .fontSize(14)
-          .fontWeight(FontWeight.Medium)
-          .fontColor(this.p().fgMain)
+      if (!this.verifiedOld && this.useMasterPwd) {
+        Column({ space: 16 }) {
+          Text(t('验证主密码以修改手势密码'))
+            .fontSize(14)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.p().fgMain)
 
-        GesturePad({
-          onPatternComplete: (pat: string) => {
-            if (pat.length < 4) {
-              vaultStore.showToast(t('至少连接 4 个点'), true);
-              return;
-            }
-            if (this.firstDraw.length === 0) {
-              this.firstDraw = pat;
-            } else if (pat !== this.firstDraw) {
-              this.firstDraw = '';
-              vaultStore.showToast(t('两次绘制不一致'), true);
-            } else {
-              vaultStore.gesturePattern = pat;
-              vaultStore.gestureOn = true;
-              vaultStore.saveMeta();
-              this.firstDraw = '';
-              this.onClose();
-              vaultStore.showToast(t('手势密码已设置'));
-            }
-          },
-        })
+          Row({ space: 8 }) {
+            TextInput({ text: this.pwdInput, placeholder: t('输入当前主密码') })
+              .type(this.showPwd ? InputType.Normal : InputType.Password)
+              .showPasswordIcon(false)
+              .layoutWeight(1)
+              .height(42)
+              .fontSize(14)
+              .fontColor(this.p().fgMain)
+              .placeholderColor(this.p().fgSub)
+              .backgroundColor(Color.Transparent)
+              .padding({ left: 0, right: 0 })
+              .onChange((v: string) => {
+                this.pwdInput = v;
+              })
 
-        if (vaultStore.gestureOn) {
-          Button(t('关闭手势密码'))
+            SymbolGlyph(this.showPwd ? $r('sys.symbol.eye_slash') : $r('sys.symbol.eye'))
+              .fontSize(17)
+              .fontColor([this.p().fgMain])
+              .opacity(0.5)
+              .padding({ left: 6, right: 4 })
+              .onClick(() => {
+                this.showPwd = !this.showPwd;
+              })
+          }
+          .width('100%')
+          .height(46)
+          .padding({ left: 14, right: 12 })
+          .borderRadius(12)
+          .backgroundColor(this.p().bgCard)
+          .border({ width: 1, color: this.p().border })
+
+          Button(this.verifyingPwd ? t('处理中...') : t('验证'))
             .width('100%')
-            .height(42)
+            .height(44)
             .borderRadius(12)
+            .fontSize(14)
+            .fontWeight(FontWeight.Medium)
+            .backgroundColor(this.p().brand)
+            .fontColor('#FFFFFF')
+            .enabled(!this.verifyingPwd)
+            .onClick(async () => {
+              if (this.pwdInput.length === 0) {
+                vaultStore.showToast(t('请输入当前主密码'), true);
+                return;
+              }
+              this.verifyingPwd = true;
+              try {
+                const ok = await vaultStore.verifyMasterPassword(this.pwdInput);
+                if (!ok) {
+                  vaultStore.showToast(t('主密码不正确'), true);
+                  return;
+                }
+                this.pwdInput = '';
+                this.useMasterPwd = false;
+                this.verifiedOld = true;
+              } finally {
+                this.verifyingPwd = false;
+              }
+            })
+
+          Text(t('返回绘制原手势'))
             .fontSize(13)
             .fontWeight(FontWeight.Medium)
-            .backgroundColor(this.p().dangerSoft)
-            .fontColor(this.p().danger)
+            .fontColor(this.p().brand)
+            .padding({ top: 4, bottom: 4 })
             .onClick(() => {
-              vaultStore.gestureOn = false;
-              vaultStore.gesturePattern = '';
-              vaultStore.saveMeta();
-              this.onClose();
-              vaultStore.showToast(t('已关闭手势密码'));
+              this.useMasterPwd = false;
+              this.pwdInput = '';
             })
         }
+        .padding({ left: 24, right: 24, top: 24, bottom: 16 })
+        .width('100%')
+      } else {
+        Column({ space: 18 }) {
+          Text(this.promptTitle())
+            .fontSize(14)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.p().fgMain)
+
+          GesturePad({
+            onPatternComplete: (pat: string) => {
+              if (!this.verifiedOld) {
+                if (vaultStore.verifyGesturePattern(pat)) {
+                  this.verifiedOld = true;
+                } else {
+                  vaultStore.showToast(t('原手势密码不正确，请重试'), true);
+                }
+                return;
+              }
+              if (pat.length < 4) {
+                vaultStore.showToast(t('至少连接 4 个点'), true);
+                return;
+              }
+              if (this.firstDraw.length === 0) {
+                if (this.isEditMode && vaultStore.verifyGesturePattern(pat)) {
+                  vaultStore.showToast(t('新图案不能与原手势密码相同'), true);
+                  return;
+                }
+                this.firstDraw = pat;
+              } else if (pat !== this.firstDraw) {
+                this.firstDraw = '';
+                vaultStore.showToast(t('两次绘制不一致'), true);
+              } else {
+                vaultStore.setGesturePattern(pat);
+                vaultStore.gestureOn = true;
+                vaultStore.saveMeta();
+                this.firstDraw = '';
+                this.onClose();
+                vaultStore.showToast(this.isEditMode ? t('手势密码已更新') : t('手势密码已设置'));
+              }
+            },
+          })
+
+          if (!this.verifiedOld) {
+            Text(t('忘记手势密码？使用主密码验证'))
+              .fontSize(13)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.p().brand)
+              .padding({ top: 2, bottom: 4 })
+              .onClick(() => {
+                this.useMasterPwd = true;
+              })
+          }
+        }
+        .padding(24)
+        .width('100%')
       }
-      .padding(24)
-      .width('100%')
     }
     .width('100%')
     .backgroundColor(this.p().bgPage)

@@ -2,16 +2,19 @@ import { common } from '@kit.AbilityKit';
 import { t, tf } from '../i18n/AppI18n';
 import {
   ConfirmDialogRequest,
+  evaluatePasswordStrength,
   ImportSourceKey,
   ImportStep,
   ImportStrategy,
+  StandaloneTotp,
   VaultItem,
   WebDavPreset,
   WebDavPresetKey
 } from '../models/VaultModels';
 import { SecurityService } from '../services/SecurityService';
 import { normalizeWebDavUrlPreview, vaultStore } from '../state/VaultStore';
-import { getPalette, ThemePalette } from './UiTheme';
+import { GesturePad } from './GesturePad';
+import { getPalette, sheetScrollMaxHeight, ThemePalette } from './UiTheme';
 
 const WEBDAV_PRESETS: WebDavPreset[] = [
   {
@@ -73,32 +76,71 @@ export struct WebDavSheet {
     return WEBDAV_PRESETS[0];
   }
 
+  private isUntouchedPresetUrl(url: string): boolean {
+    const trimmed = url.trim();
+    if (trimmed.length === 0) {
+      return true;
+    }
+    for (let i = 0; i < WEBDAV_PRESETS.length; i++) {
+      if (trimmed === WEBDAV_PRESETS[i].placeholder) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private selectPreset(pr: WebDavPreset): void {
+    this.preset = pr.key;
+    if (this.isUntouchedPresetUrl(this.wdUrl)) {
+      this.wdUrl = pr.key === 'jianguoyun' ? pr.placeholder : '';
+    }
+  }
+
+  private hasUnsavedChanges(): boolean {
+    if (!vaultStore.webdavConfigured) {
+      return false;
+    }
+    if (this.wdPass.length > 0) {
+      return true;
+    }
+    const norm = normalizeWebDavUrlPreview(this.wdUrl);
+    return norm !== vaultStore.webdavUrl || this.wdUser.trim() !== vaultStore.webdavUser;
+  }
+
   build() {
     Column() {
       // Header
-      Row() {
-        Text(t('关闭'))
-          .fontSize(14)
-          .fontWeight(FontWeight.Medium)
-          .fontColor(this.p().fgMain)
-          .opacity(0.6)
-          .onClick(() => {
-            this.onClose();
-          })
+      Stack({ alignContent: Alignment.Center }) {
         Text(this.isOnboardingRestore ? t('从 WebDAV 云端恢复') : t('WebDAV 同步'))
           .fontSize(15)
           .fontWeight(FontWeight.Bold)
           .fontColor(this.p().fgMain)
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+          .padding({ left: 60, right: 60 })
+
         Row() {
-          if (vaultStore.webdavConfigured) {
-            Circle({ width: 8, height: 8 }).fill(this.p().success)
-          }
-        }.width(36).justifyContent(FlexAlign.End)
+          Text(t('关闭'))
+            .fontSize(14)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.p().fgMain)
+            .opacity(0.6)
+            .onClick(() => {
+              this.onClose();
+            })
+          Row() {
+            if (vaultStore.webdavConfigured) {
+              Circle({ width: 8, height: 8 }).fill(this.p().success)
+            }
+          }.width(36).justifyContent(FlexAlign.End)
+        }
+        .width('100%')
+        .justifyContent(FlexAlign.SpaceBetween)
+        .alignItems(VerticalAlign.Center)
       }
       .width('100%')
       .height(44)
       .padding({ left: 16, right: 16 })
-      .justifyContent(FlexAlign.SpaceBetween)
       .border({ width: { bottom: 0.5 }, color: this.p().divider })
 
       Scroll() {
@@ -134,7 +176,7 @@ export struct WebDavSheet {
                   Row({ space: 6 }) {
                     Column({ space: 2 }) {
                       Text(t('锁匣本机加密')).fontSize(11).fontWeight(FontWeight.Bold).fontColor(this.p().fgMain)
-                      Text(t('高强度本地加密')).fontSize(10).fontColor(this.p().brand)
+                      Text(t('仅你掌握主密码')).fontSize(10).fontColor(this.p().brand)
                     }
                     .layoutWeight(1)
                     .padding(8)
@@ -230,13 +272,13 @@ export struct WebDavSheet {
                     color: this.preset === pr.key ? this.p().brand : this.p().border,
                   })
                   .onClick(() => {
-                    this.preset = pr.key;
+                    this.selectPreset(pr);
                   })
               })
             }.width('100%')
 
             Text(t(this.currentPreset().tip))
-              .fontSize(11)
+              .fontSize(12)
               .fontColor(this.p().fgMain)
               .opacity(0.6)
               .padding({ left: 4, right: 4 })
@@ -245,20 +287,21 @@ export struct WebDavSheet {
 
           // Server URL
           Column({ space: 6 }) {
-            Text(t('服务器地址 *')).fontSize(11).fontColor(this.p().fgMain).opacity(0.6).padding({ left: 4 }).width('100%')
+            Text(t('服务器地址 *')).fontSize(12).fontColor(this.p().fgMain).opacity(0.6).padding({ left: 4 }).width('100%')
             Row() {
               TextInput({ placeholder: this.currentPreset().placeholder, text: this.wdUrl })
-                .fontSize(12)
+                .fontSize(14)
                 .fontColor(this.p().fgMain)
                 .placeholderColor(this.p().placeholder)
-                .placeholderFont({ size: 12 })
+                .placeholderFont({ size: 14 })
+                .padding({ left: 0, right: 0 })
                 .backgroundColor(Color.Transparent)
                 .width('100%')
                 .height('100%')
                 .onChange((v: string) => {
                   this.wdUrl = v;
                 })
-            }.width('100%').height(40).padding({ left: 12, right: 12 }).borderRadius(12)
+            }.width('100%').height(46).padding({ left: 14, right: 14 }).borderRadius(12)
               .backgroundColor(this.p().bgCard).border({ width: 1, color: this.p().border })
 
             if (normalizeWebDavUrlPreview(this.wdUrl).length > 0) {
@@ -276,26 +319,27 @@ export struct WebDavSheet {
 
           // Username
           Column({ space: 6 }) {
-            Text(t('账号 *')).fontSize(11).fontColor(this.p().fgMain).opacity(0.6).padding({ left: 4 }).width('100%')
+            Text(t('账号 *')).fontSize(12).fontColor(this.p().fgMain).opacity(0.6).padding({ left: 4 }).width('100%')
             Row() {
               TextInput({ placeholder: t('输入网盘 / NAS 用户名或邮箱'), text: this.wdUser })
-                .fontSize(12)
+                .fontSize(14)
                 .fontColor(this.p().fgMain)
                 .placeholderColor(this.p().placeholder)
-                .placeholderFont({ size: 12 })
+                .placeholderFont({ size: 14 })
+                .padding({ left: 0, right: 0 })
                 .backgroundColor(Color.Transparent)
                 .width('100%')
                 .height('100%')
                 .onChange((v: string) => {
                   this.wdUser = v;
                 })
-            }.width('100%').height(40).padding({ left: 12, right: 12 }).borderRadius(12)
+            }.width('100%').height(46).padding({ left: 14, right: 14 }).borderRadius(12)
               .backgroundColor(this.p().bgCard).border({ width: 1, color: this.p().border })
           }
 
           // Password with eye
           Column({ space: 6 }) {
-            Text(t('应用专用密码 / 授权码 *')).fontSize(11).fontColor(this.p().fgMain).opacity(0.6).padding({ left: 4 }).width('100%')
+            Text(t('应用专用密码 / 授权码 *')).fontSize(12).fontColor(this.p().fgMain).opacity(0.6).padding({ left: 4 }).width('100%')
             Row({ space: 6 }) {
               TextInput({
                 placeholder:
@@ -306,10 +350,11 @@ export struct WebDavSheet {
               })
                 .type(this.showPass ? InputType.Normal : InputType.Password)
                 .showPasswordIcon(false)
-                .fontSize(12)
+                .fontSize(14)
                 .fontColor(this.p().fgMain)
                 .placeholderColor(this.p().placeholder)
-                .placeholderFont({ size: 12 })
+                .placeholderFont({ size: 14 })
+                .padding({ left: 0, right: 0 })
                 .backgroundColor(Color.Transparent)
                 .layoutWeight(1)
                 .height('100%')
@@ -324,7 +369,7 @@ export struct WebDavSheet {
                 .onClick(() => {
                   this.showPass = !this.showPass;
                 })
-            }.width('100%').height(40).padding({ left: 12, right: 10 }).borderRadius(12)
+            }.width('100%').height(46).padding({ left: 14, right: 12 }).borderRadius(12)
               .backgroundColor(this.p().bgCard).border({ width: 1, color: this.p().border })
           }
 
@@ -342,9 +387,7 @@ export struct WebDavSheet {
               Toggle({ type: ToggleType.Switch, isOn: vaultStore.webdavAutoSync })
                 .selectedColor(this.p().brand)
                 .onChange((on: boolean) => {
-                  vaultStore.webdavAutoSync = on;
-                  vaultStore.saveMeta();
-                  vaultStore.showToast(on ? t('已开启自动同步') : t('已关闭自动同步'));
+                  vaultStore.setWebDavAutoSync(on);
                 })
             }
             .width('100%')
@@ -379,23 +422,24 @@ export struct WebDavSheet {
 
           // Action buttons
           Row({ space: 10 }) {
-            Button(t('测试连接'))
+            Button(this.testing ? t('测试中...') : t('测试连接'), { type: ButtonType.Normal })
               .layoutWeight(1)
               .height(44)
-              .borderRadius(14)
               .fontSize(13)
               .fontWeight(FontWeight.Medium)
               .backgroundColor(this.p().bgCard)
               .fontColor(this.p().fgMain)
-              .border({ width: 1, color: this.p().border })
-              .enabled(!this.testing)
+              .border({ width: 1, color: this.p().border, radius: 14 })
+              .borderRadius(14)
+              .opacity(this.testing || vaultStore.webdavSyncing ? 0.55 : 1)
+              .enabled(!this.testing && !vaultStore.webdavSyncing)
               .onClick(async () => {
                 this.testing = true;
                 await vaultStore.testWebDavConnection(this.wdUrl, this.wdUser, this.wdPass);
                 this.testing = false;
               })
 
-            Button(this.isOnboardingRestore ? t('下载并恢复') : t('保存配置'))
+            Button(this.isOnboardingRestore ? t('下载并恢复') : t('保存配置'), { type: ButtonType.Normal })
               .layoutWeight(1)
               .height(44)
               .borderRadius(14)
@@ -403,6 +447,8 @@ export struct WebDavSheet {
               .fontWeight(FontWeight.Medium)
               .backgroundColor(this.p().brand)
               .fontColor('#FFFFFF')
+              .opacity(this.testing || vaultStore.webdavSyncing ? 0.55 : 1)
+              .enabled(!this.testing && !vaultStore.webdavSyncing)
               .onClick(async () => {
                 if (this.isOnboardingRestore) {
                   const ok = await vaultStore.restoreFromWebDavOnboarding(
@@ -426,44 +472,55 @@ export struct WebDavSheet {
           }.width('100%')
 
           if (!this.isOnboardingRestore) {
-            Button(vaultStore.webdavSyncing ? t('同步中...') : t('立即同步'))
-              .width('100%')
-              .height(44)
-              .borderRadius(14)
-              .fontSize(13)
-              .fontWeight(FontWeight.Medium)
-              .backgroundColor(vaultStore.webdavConfigured ? this.p().brandSoft : this.p().bgCard)
-              .fontColor(vaultStore.webdavConfigured ? this.p().brand : this.p().fgSub)
-              .border({
-                width: 1,
-                color: vaultStore.webdavConfigured ? this.p().brand : this.p().border,
-              })
-              .enabled(!vaultStore.webdavSyncing)
-              .onClick(async () => {
-                await vaultStore.syncWebDav(true);
-                if (vaultStore.showRemotePwdPrompt || vaultStore.showWebDavConflict) {
-                  const needRemotePwd = vaultStore.showRemotePwdPrompt;
-                  const needConflict = vaultStore.showWebDavConflict;
-                  vaultStore.showRemotePwdPrompt = false;
-                  vaultStore.showWebDavConflict = false;
-                  this.onClose();
-                  setTimeout(() => {
-                    if (needRemotePwd) {
-                      vaultStore.showRemotePwdPrompt = true;
-                    } else if (needConflict) {
-                      vaultStore.showWebDavConflict = true;
-                    }
-                  }, 280);
-                }
-              })
+            Row({ space: 10 }) {
+              Button(vaultStore.webdavSyncing ? t('同步中...') : t('立即同步'), { type: ButtonType.Normal })
+                .layoutWeight(1)
+                .height(44)
+                .fontSize(13)
+                .fontWeight(FontWeight.Medium)
+                .backgroundColor(vaultStore.webdavConfigured ? this.p().brandSoft : this.p().bgCard)
+                .fontColor(vaultStore.webdavConfigured ? this.p().brand : this.p().fgSub)
+                .border(
+                  vaultStore.webdavConfigured
+                    ? { width: 0, radius: 14 }
+                    : { width: 1, color: this.p().border, radius: 14 }
+                )
+                .borderRadius(14)
+                .opacity(this.testing || vaultStore.webdavSyncing ? 0.55 : 1)
+                .enabled(!this.testing && !vaultStore.webdavSyncing)
+                .onClick(async () => {
+                  if (this.hasUnsavedChanges()) {
+                    vaultStore.showToast(t('配置有修改，请先保存配置'), true);
+                    return;
+                  }
+                  await vaultStore.syncWebDav(true);
+                  if (vaultStore.showRemotePwdPrompt || vaultStore.showWebDavConflict) {
+                    const needRemotePwd = vaultStore.showRemotePwdPrompt;
+                    const needConflict = vaultStore.showWebDavConflict;
+                    vaultStore.showRemotePwdPrompt = false;
+                    vaultStore.showWebDavConflict = false;
+                    this.onClose();
+                    setTimeout(() => {
+                      if (needRemotePwd) {
+                        vaultStore.showRemotePwdPrompt = true;
+                      } else if (needConflict) {
+                        vaultStore.showWebDavConflict = true;
+                      }
+                    }, 280);
+                  }
+                })
 
-            if (vaultStore.webdavConfigured) {
-              Row() {
-                Text(t('断开同步'))
-                  .fontSize(12)
+              if (vaultStore.webdavConfigured) {
+                Button(t('断开同步'), { type: ButtonType.Normal })
+                  .height(44)
+                  .padding({ left: 18, right: 18 })
+                  .borderRadius(14)
+                  .fontSize(13)
                   .fontWeight(FontWeight.Medium)
+                  .backgroundColor(this.p().dangerSoft)
                   .fontColor(this.p().danger)
-                  .padding({ top: 4, bottom: 4 })
+                  .opacity(this.testing || vaultStore.webdavSyncing ? 0.55 : 1)
+                  .enabled(!this.testing && !vaultStore.webdavSyncing)
                   .onClick(() => {
                     this.onRequestConfirm({
                       title: t('断开 WebDAV 同步？'),
@@ -479,16 +536,15 @@ export struct WebDavSheet {
                     });
                   })
               }
-              .width('100%')
-              .justifyContent(FlexAlign.End)
-              .padding({ right: 4 })
-            }
+            }.width('100%')
           }
         }
-        .padding(16)
+        .padding({ left: 16, right: 16, top: 16, bottom: 16 })
       }
+      .width('100%')
+      .constraintSize({ maxHeight: sheetScrollMaxHeight() })
+      .align(Alignment.TopStart)
       .scrollBar(BarState.Off)
-      .layoutWeight(1)
     }
     .width('100%')
     .backgroundColor(this.p().bgPage)
@@ -514,8 +570,21 @@ export struct ImportFlowSheet {
   @Local showObPwd2: boolean = false;
   @Local busy: boolean = false;
   @Local parsedItems: VaultItem[] = [];
+  @Local parsedTotps: StandaloneTotp[] = [];
+  private pickingGuard: boolean = false;
   @Local parsedFoldersCount: number = 0;
   @Local parsedTotpCount: number = 0;
+
+  aboutToDisappear(): void {
+    this.cleanupTempFile();
+  }
+
+  private cleanupTempFile(): void {
+    if (this.pickedTempPath.length > 0) {
+      SecurityService.deleteTempFile(this.pickedTempPath);
+      this.pickedTempPath = '';
+    }
+  }
 
   private p(): ThemePalette {
     return getPalette(vaultStore.theme);
@@ -525,41 +594,91 @@ export struct ImportFlowSheet {
     return !vaultStore.hasVault && this.decryptPwd.length < 8;
   }
 
+  private obStrengthText(): string {
+    if (this.onboardingPwd1.length === 0) {
+      return '';
+    }
+    const s = evaluatePasswordStrength(this.onboardingPwd1);
+    if (s === 'strong') {
+      return t('强度：高');
+    }
+    if (s === 'medium') {
+      return t('强度：中等');
+    }
+    return t('强度：偏弱');
+  }
+
+  private obStrengthColor(): string {
+    const s = evaluatePasswordStrength(this.onboardingPwd1);
+    if (s === 'strong') {
+      return this.p().success;
+    }
+    if (s === 'medium') {
+      return this.p().warn;
+    }
+    return this.p().danger;
+  }
+
+  private obMatchText(): string {
+    if (this.onboardingPwd2.length === 0) {
+      return '';
+    }
+    return this.onboardingPwd1 === this.onboardingPwd2 ? t('✓ 一致') : t('两次输入不一致');
+  }
+
+  private obMatchColor(): string {
+    return this.onboardingPwd1 === this.onboardingPwd2 ? this.p().success : this.p().danger;
+  }
+
   private async pickSource(src: ImportSourceKey): Promise<void> {
+    if (this.pickingGuard || this.busy) {
+      return;
+    }
+    this.pickingGuard = true;
     this.source = src;
     this.strategy = 'skip';
     this.decryptPwd = '';
     this.onboardingPwd1 = '';
     this.onboardingPwd2 = '';
-    const ctx = getContext(this) as common.UIAbilityContext;
-    let suffixes: string[] = ['.json'];
-    if (src === 'kdbx') {
-      suffixes = ['.kdbx'];
-    } else if (src === 'browser') {
-      suffixes = ['.csv', '.json'];
-    }
-    const tempPath = vaultStore.getTempPath(`import_tmp_${Date.now()}`);
-    const picked = await SecurityService.pickFileToTempPath(ctx, tempPath, suffixes);
-    if (!picked) {
-      return;
-    }
-    this.pickedFileName = picked.fileName;
-    this.pickedTempPath = picked.tempPath;
-    this.busy = true;
     try {
+      const ctx = getContext(this) as common.UIAbilityContext;
+      let suffixes: string[] = ['.json'];
+      if (src === 'kdbx') {
+        suffixes = ['.kdbx'];
+      } else if (src === 'browser') {
+        suffixes = ['.csv', '.json'];
+      }
+      const tempPath = vaultStore.getTempPath(`import_tmp_${Date.now()}`);
+      const picked = await SecurityService.pickFileToTempPath(ctx, tempPath, suffixes);
+      if (!picked) {
+        return;
+      }
+      this.cleanupTempFile();
+      this.pickedFileName = picked.fileName;
+      this.pickedTempPath = picked.tempPath;
+      this.busy = true;
       const res = await vaultStore.parseImportFile(src, picked.tempPath, '');
       this.badge = res.badge;
       if (res.needsPassword) {
         this.step = 'decrypt';
       } else {
+        this.cleanupTempFile();
+        const totps = res.standaloneTotps ?? [];
+        if (res.items.length === 0 && totps.length === 0) {
+          vaultStore.showToast(t('未在文件中识别到有效凭证'), true);
+          return;
+        }
         this.parsedItems = res.items;
+        this.parsedTotps = totps;
         this.parsedFoldersCount = res.folders.length;
         this.parsedTotpCount = res.totpCount;
         this.step = 'preview';
       }
-    } catch (e) {
-      vaultStore.showToast((e as Error).message, true);
+    } catch (_) {
+      this.cleanupTempFile();
+      vaultStore.showToast(t('文件解析失败，请确认文件格式正确'), true);
     } finally {
+      this.pickingGuard = false;
       this.busy = false;
     }
   }
@@ -572,28 +691,64 @@ export struct ImportFlowSheet {
     this.busy = true;
     try {
       const res = await vaultStore.parseImportFile(this.source, this.pickedTempPath, this.decryptPwd);
+      const totps = res.standaloneTotps ?? [];
+      if (res.items.length === 0 && totps.length === 0) {
+        vaultStore.showToast(t('未在文件中识别到有效凭证'), true);
+        return;
+      }
+      this.cleanupTempFile();
       this.badge = res.badge;
       this.parsedItems = res.items;
+      this.parsedTotps = totps;
       this.parsedFoldersCount = res.folders.length;
       this.parsedTotpCount = res.totpCount;
       this.step = 'preview';
       vaultStore.showToast(t('备份文件解密成功'));
     } catch (_) {
-      vaultStore.showToast(t('主密码不正确'), true);
+      vaultStore.showToast(t('解密失败，请检查文件密码'), true);
     } finally {
       this.busy = false;
     }
   }
 
+  private dedupKey(item: VaultItem): string {
+    const sub = (item.username && item.username.length > 0)
+      ? item.username
+      : (item.cardNumber && item.cardNumber.length > 0 ? item.cardNumber : '');
+    return `${item.title}|${sub}`;
+  }
+
   private isDuplicate(item: VaultItem): boolean {
-    const key = `${item.title}|${item.username ?? item.cardNumber ?? ''}`;
+    const key = this.dedupKey(item);
     for (let i = 0; i < vaultStore.items.length; i++) {
       const cur = vaultStore.items[i];
-      if (!cur.deletedAt && `${cur.title}|${cur.username ?? cur.cardNumber ?? ''}` === key) {
+      if (!cur.deletedAt && this.dedupKey(cur) === key) {
         return true;
       }
     }
     return false;
+  }
+
+  private newTotpCount(): number {
+    if (this.parsedTotps.length === 0) {
+      return 0;
+    }
+    const existing: Set<string> = new Set<string>(
+      vaultStore.standaloneTotps.map((tp: StandaloneTotp) => tp.secret.trim().toUpperCase())
+    );
+    let c = 0;
+    for (let i = 0; i < this.parsedTotps.length; i++) {
+      const sec = this.parsedTotps[i].secret.trim().toUpperCase();
+      if (sec.length > 0 && !existing.has(sec)) {
+        existing.add(sec);
+        c += 1;
+      }
+    }
+    return c;
+  }
+
+  private isNoOpSkip(): boolean {
+    return this.strategy === 'skip' && this.finalImportCount() === 0 && this.newTotpCount() === 0;
   }
 
   private dupCount(): number {
@@ -626,8 +781,9 @@ export struct ImportFlowSheet {
   private async executeConfirmedImport(strategy: ImportStrategy, masterPwd: string): Promise<void> {
     this.busy = true;
     try {
-      const added = await vaultStore.executeImport(this.parsedItems, strategy, masterPwd);
+      const added = await vaultStore.executeImport(this.parsedItems, strategy, masterPwd, this.parsedTotps);
       if (added >= 0) {
+        this.cleanupTempFile();
         this.onClose();
       }
     } finally {
@@ -637,6 +793,10 @@ export struct ImportFlowSheet {
 
   private confirmAndImport(): void {
     if (this.busy) {
+      return;
+    }
+    if (this.isNoOpSkip()) {
+      vaultStore.showToast(t('所有条目均已存在，无需重复导入'), true);
       return;
     }
     const needPwd = this.needsOnboardingMasterPwd();
@@ -718,6 +878,10 @@ export struct ImportFlowSheet {
     }
     .width('100%')
     .padding({ left: 16, right: 16, top: 12, bottom: 12 })
+    .stateStyles({
+      normal: { .backgroundColor(Color.Transparent) },
+      pressed: { .backgroundColor(this.p().bgSub) },
+    })
     .onClick(() => {
       this.strategy = key;
     })
@@ -726,34 +890,7 @@ export struct ImportFlowSheet {
   build() {
     Column() {
       // Header
-      Row() {
-        if (this.step === 'pick') {
-          Text(t('关闭'))
-            .fontSize(14)
-            .fontWeight(FontWeight.Medium)
-            .fontColor(this.p().fgMain)
-            .opacity(0.6)
-            .onClick(() => {
-              this.onClose();
-            })
-        } else {
-          Row() {
-            SymbolGlyph($r('sys.symbol.chevron_left'))
-              .fontSize(16)
-              .fontColor([this.p().fgMain])
-              .opacity(0.8)
-          }
-          .width(32)
-          .height(32)
-          .borderRadius(16)
-          .backgroundColor(this.p().bgSub)
-          .border({ width: 0.8, color: this.p().border })
-          .justifyContent(FlexAlign.Center)
-          .alignItems(VerticalAlign.Center)
-          .onClick(() => {
-            this.step = 'pick';
-          })
-        }
+      Stack({ alignContent: Alignment.Center }) {
         Text(
           this.step === 'pick'
             ? t('导入凭证')
@@ -762,12 +899,47 @@ export struct ImportFlowSheet {
           .fontSize(15)
           .fontWeight(FontWeight.Bold)
           .fontColor(this.p().fgMain)
-        Text('').width(48)
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+          .padding({ left: 60, right: 60 })
+
+        Row() {
+          if (this.step === 'pick') {
+            Text(t('关闭'))
+              .fontSize(14)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.p().fgMain)
+              .opacity(0.6)
+              .onClick(() => {
+                this.onClose();
+              })
+          } else {
+            Row() {
+              SymbolGlyph($r('sys.symbol.chevron_left'))
+                .fontSize(16)
+                .fontColor([this.p().fgMain])
+                .opacity(0.8)
+            }
+            .width(32)
+            .height(32)
+            .borderRadius(16)
+            .backgroundColor(this.p().bgSub)
+            .border({ width: 0.8, color: this.p().border })
+            .justifyContent(FlexAlign.Center)
+            .alignItems(VerticalAlign.Center)
+            .onClick(() => {
+              this.cleanupTempFile();
+              this.step = 'pick';
+            })
+          }
+        }
+        .width('100%')
+        .justifyContent(FlexAlign.Start)
+        .alignItems(VerticalAlign.Center)
       }
       .width('100%')
       .height(44)
       .padding({ left: 16, right: 16 })
-      .justifyContent(FlexAlign.SpaceBetween)
       .border({ width: { bottom: 0.5 }, color: this.p().divider })
 
       if (this.step === 'pick') {
@@ -789,6 +961,10 @@ export struct ImportFlowSheet {
                 Text('›').fontSize(18).fontColor(this.p().fgMain).opacity(0.4)
               }
               .width('100%').padding(16)
+              .stateStyles({
+                normal: { .backgroundColor(Color.Transparent) },
+                pressed: { .backgroundColor(this.p().bgSub) },
+              })
               .onClick(() => {
                 this.pickSource('suoxia');
               })
@@ -803,6 +979,10 @@ export struct ImportFlowSheet {
                 Text('›').fontSize(18).fontColor(this.p().fgMain).opacity(0.4)
               }
               .width('100%').padding(16)
+              .stateStyles({
+                normal: { .backgroundColor(Color.Transparent) },
+                pressed: { .backgroundColor(this.p().bgSub) },
+              })
               .onClick(() => {
                 this.pickSource('kdbx');
               })
@@ -817,12 +997,17 @@ export struct ImportFlowSheet {
                 Text('›').fontSize(18).fontColor(this.p().fgMain).opacity(0.4)
               }
               .width('100%').padding(16)
+              .stateStyles({
+                normal: { .backgroundColor(Color.Transparent) },
+                pressed: { .backgroundColor(this.p().bgSub) },
+              })
               .onClick(() => {
                 this.pickSource('browser');
               })
             }
             .width('100%')
             .borderRadius(16)
+            .clip(true)
             .backgroundColor(this.p().bgCard)
             .border({ width: 1, color: this.p().border })
 
@@ -834,8 +1019,11 @@ export struct ImportFlowSheet {
               .padding({ left: 4, right: 4 })
               .width('100%')
           }
-          .padding(16)
+          .padding({ left: 16, right: 16, top: 16, bottom: 16 })
         }
+        .width('100%')
+        .constraintSize({ maxHeight: sheetScrollMaxHeight() })
+        .align(Alignment.TopStart)
         .scrollBar(BarState.Off)
       } else if (this.step === 'decrypt') {
         Scroll() {
@@ -852,6 +1040,9 @@ export struct ImportFlowSheet {
                 .fontSize(11)
                 .fontColor(this.p().fgMain)
                 .opacity(0.75)
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+                .width('100%')
               Text(t('该文件受密码保护，请输入备份对应的解密密码。'))
                 .fontSize(12)
                 .fontColor(this.p().fgMain)
@@ -865,15 +1056,16 @@ export struct ImportFlowSheet {
             .border({ width: 1, color: this.p().border })
 
             Column({ space: 6 }) {
-              Text(t('文件解密密码 *')).fontSize(11).fontColor(this.p().fgMain).opacity(0.6).padding({ left: 4 }).width('100%')
+              Text(t('文件解密密码 *')).fontSize(12).fontColor(this.p().fgMain).opacity(0.6).padding({ left: 4 }).width('100%')
               Row({ space: 6 }) {
                 TextInput({ placeholder: t('输入备份文件密码'), text: this.decryptPwd })
                   .type(this.showDecryptPwd ? InputType.Normal : InputType.Password)
                   .showPasswordIcon(false)
-                  .fontSize(12)
+                  .fontSize(14)
                   .fontColor(this.p().fgMain)
                   .placeholderColor(this.p().placeholder)
-                  .placeholderFont({ size: 12 })
+                  .placeholderFont({ size: 14 })
+                  .padding({ left: 0, right: 0 })
                   .backgroundColor(Color.Transparent)
                   .layoutWeight(1)
                   .height('100%')
@@ -888,7 +1080,7 @@ export struct ImportFlowSheet {
                   .onClick(() => {
                     this.showDecryptPwd = !this.showDecryptPwd;
                   })
-              }.width('100%').height(40).padding({ left: 12, right: 10 }).borderRadius(12)
+              }.width('100%').height(46).padding({ left: 14, right: 12 }).borderRadius(12)
                 .backgroundColor(this.p().bgCard).border({ width: 1, color: this.p().border })
             }
 
@@ -905,8 +1097,11 @@ export struct ImportFlowSheet {
                 this.runDecrypt();
               })
           }
-          .padding(16)
+          .padding({ left: 16, right: 16, top: 16, bottom: 16 })
         }
+        .width('100%')
+        .constraintSize({ maxHeight: sheetScrollMaxHeight() })
+        .align(Alignment.TopStart)
         .scrollBar(BarState.Off)
       } else {
         // Step 3: Preview + 3 Strategies
@@ -926,6 +1121,9 @@ export struct ImportFlowSheet {
                   .fontSize(11)
                   .fontColor(this.p().fgMain)
                   .opacity(0.75)
+                  .maxLines(1)
+                  .textOverflow({ overflow: TextOverflow.Ellipsis })
+                  .width('100%')
               }.width('100%').alignItems(HorizontalAlign.Start)
 
               Row({ space: 8 }) {
@@ -990,143 +1188,195 @@ export struct ImportFlowSheet {
                     .backgroundColor(this.isDuplicate(r) ? this.p().warnSoft : this.p().successSoft)
                 }.width('100%').padding({ left: 16, right: 16, top: 10, bottom: 10 })
               }, (r: VaultItem) => r.id)
+
+              if (this.parsedItems.length > 15) {
+                Divider().strokeWidth(0.5).color(this.p().divider).margin({ left: 16, right: 16 })
+                Text(
+                  tf('仅预览前 15 条，其余 {n} 条将一并导入', 'Showing first 15 of {n} remaining items', {
+                    'n': this.parsedItems.length - 15,
+                  })
+                )
+                  .fontSize(11)
+                  .fontColor(this.p().fgMain)
+                  .opacity(0.5)
+                  .width('100%')
+                  .textAlign(TextAlign.Center)
+                  .padding({ top: 10, bottom: 10 })
+              }
             }
             .width('100%')
             .borderRadius(16)
             .backgroundColor(this.p().bgCard)
             .border({ width: 1, color: this.p().border })
 
-            // 3 Strategies
-            Column({ space: 6 }) {
-              Text(t('选择导入方式'))
-                .fontSize(11)
-                .fontWeight(FontWeight.Medium)
-                .fontColor(this.p().fgMain)
-                .opacity(0.55)
-                .padding({ left: 4 })
-                .width('100%')
+            // 3 Strategies (only when importing into an existing non-empty vault)
+            if (vaultStore.hasVault && this.activeVaultCount() > 0) {
+              Column({ space: 6 }) {
+                Text(t('选择导入方式'))
+                  .fontSize(11)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(this.p().fgMain)
+                  .opacity(0.55)
+                  .padding({ left: 4 })
+                  .width('100%')
 
-              Column() {
-                this.StrategyRow(
-                  'skip',
-                  t('合并并跳过重复项'),
-                  t('推荐'),
-                  tf(
-                    '仅新增 {newN} 条不重复凭证，自动跳过 {dupN} 条重复项',
-                    'Add {newN} unique items, skip {dupN} duplicates',
-                    { 'newN': this.parsedItems.length - this.dupCount(), 'dupN': this.dupCount() }
-                  ),
-                  false
-                )
-                Divider().strokeWidth(0.5).color(this.p().divider).margin({ left: 16 })
-                this.StrategyRow(
-                  'merge',
-                  t('全部合并（保留重复项）'),
-                  '',
-                  tf(
-                    '将全部 {n} 条凭证追加至当前保险箱',
-                    'Append all {n} credentials to current vault',
-                    { 'n': this.parsedItems.length }
-                  ),
-                  false
-                )
-                Divider().strokeWidth(0.5).color(this.p().divider).margin({ left: 16 })
-                this.StrategyRow(
-                  'overwrite',
-                  t('完全覆盖当前保险箱'),
-                  t('谨慎'),
-                  tf(
-                    '清空现有 {cur} 条凭证，并以导入文件完整替换',
-                    'Clear {cur} existing credentials and replace with file',
-                    { 'cur': this.activeVaultCount() }
-                  ),
-                  true
-                )
+                Column() {
+                  this.StrategyRow(
+                    'skip',
+                    t('合并并跳过重复项'),
+                    t('推荐'),
+                    tf(
+                      '仅新增 {newN} 条不重复凭证，自动跳过 {dupN} 条重复项',
+                      'Add {newN} unique items, skip {dupN} duplicates',
+                      { 'newN': this.parsedItems.length - this.dupCount(), 'dupN': this.dupCount() }
+                    ),
+                    false
+                  )
+                  Divider().strokeWidth(0.5).color(this.p().divider).margin({ left: 16 })
+                  this.StrategyRow(
+                    'merge',
+                    t('全部合并（保留重复项）'),
+                    '',
+                    tf(
+                      '将全部 {n} 条凭证追加至当前保险箱',
+                      'Append all {n} credentials to current vault',
+                      { 'n': this.parsedItems.length }
+                    ),
+                    false
+                  )
+                  Divider().strokeWidth(0.5).color(this.p().divider).margin({ left: 16 })
+                  this.StrategyRow(
+                    'overwrite',
+                    t('完全覆盖当前保险箱'),
+                    t('谨慎'),
+                    tf(
+                      '清空现有 {cur} 条凭证，并以导入文件完整替换',
+                      'Clear {cur} existing credentials and replace with file',
+                      { 'cur': this.activeVaultCount() }
+                    ),
+                    true
+                  )
+                }
+                .width('100%')
+                .borderRadius(16)
+                .clip(true)
+                .backgroundColor(this.p().bgCard)
+                .border({ width: 1, color: this.p().border })
               }
-              .width('100%')
-              .borderRadius(16)
-              .backgroundColor(this.p().bgCard)
-              .border({ width: 1, color: this.p().border })
             }
             // Onboarding Master Password setup when importing into a brand-new vault without >=8-char file password
             if (this.needsOnboardingMasterPwd()) {
-              Column({ space: 10 }) {
+              Column({ space: 12 }) {
                 Column({ space: 3 }) {
-                  Text(t('设置本机主密码（至少 8 位）'))
-                    .fontSize(12)
+                  Text(t('设置本机主密码'))
+                    .fontSize(13)
                     .fontWeight(FontWeight.Bold)
                     .fontColor(this.p().fgMain)
                   Text(t('首次导入需要设置本机主密码以加密保存凭证'))
-                    .fontSize(11)
+                    .fontSize(12)
                     .fontColor(this.p().fgMain)
                     .opacity(0.6)
                 }.width('100%').alignItems(HorizontalAlign.Start)
 
-                Row({ space: 6 }) {
-                  TextInput({ placeholder: t('设置本机主密码（至少 8 位）'), text: this.onboardingPwd1 })
-                    .type(this.showObPwd1 ? InputType.Normal : InputType.Password)
-                    .showPasswordIcon(false)
-                    .fontSize(12)
-                    .fontColor(this.p().fgMain)
-                    .placeholderColor(this.p().placeholder)
-                    .placeholderFont({ size: 12 })
-                    .backgroundColor(Color.Transparent)
-                    .layoutWeight(1)
-                    .height('100%')
-                    .onChange((v: string) => {
-                      this.onboardingPwd1 = v;
-                    })
-                  SymbolGlyph(this.showObPwd1 ? $r('sys.symbol.eye_slash') : $r('sys.symbol.eye'))
-                    .fontSize(17)
-                    .fontColor([this.p().fgMain])
-                    .opacity(0.5)
-                    .padding({ left: 6, right: 4 })
-                    .onClick(() => {
-                      this.showObPwd1 = !this.showObPwd1;
-                    })
-                }
-                .width('100%')
-                .height(40)
-                .padding({ left: 12, right: 10 })
-                .borderRadius(12)
-                .backgroundColor(this.p().bgSub)
-                .border({ width: 1, color: this.p().border })
+                Column({ space: 6 }) {
+                  Row() {
+                    Text(t('主密码（至少 8 位）'))
+                      .fontSize(12)
+                      .fontColor(this.p().fgMain)
+                      .opacity(0.6)
+                    Text(this.obStrengthText())
+                      .fontSize(12)
+                      .fontWeight(FontWeight.Medium)
+                      .fontColor(this.obStrengthColor())
+                  }
+                  .width('100%')
+                  .padding({ left: 2, right: 2 })
+                  .justifyContent(FlexAlign.SpaceBetween)
 
-                Row({ space: 6 }) {
-                  TextInput({ placeholder: t('确认主密码'), text: this.onboardingPwd2 })
-                    .type(this.showObPwd2 ? InputType.Normal : InputType.Password)
-                    .showPasswordIcon(false)
-                    .fontSize(12)
-                    .fontColor(this.p().fgMain)
-                    .placeholderColor(this.p().placeholder)
-                    .placeholderFont({ size: 12 })
-                    .backgroundColor(Color.Transparent)
-                    .layoutWeight(1)
-                    .height('100%')
-                    .onChange((v: string) => {
-                      this.onboardingPwd2 = v;
-                    })
-                  SymbolGlyph(this.showObPwd2 ? $r('sys.symbol.eye_slash') : $r('sys.symbol.eye'))
-                    .fontSize(17)
-                    .fontColor([this.p().fgMain])
-                    .opacity(0.5)
-                    .padding({ left: 6, right: 4 })
-                    .onClick(() => {
-                      this.showObPwd2 = !this.showObPwd2;
-                    })
+                  Row({ space: 6 }) {
+                    TextInput({ placeholder: t('输入高强度主密码'), text: this.onboardingPwd1 })
+                      .type(this.showObPwd1 ? InputType.Normal : InputType.Password)
+                      .showPasswordIcon(false)
+                      .fontSize(14)
+                      .fontColor(this.p().fgMain)
+                      .placeholderColor(this.p().placeholder)
+                      .placeholderFont({ size: 14 })
+                      .padding({ left: 0, right: 0 })
+                      .backgroundColor(Color.Transparent)
+                      .layoutWeight(1)
+                      .height('100%')
+                      .onChange((v: string) => {
+                        this.onboardingPwd1 = v;
+                      })
+                    SymbolGlyph(this.showObPwd1 ? $r('sys.symbol.eye_slash') : $r('sys.symbol.eye'))
+                      .fontSize(17)
+                      .fontColor([this.p().fgMain])
+                      .opacity(0.5)
+                      .padding({ left: 6, right: 4 })
+                      .onClick(() => {
+                        this.showObPwd1 = !this.showObPwd1;
+                      })
+                  }
+                  .width('100%')
+                  .height(46)
+                  .padding({ left: 14, right: 12 })
+                  .borderRadius(12)
+                  .backgroundColor(this.p().bgSub)
+                  .border({ width: 1, color: this.p().border })
                 }
-                .width('100%')
-                .height(40)
-                .padding({ left: 12, right: 10 })
-                .borderRadius(12)
-                .backgroundColor(this.p().bgSub)
-                .border({
-                  width: 1,
-                  color:
-                    this.onboardingPwd2.length > 0 && this.onboardingPwd1 !== this.onboardingPwd2
-                      ? this.p().danger
-                      : this.p().border,
-                })
+
+                Column({ space: 6 }) {
+                  Row() {
+                    Text(t('确认主密码'))
+                      .fontSize(12)
+                      .fontColor(this.p().fgMain)
+                      .opacity(0.6)
+                    Text(this.obMatchText())
+                      .fontSize(12)
+                      .fontWeight(FontWeight.Medium)
+                      .fontColor(this.obMatchColor())
+                  }
+                  .width('100%')
+                  .padding({ left: 2, right: 2 })
+                  .justifyContent(FlexAlign.SpaceBetween)
+
+                  Row({ space: 6 }) {
+                    TextInput({ placeholder: t('再次输入以确认'), text: this.onboardingPwd2 })
+                      .type(this.showObPwd2 ? InputType.Normal : InputType.Password)
+                      .showPasswordIcon(false)
+                      .fontSize(14)
+                      .fontColor(this.p().fgMain)
+                      .placeholderColor(this.p().placeholder)
+                      .placeholderFont({ size: 14 })
+                      .padding({ left: 0, right: 0 })
+                      .backgroundColor(Color.Transparent)
+                      .layoutWeight(1)
+                      .height('100%')
+                      .onChange((v: string) => {
+                        this.onboardingPwd2 = v;
+                      })
+                    SymbolGlyph(this.showObPwd2 ? $r('sys.symbol.eye_slash') : $r('sys.symbol.eye'))
+                      .fontSize(17)
+                      .fontColor([this.p().fgMain])
+                      .opacity(0.5)
+                      .padding({ left: 6, right: 4 })
+                      .onClick(() => {
+                        this.showObPwd2 = !this.showObPwd2;
+                      })
+                  }
+                  .width('100%')
+                  .height(46)
+                  .padding({ left: 14, right: 12 })
+                  .borderRadius(12)
+                  .backgroundColor(this.p().bgSub)
+                  .border({
+                    width: 1,
+                    color:
+                      this.onboardingPwd2.length > 0 && this.onboardingPwd1 !== this.onboardingPwd2
+                        ? this.p().danger
+                        : this.p().border,
+                  })
+                }
               }
               .width('100%')
               .padding(14)
@@ -1137,8 +1387,10 @@ export struct ImportFlowSheet {
           }
           .padding(16)
         }
+        .width('100%')
+        .constraintSize({ maxHeight: sheetScrollMaxHeight(144) })
+        .align(Alignment.TopStart)
         .scrollBar(BarState.Off)
-        .layoutWeight(1)
 
         // Sticky Footer CTA
         Column() {
@@ -1156,6 +1408,7 @@ export struct ImportFlowSheet {
             .fontWeight(FontWeight.Medium)
             .backgroundColor(this.strategy === 'overwrite' ? this.p().danger : this.p().brand)
             .fontColor('#FFFFFF')
+            .opacity(this.busy || this.isNoOpSkip() ? 0.5 : 1)
             .enabled(!this.busy)
             .onClick(() => {
               this.confirmAndImport();
@@ -1186,41 +1439,122 @@ export struct ChangeMasterPwdSheet {
     return getPalette(vaultStore.theme);
   }
 
+  private sameAsCurrent(): boolean {
+    return this.curPwd.length > 0 && this.newPwd.length > 0 && this.newPwd === this.curPwd;
+  }
+
+  private newPwdTooShort(): boolean {
+    return this.newPwd.length > 0 && this.newPwd.length < 8;
+  }
+
+  private newPwdInvalid(): boolean {
+    return this.sameAsCurrent() || this.newPwdTooShort();
+  }
+
+  private canSubmit(): boolean {
+    return (
+      !this.submitting &&
+      this.curPwd.length > 0 &&
+      this.newPwd.length >= 8 &&
+      !this.sameAsCurrent() &&
+      this.confirmPwd === this.newPwd
+    );
+  }
+
+  private strengthText(): string {
+    if (this.newPwd.length === 0) {
+      return '';
+    }
+    if (this.sameAsCurrent()) {
+      return t('不能与当前主密码相同');
+    }
+    if (this.newPwdTooShort()) {
+      return t('至少 8 位');
+    }
+    const s = evaluatePasswordStrength(this.newPwd);
+    if (s === 'strong') {
+      return t('强度：高');
+    }
+    if (s === 'medium') {
+      return t('强度：中等');
+    }
+    return t('强度：偏弱');
+  }
+
+  private strengthColor(): string {
+    if (this.newPwdInvalid()) {
+      return this.p().danger;
+    }
+    const s = evaluatePasswordStrength(this.newPwd);
+    if (s === 'strong') {
+      return this.p().success;
+    }
+    if (s === 'medium') {
+      return this.p().warn;
+    }
+    return this.p().danger;
+  }
+
+  private matchText(): string {
+    if (this.confirmPwd.length === 0) {
+      return '';
+    }
+    if (this.newPwd !== this.confirmPwd) {
+      return t('两次输入不一致');
+    }
+    if (this.newPwdInvalid()) {
+      return '';
+    }
+    return t('✓ 一致');
+  }
+
+  private matchColor(): string {
+    return this.newPwd === this.confirmPwd && !this.newPwdInvalid() ? this.p().success : this.p().danger;
+  }
+
   build() {
     Column() {
-      Row() {
-        Text(t('取消'))
-          .fontSize(14)
-          .fontWeight(FontWeight.Medium)
-          .fontColor(this.p().fgMain)
-          .opacity(0.6)
-          .onClick(() => {
-            this.onClose();
-          })
+      Stack({ alignContent: Alignment.Center }) {
         Text(t('修改主密码'))
           .fontSize(15)
           .fontWeight(FontWeight.Bold)
           .fontColor(this.p().fgMain)
-        Text('').width(40)
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+          .padding({ left: 60, right: 60 })
+
+        Row() {
+          Text(t('取消'))
+            .fontSize(14)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.p().fgMain)
+            .opacity(0.6)
+            .onClick(() => {
+              this.onClose();
+            })
+        }
+        .width('100%')
+        .justifyContent(FlexAlign.Start)
+        .alignItems(VerticalAlign.Center)
       }
       .width('100%')
       .height(44)
       .padding({ left: 16, right: 16 })
-      .justifyContent(FlexAlign.SpaceBetween)
       .border({ width: { bottom: 0.5 }, color: this.p().divider })
 
       Scroll() {
         Column({ space: 12 }) {
           Column({ space: 6 }) {
-            Text(t('当前主密码')).fontSize(11).fontColor(this.p().fgMain).opacity(0.6).padding({ left: 4 }).width('100%')
+            Text(t('当前主密码')).fontSize(12).fontColor(this.p().fgMain).opacity(0.6).padding({ left: 4 }).width('100%')
             Row({ space: 6 }) {
               TextInput({ placeholder: t('输入当前主密码'), text: this.curPwd })
                 .type(this.showCur ? InputType.Normal : InputType.Password)
                 .showPasswordIcon(false)
-                .fontSize(12)
+                .fontSize(14)
                 .fontColor(this.p().fgMain)
                 .placeholderColor(this.p().placeholder)
-                .placeholderFont({ size: 12 })
+                .placeholderFont({ size: 14 })
+                .padding({ left: 0, right: 0 })
                 .backgroundColor(Color.Transparent)
                 .layoutWeight(1)
                 .height('100%')
@@ -1232,20 +1566,30 @@ export struct ChangeMasterPwdSheet {
                 .onClick(() => {
                   this.showCur = !this.showCur;
                 })
-            }.width('100%').height(40).padding({ left: 12, right: 10 }).borderRadius(12)
+            }.width('100%').height(46).padding({ left: 14, right: 12 }).borderRadius(12)
               .backgroundColor(this.p().bgCard).border({ width: 1, color: this.p().border })
           }
 
           Column({ space: 6 }) {
-            Text(t('新主密码')).fontSize(11).fontColor(this.p().fgMain).opacity(0.6).padding({ left: 4 }).width('100%')
+            Row() {
+              Text(t('新主密码')).fontSize(12).fontColor(this.p().fgMain).opacity(0.6)
+              Text(this.strengthText())
+                .fontSize(12)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(this.strengthColor())
+            }
+            .width('100%')
+            .padding({ left: 4, right: 4 })
+            .justifyContent(FlexAlign.SpaceBetween)
             Row({ space: 6 }) {
               TextInput({ placeholder: t('至少 8 位'), text: this.newPwd })
                 .type(this.showNew ? InputType.Normal : InputType.Password)
                 .showPasswordIcon(false)
-                .fontSize(12)
+                .fontSize(14)
                 .fontColor(this.p().fgMain)
                 .placeholderColor(this.p().placeholder)
-                .placeholderFont({ size: 12 })
+                .placeholderFont({ size: 14 })
+                .padding({ left: 0, right: 0 })
                 .backgroundColor(Color.Transparent)
                 .layoutWeight(1)
                 .height('100%')
@@ -1257,20 +1601,33 @@ export struct ChangeMasterPwdSheet {
                 .onClick(() => {
                   this.showNew = !this.showNew;
                 })
-            }.width('100%').height(40).padding({ left: 12, right: 10 }).borderRadius(12)
-              .backgroundColor(this.p().bgCard).border({ width: 1, color: this.p().border })
+            }.width('100%').height(46).padding({ left: 14, right: 12 }).borderRadius(12)
+              .backgroundColor(this.p().bgCard).border({
+                width: 1,
+                color: this.newPwdInvalid() ? this.p().danger : this.p().border,
+              })
           }
 
           Column({ space: 6 }) {
-            Text(t('确认新主密码')).fontSize(11).fontColor(this.p().fgMain).opacity(0.6).padding({ left: 4 }).width('100%')
+            Row() {
+              Text(t('确认新主密码')).fontSize(12).fontColor(this.p().fgMain).opacity(0.6)
+              Text(this.matchText())
+                .fontSize(12)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(this.matchColor())
+            }
+            .width('100%')
+            .padding({ left: 4, right: 4 })
+            .justifyContent(FlexAlign.SpaceBetween)
             Row({ space: 6 }) {
               TextInput({ placeholder: t('再次输入新主密码'), text: this.confirmPwd })
                 .type(this.showConfirm ? InputType.Normal : InputType.Password)
                 .showPasswordIcon(false)
-                .fontSize(12)
+                .fontSize(14)
                 .fontColor(this.p().fgMain)
                 .placeholderColor(this.p().placeholder)
-                .placeholderFont({ size: 12 })
+                .placeholderFont({ size: 14 })
+                .padding({ left: 0, right: 0 })
                 .backgroundColor(Color.Transparent)
                 .layoutWeight(1)
                 .height('100%')
@@ -1282,8 +1639,14 @@ export struct ChangeMasterPwdSheet {
                 .onClick(() => {
                   this.showConfirm = !this.showConfirm;
                 })
-            }.width('100%').height(40).padding({ left: 12, right: 10 }).borderRadius(12)
-              .backgroundColor(this.p().bgCard).border({ width: 1, color: this.p().border })
+            }.width('100%').height(46).padding({ left: 14, right: 12 }).borderRadius(12)
+              .backgroundColor(this.p().bgCard).border({
+                width: 1,
+                color:
+                  this.confirmPwd.length > 0 && this.newPwd !== this.confirmPwd
+                    ? this.p().danger
+                    : this.p().border,
+              })
           }
 
           Text(t('修改后将使用新密码重新加密本地数据；同步到云端后，其他设备需使用新主密码解锁。'))
@@ -1302,11 +1665,20 @@ export struct ChangeMasterPwdSheet {
             .fontWeight(FontWeight.Medium)
             .backgroundColor(this.p().brand)
             .fontColor('#FFFFFF')
+            .opacity(this.canSubmit() ? 1 : 0.45)
             .margin({ top: 4 })
-            .enabled(!this.submitting)
+            .enabled(this.canSubmit())
             .onClick(async () => {
+              if (this.curPwd.length === 0) {
+                vaultStore.showToast(t('请输入当前主密码'), true);
+                return;
+              }
               if (this.newPwd.length < 8) {
                 vaultStore.showToast(t('主密码至少 8 位'), true);
+                return;
+              }
+              if (this.newPwd === this.curPwd) {
+                vaultStore.showToast(t('新主密码不能与当前主密码相同'), true);
                 return;
               }
               if (this.newPwd !== this.confirmPwd) {
@@ -1324,8 +1696,11 @@ export struct ChangeMasterPwdSheet {
               }
             })
         }
-        .padding(16)
+        .padding({ left: 16, right: 16, top: 16, bottom: 16 })
       }
+      .width('100%')
+      .constraintSize({ maxHeight: sheetScrollMaxHeight() })
+      .align(Alignment.TopStart)
       .scrollBar(BarState.Off)
     }
     .width('100%')
@@ -1337,89 +1712,141 @@ export struct ChangeMasterPwdSheet {
 export struct VerifyPwdSheet {
   @Param onCancel: () => void = () => {};
   @Param onVerified: () => void = () => {};
+  @Param allowGestureVerify: boolean = false;
+  @Param isDisableLock: boolean = false;
   @Local pwd: string = '';
+  @Local showPwd: boolean = false;
   @Local verifying: boolean = false;
+  @Local useGesture: boolean = false;
 
   private p(): ThemePalette {
     return getPalette(vaultStore.theme);
   }
 
+  aboutToAppear(): void {
+    this.useGesture =
+      this.allowGestureVerify && vaultStore.gestureOn && vaultStore.gesturePattern.length >= 4;
+  }
+
   build() {
     Column({ space: 14 }) {
-      Text(t('验证主密码'))
+      Text(this.useGesture ? t('验证手势密码') : t('验证主密码'))
         .fontSize(15)
         .fontWeight(FontWeight.Bold)
         .fontColor(this.p().fgMain)
-      Text(t('开启生物识别前需先验证当前主密码'))
+      Text(
+        this.useGesture
+          ? t('绘制当前手势图案以确认身份')
+          : (this.isDisableLock ? t('关闭应用锁前需先验证身份') : t('请先验证当前身份以继续'))
+      )
         .fontSize(12)
         .fontColor(this.p().fgMain)
         .opacity(0.6)
         .textAlign(TextAlign.Center)
 
-      Row() {
-        TextInput({ placeholder: t('输入当前主密码'), text: this.pwd })
-          .type(InputType.Password)
-          .showPasswordIcon(false)
-          .fontSize(12)
-          .fontColor(this.p().fgMain)
-          .placeholderColor(this.p().placeholder)
-          .placeholderFont({ size: 12 })
-          .backgroundColor(Color.Transparent)
-          .width('100%')
-          .height('100%')
-          .onChange((v: string) => {
-            this.pwd = v;
-          })
-      }
-      .width('100%')
-      .height(44)
-      .padding({ left: 14, right: 14 })
-      .borderRadius(12)
-      .backgroundColor(this.p().bgCard)
-      .border({ width: 1, color: this.p().border })
-
-      Row({ space: 10 }) {
-        Button(t('取消'))
-          .layoutWeight(1)
-          .height(42)
-          .borderRadius(12)
-          .fontSize(13)
-          .backgroundColor(this.p().bgSub)
-          .fontColor(this.p().fgMain)
-          .border({ width: 1, color: this.p().border })
-          .onClick(() => {
-            this.onCancel();
-          })
-        Button(this.verifying ? t('处理中...') : t('确认开启'))
-          .layoutWeight(1)
-          .height(42)
-          .borderRadius(12)
-          .fontSize(13)
-          .fontWeight(FontWeight.Medium)
-          .backgroundColor(this.p().brand)
-          .fontColor('#FFFFFF')
-          .enabled(!this.verifying)
-          .onClick(async () => {
-            if (this.pwd.length === 0) {
-              vaultStore.showToast(t('请输入当前主密码'), true);
-              return;
+      if (this.useGesture) {
+        GesturePad({
+          onPatternComplete: (pat: string) => {
+            if (vaultStore.verifyGesturePattern(pat)) {
+              this.onVerified();
+            } else {
+              vaultStore.showToast(t('手势图案错误'), true);
             }
-            this.verifying = true;
-            try {
-              const ok = await vaultStore.verifyMasterPassword(this.pwd);
-              if (!ok) {
-                vaultStore.showToast(t('主密码不正确'), true);
+          },
+        })
+
+        Row({ space: 16 }) {
+          Text(t('取消'))
+            .fontSize(13)
+            .fontColor(this.p().fgSub)
+            .padding({ left: 10, right: 10, top: 6, bottom: 6 })
+            .onClick(() => {
+              this.onCancel();
+            })
+          Text(t('改用主密码验证'))
+            .fontSize(13)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.p().brand)
+            .padding({ left: 10, right: 10, top: 6, bottom: 6 })
+            .onClick(() => {
+              this.useGesture = false;
+            })
+        }
+      } else {
+        Row({ space: 6 }) {
+          TextInput({ placeholder: t('输入当前主密码'), text: this.pwd })
+            .type(this.showPwd ? InputType.Normal : InputType.Password)
+            .showPasswordIcon(false)
+            .fontSize(14)
+            .fontColor(this.p().fgMain)
+            .placeholderColor(this.p().placeholder)
+            .placeholderFont({ size: 14 })
+            .padding({ left: 0, right: 0 })
+            .backgroundColor(Color.Transparent)
+            .layoutWeight(1)
+            .height('100%')
+            .onChange((v: string) => {
+              this.pwd = v;
+            })
+          SymbolGlyph(this.showPwd ? $r('sys.symbol.eye_slash') : $r('sys.symbol.eye'))
+            .fontSize(17)
+            .fontColor([this.p().fgMain])
+            .opacity(0.5)
+            .padding({ left: 6, right: 4 })
+            .onClick(() => {
+              this.showPwd = !this.showPwd;
+            })
+        }
+        .width('100%')
+        .height(46)
+        .padding({ left: 14, right: 12 })
+        .borderRadius(12)
+        .backgroundColor(this.p().bgCard)
+        .border({ width: 1, color: this.p().border })
+
+        Row({ space: 10 }) {
+          Button(t('取消'))
+            .layoutWeight(1)
+            .height(42)
+            .borderRadius(12)
+            .fontSize(13)
+            .backgroundColor(this.p().bgSub)
+            .fontColor(this.p().fgMain)
+            .border({ width: 1, color: this.p().border })
+            .onClick(() => {
+              this.onCancel();
+            })
+          Button(this.verifying ? t('处理中...') : (this.isDisableLock ? t('确认关闭') : t('确认验证')))
+            .layoutWeight(1)
+            .height(42)
+            .borderRadius(12)
+            .fontSize(13)
+            .fontWeight(FontWeight.Medium)
+            .backgroundColor(this.p().brand)
+            .fontColor('#FFFFFF')
+            .enabled(!this.verifying)
+            .onClick(async () => {
+              if (this.pwd.length === 0) {
+                vaultStore.showToast(t('请输入当前主密码'), true);
                 return;
               }
-              this.pwd = '';
-              this.onVerified();
-            } finally {
-              this.verifying = false;
-            }
-          })
-      }.width('100%')
+              this.verifying = true;
+              try {
+                const ok = await vaultStore.verifyMasterPassword(this.pwd);
+                if (!ok) {
+                  vaultStore.showToast(t('主密码不正确'), true);
+                  return;
+                }
+                this.pwd = '';
+                this.onVerified();
+              } finally {
+                this.verifying = false;
+              }
+            })
+        }.width('100%')
+      }
     }
-    .padding(20)
+    .padding({ left: 20, right: 20, top: 20, bottom: 16 })
     .width('100%')
     .backgroundColor(this.p().bgPage)
   }

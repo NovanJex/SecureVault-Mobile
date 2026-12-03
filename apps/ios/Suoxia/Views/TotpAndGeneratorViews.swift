@@ -1,8 +1,20 @@
 import SwiftUI
 
+private enum ActiveTotpSheet: Identifiable {
+    case add
+    case edit(StandaloneTotp)
+
+    var id: String {
+        switch self {
+        case .add: return "add"
+        case .edit(let tk): return "edit_\(tk.id)"
+        }
+    }
+}
+
 struct TotpListView: View {
     @ObservedObject var store: VaultStore
-    @State private var showAddSheet = false
+    @State private var activeTotpSheet: ActiveTotpSheet? = nil
     @State private var deleteTarget: StandaloneTotp? = nil
 
     private var filteredTokens: [StandaloneTotp] {
@@ -58,32 +70,60 @@ struct TotpListView: View {
                         } else {
                             LazyVStack(spacing: 10) {
                                 ForEach(filteredTokens) { token in
-                                    let res = (try? SecureVaultCore.generateTotp(secret: token.secret)) ?? (code: "------", remaining: 30)
+                                    let res = (try? SecureVaultCore.generateTotp(secret: token.secret)) ?? (code: "------", remaining: 30, period: 30)
                                     let urgent = res.remaining <= 5
+                                    let isSteam = token.secret.trimmingCharacters(in: .whitespacesAndNewlines).lowercased().hasPrefix("steam://")
                                     HStack(spacing: 12) {
                                         VStack(alignment: .leading, spacing: 3) {
-                                            Text(token.issuer)
-                                                .font(.system(size: 14, weight: .semibold))
-                                                .lineLimit(1)
+                                            HStack(spacing: 6) {
+                                                Text(token.issuer)
+                                                    .font(.system(size: 14, weight: .semibold))
+                                                    .lineLimit(1)
+                                                if isSteam {
+                                                    Text("Steam")
+                                                        .font(.system(size: 9.5, weight: .medium))
+                                                        .foregroundColor(AppTheme.brand)
+                                                        .padding(.horizontal, 5)
+                                                        .padding(.vertical, 1)
+                                                        .background(AppTheme.brand.opacity(0.14))
+                                                        .cornerRadius(4)
+                                                        .fixedSize()
+                                                }
+                                            }
                                             Text(token.account.isEmpty ? t("动态令牌") : token.account)
                                                 .font(.system(size: 12))
                                                 .foregroundColor(.primary.opacity(0.55))
                                                 .lineLimit(1)
                                             Text(VaultHelpers.formatTotpCode(res.code))
                                                 .font(.system(size: 24, weight: .bold, design: .monospaced))
-                                                .foregroundColor(AppTheme.brand)
+                                                .foregroundColor(urgent ? AppTheme.danger : AppTheme.brand)
+                                                .lineLimit(1)
+                                                .minimumScaleFactor(0.8)
                                                 .padding(.top, 2)
                                         }
                                         Spacer()
                                         HStack(spacing: 8) {
-                                            Circle()
-                                                .stroke(urgent ? AppTheme.danger : AppTheme.brand, lineWidth: 2)
-                                                .frame(width: 40, height: 40)
-                                                .overlay(
-                                                    Text("\(res.remaining)s")
-                                                        .font(.system(size: 11, weight: .bold))
-                                                        .foregroundColor(urgent ? AppTheme.danger : AppTheme.brand)
-                                                )
+                                            ZStack {
+                                                Circle()
+                                                    .stroke(AppTheme.subtleBackground(store.isDark), lineWidth: 2.5)
+                                                Circle()
+                                                    .trim(from: 0, to: CGFloat(max(0, min(res.period, res.remaining))) / CGFloat(max(1, res.period)))
+                                                    .stroke(urgent ? AppTheme.danger : AppTheme.brand, style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
+                                                    .rotationEffect(.degrees(-90))
+                                                Text("\(res.remaining)s")
+                                                    .font(.system(size: 11, weight: .bold).monospacedDigit())
+                                                    .foregroundColor(urgent ? AppTheme.danger : AppTheme.brand)
+                                            }
+                                            .frame(width: 40, height: 40)
+                                            Button {
+                                                activeTotpSheet = .edit(token)
+                                            } label: {
+                                                Image(systemName: "pencil")
+                                                    .font(.system(size: 15))
+                                                    .foregroundColor(.primary.opacity(0.55))
+                                                    .frame(width: 32, height: 32)
+                                            }
+                                            .buttonStyle(.plain)
                                             Button {
                                                 deleteTarget = token
                                             } label: {
@@ -104,13 +144,17 @@ struct TotpListView: View {
                                     )
                                     .contentShape(Rectangle())
                                     .onTapGesture {
+                                        guard !res.code.isEmpty && !res.code.hasPrefix("-") else {
+                                            store.showToast(t("密钥无效"), warn: true)
+                                            return
+                                        }
                                         KeychainAndBiometrics.copySensitive(res.code)
                                         store.showToast(t("已复制验证码"))
                                     }
                                 }
                             }
                             .padding(.horizontal, 16)
-                            .padding(.bottom, 84)
+                            .padding(.bottom, store.navStyle == "floating" ? 148 : 84)
                         }
                     }
                 }
@@ -119,7 +163,7 @@ struct TotpListView: View {
 
             // Floating Action Button (+)
             Button {
-                showAddSheet = true
+                activeTotpSheet = .add
             } label: {
                 Image(systemName: "plus")
                     .font(.system(size: 20, weight: .semibold))
@@ -130,12 +174,18 @@ struct TotpListView: View {
                     .shadow(color: AppTheme.brand.opacity(0.32), radius: 10, y: 4)
             }
             .padding(.trailing, 16)
-            .padding(.bottom, 16)
+            .padding(.bottom, store.navStyle == "floating" ? 84 : 16)
             .accessibilityLabel(t("添加动态令牌"))
         }
-        .sheet(isPresented: $showAddSheet) {
-            AddTotpSheet(store: store)
-                .svSheetPresentation(.large)
+        .sheet(item: $activeTotpSheet) { sheet in
+            switch sheet {
+            case .add:
+                AddTotpSheet(store: store)
+                    .svSheetPresentation(.large)
+            case .edit(let tk):
+                AddTotpSheet(store: store, editToken: tk)
+                    .svSheetPresentation(.large)
+            }
         }
         .alert(
             deleteTarget.map { AppI18n.isChinese ? "移除「\($0.issuer)」？" : "Remove \"\($0.issuer)\"?" } ?? "",
@@ -161,31 +211,43 @@ struct TotpListView: View {
 
 struct AddTotpSheet: View {
     @ObservedObject var store: VaultStore
+    let editToken: StandaloneTotp?
     @Environment(\.dismiss) private var dismiss
 
-    @State private var issuer = ""
-    @State private var account = ""
-    @State private var secret = ""
+    @State private var issuer: String
+    @State private var account: String
+    @State private var secret: String
     @State private var showScanner = false
     @State private var shouldDismissAfterScan = false
+
+    init(store: VaultStore, editToken: StandaloneTotp? = nil) {
+        self.store = store
+        self.editToken = editToken
+        _issuer = State(initialValue: editToken?.issuer ?? "")
+        _account = State(initialValue: editToken?.account ?? "")
+        _secret = State(initialValue: editToken?.secret ?? "")
+    }
 
     var body: some View {
         VStack(spacing: 0) {
             SheetTopHeader(
                 leftTitle: t("取消"),
                 onLeft: { dismiss() },
-                title: t("添加动态令牌"),
+                title: editToken != nil ? t("编辑动态令牌") : t("添加动态令牌"),
                 isDark: store.isDark
             ) {
                 Button {
                     let iss = issuer.trimmingCharacters(in: .whitespacesAndNewlines)
                     let sec = secret.trimmingCharacters(in: .whitespacesAndNewlines)
-                    if iss.isEmpty || sec.isEmpty {
-                        store.showToast(t("请填写服务名称和密钥"), warn: true)
-                        return
+                    let ok: Bool
+                    if let existing = editToken {
+                        ok = store.updateStandaloneTotp(id: existing.id, issuer: iss, account: account, secret: sec)
+                    } else {
+                        ok = store.addStandaloneTotp(issuer: iss, account: account, secret: sec)
                     }
-                    store.addStandaloneTotp(issuer: iss, account: account, secret: sec)
-                    dismiss()
+                    if ok {
+                        dismiss()
+                    }
                 } label: {
                     Text(t("保存"))
                         .font(.system(size: 14, weight: .semibold))
@@ -195,19 +257,20 @@ struct AddTotpSheet: View {
 
             ScrollView(showsIndicators: false) {
                 VStack(alignment: .leading, spacing: 16) {
-                    // Gradient QR Scan Button
-                    Button {
-                        showScanner = true
-                    } label: {
-                        HStack(spacing: 12) {
-                            Circle()
-                                .fill(Color.white.opacity(0.18))
-                                .frame(width: 40, height: 40)
-                                .overlay(
-                                    Image(systemName: "qrcode.viewfinder")
-                                        .font(.system(size: 18, weight: .semibold))
-                                        .foregroundColor(.white)
-                                )
+                    // Gradient QR Scan Button (only when adding)
+                    if editToken == nil {
+                        Button {
+                            showScanner = true
+                        } label: {
+                            HStack(spacing: 12) {
+                                Circle()
+                                    .fill(Color.white.opacity(0.18))
+                                    .frame(width: 40, height: 40)
+                                    .overlay(
+                                        Image(systemName: "qrcode.viewfinder")
+                                            .font(.system(size: 18, weight: .semibold))
+                                            .foregroundColor(.white)
+                                    )
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(t("扫描二维码快速添加"))
                                     .font(.system(size: 14, weight: .semibold))
@@ -225,17 +288,18 @@ struct AddTotpSheet: View {
                         .background(AppTheme.brandGradient)
                         .cornerRadius(16)
                         .shadow(color: AppTheme.brand.opacity(0.22), radius: 8, y: 4)
-                    }
+                        }
 
-                    // Divider
-                    HStack(spacing: 12) {
-                        Rectangle().fill(Color.primary.opacity(0.15)).frame(height: 0.5)
-                        Text(t("手动输入密钥"))
-                            .font(.system(size: 11, weight: .medium))
-                            .foregroundColor(.primary.opacity(0.5))
-                        Rectangle().fill(Color.primary.opacity(0.15)).frame(height: 0.5)
+                        // Divider
+                        HStack(spacing: 12) {
+                            Rectangle().fill(Color.primary.opacity(0.15)).frame(height: 0.5)
+                            Text(t("手动输入密钥"))
+                                .font(.system(size: 11, weight: .medium))
+                                .foregroundColor(.primary.opacity(0.5))
+                            Rectangle().fill(Color.primary.opacity(0.15)).frame(height: 0.5)
+                        }
+                        .padding(.horizontal, 8)
                     }
-                    .padding(.horizontal, 8)
 
                     VStack(spacing: 12) {
                         FormTextFieldBox(
@@ -279,8 +343,9 @@ struct AddTotpSheet: View {
         }) {
             QrScannerModal(isDark: store.isDark) { uri in
                 if let parsed = try? SecureVaultCore.parseOtpauthUri(uri) {
-                    store.addStandaloneTotp(issuer: parsed.issuer, account: parsed.account, secret: parsed.secret, fromScan: true)
-                    shouldDismissAfterScan = true
+                    if store.addStandaloneTotp(issuer: parsed.issuer, account: parsed.account, secret: parsed.secret, fromScan: true) {
+                        shouldDismissAfterScan = true
+                    }
                 } else {
                     store.showToast(t("二维码格式不支持"), warn: true)
                 }
@@ -309,15 +374,42 @@ struct GeneratorView: View {
     @State private var currentPwd: String = ""
     @State private var confirmClearHistory = false
 
-    private var strengthBadgeText: String {
+    private var entropyBits: Double {
         if mode == "random" {
-            let score = Int(length * 5.9)
-            if score >= 90 { return t("密码强度：极强") }
-            if score >= 65 { return t("密码强度：高") }
-            return t("密码强度：中等")
+            var pool = 0
+            if optUpper { pool += optNoAmbiguous ? 24 : 26 }
+            if optLower { pool += optNoAmbiguous ? 25 : 26 }
+            if optNum { pool += optNoAmbiguous ? 8 : 10 }
+            if optSym { pool += 13 }
+            guard pool > 1 else { return 0 }
+            return Double(Int(length)) * log2(Double(pool))
         } else {
-            return Int(bipWords) >= 6 ? t("密码强度：极强") : t("密码强度：高")
+            return Double(Int(bipWords)) * 11.0
         }
+    }
+
+    private var strengthBadgeText: String {
+        let bits = entropyBits
+        if bits >= 75 { return t("密码强度：极强") }
+        if bits >= 55 { return t("密码强度：高") }
+        if bits >= 40 { return t("密码强度：中等") }
+        return t("密码强度：弱")
+    }
+
+    private var strengthBadgeFg: Color {
+        let bits = entropyBits
+        if bits >= 75 { return Color(red: 110 / 255, green: 231 / 255, blue: 183 / 255) }
+        if bits >= 55 { return Color(red: 125 / 255, green: 211 / 255, blue: 252 / 255) }
+        if bits >= 40 { return Color(red: 252 / 255, green: 211 / 255, blue: 77 / 255) }
+        return Color(red: 253 / 255, green: 164 / 255, blue: 175 / 255)
+    }
+
+    private var strengthBadgeBg: Color {
+        let bits = entropyBits
+        if bits >= 75 { return AppTheme.emerald.opacity(0.22) }
+        if bits >= 55 { return Color(red: 14 / 255, green: 165 / 255, blue: 233 / 255).opacity(0.22) }
+        if bits >= 40 { return Color(red: 245 / 255, green: 158 / 255, blue: 11 / 255).opacity(0.22) }
+        return Color(red: 244 / 255, green: 63 / 255, blue: 94 / 255).opacity(0.22)
     }
 
     var body: some View {
@@ -345,34 +437,39 @@ struct GeneratorView: View {
                     HStack {
                         Text(strengthBadgeText)
                             .font(.system(size: 11, weight: .semibold))
-                            .foregroundColor(Color(red: 110 / 255, green: 231 / 255, blue: 183 / 255))
+                            .foregroundColor(strengthBadgeFg)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.85)
                             .padding(.horizontal, 10)
                             .padding(.vertical, 5)
-                            .background(AppTheme.emerald.opacity(0.22))
+                            .background(strengthBadgeBg)
                             .clipShape(Capsule())
 
                         Spacer()
 
                         HStack(spacing: 8) {
                             Button {
-                                regenerate(recordHistory: true)
+                                regenerate()
                             } label: {
                                 Text(t("换一个"))
                                     .font(.system(size: 12, weight: .medium))
                                     .foregroundColor(.white)
+                                    .lineLimit(1)
                                     .padding(.horizontal, 12)
                                     .padding(.vertical, 7)
                                     .background(Color(red: 30 / 255, green: 41 / 255, blue: 59 / 255))
                                     .cornerRadius(8)
                             }
                             Button {
+                                guard !currentPwd.isEmpty else { return }
                                 KeychainAndBiometrics.copySensitive(currentPwd)
-                                store.recordGeneratedPassword(currentPwd)
-                                store.showToast(t("已复制"))
+                                store.recordGeneratedPassword(currentPwd, mode: mode)
+                                store.showToast(t("已复制密码"))
                             } label: {
                                 Text(t("复制"))
                                     .font(.system(size: 12, weight: .semibold))
                                     .foregroundColor(.white)
+                                    .lineLimit(1)
                                     .padding(.horizontal, 12)
                                     .padding(.vertical, 7)
                                     .background(AppTheme.brand)
@@ -401,20 +498,16 @@ struct GeneratorView: View {
                                     .font(.system(size: 14, weight: .bold, design: .monospaced))
                                     .foregroundColor(AppTheme.brand)
                             }
-                            Slider(value: $length, in: 8...48, step: 1, onEditingChanged: { editing in
-                                if !editing {
-                                    store.recordGeneratedPassword(currentPwd)
-                                }
-                            })
+                            Slider(value: $length, in: 8...48, step: 1)
                                 .tint(AppTheme.brand)
-                                .onChange(of: length) { _ in regenerate(recordHistory: false) }
+                                .onChange(of: length) { _ in regenerate() }
                         }
                         .padding(16)
 
-                        optionToggleRow(t("大写字母 (A-Z)"), isOn: $optUpper)
-                        optionToggleRow(t("小写字母 (a-z)"), isOn: $optLower)
-                        optionToggleRow(t("数字 (0-9)"), isOn: $optNum)
-                        optionToggleRow(t("特殊符号 (!@#$%)"), isOn: $optSym)
+                        optionToggleRow(t("大写字母 (A-Z)"), isOn: charsetBinding($optUpper))
+                        optionToggleRow(t("小写字母 (a-z)"), isOn: charsetBinding($optLower))
+                        optionToggleRow(t("数字 (0-9)"), isOn: charsetBinding($optNum))
+                        optionToggleRow(t("特殊符号 (!@#$%)"), isOn: charsetBinding($optSym))
                         optionToggleRow(t("排除易混淆字符 (0/O, 1/l/I)"), isOn: $optNoAmbiguous)
                     } else {
                         VStack(spacing: 8) {
@@ -426,13 +519,9 @@ struct GeneratorView: View {
                                     .font(.system(size: 14, weight: .bold, design: .monospaced))
                                     .foregroundColor(AppTheme.brand)
                             }
-                            Slider(value: $bipWords, in: 3...10, step: 1, onEditingChanged: { editing in
-                                if !editing {
-                                    store.recordGeneratedPassword(currentPwd)
-                                }
-                            })
+                            Slider(value: $bipWords, in: 3...10, step: 1)
                                 .tint(AppTheme.brand)
-                                .onChange(of: bipWords) { _ in regenerate(recordHistory: false) }
+                                .onChange(of: bipWords) { _ in regenerate() }
                         }
                         .padding(16)
 
@@ -461,14 +550,15 @@ struct GeneratorView: View {
                 .cornerRadius(16)
                 .overlay(RoundedRectangle(cornerRadius: 16).stroke(AppTheme.borderColor(store.isDark), lineWidth: 0.8))
 
-                // Recent History (max 6)
+                // Recent History (isolated per mode, max 6 each)
+                let currentHistory = store.genHistory(for: mode)
                 VStack(alignment: .leading, spacing: 6) {
                     HStack {
                         Text(t("最近生成"))
                             .font(.system(size: 12, weight: .semibold))
                             .foregroundColor(.primary.opacity(0.6))
                         Spacer()
-                        if !store.genHistory.isEmpty {
+                        if !currentHistory.isEmpty {
                             Button {
                                 confirmClearHistory = true
                             } label: {
@@ -481,23 +571,24 @@ struct GeneratorView: View {
                     .padding(.horizontal, 4)
 
                     VStack(spacing: 0) {
-                        if store.genHistory.isEmpty {
+                        if currentHistory.isEmpty {
                             Text(t("暂无记录"))
                                 .font(.system(size: 12))
                                 .foregroundColor(.primary.opacity(0.45))
                                 .frame(maxWidth: .infinity)
                                 .padding(16)
                         } else {
-                            ForEach(Array(store.genHistory.enumerated()), id: \.offset) { idx, p in
+                            ForEach(Array(currentHistory.enumerated()), id: \.offset) { idx, p in
                                 if idx > 0 { InsetDivider(isDark: store.isDark) }
                                 HStack(spacing: 10) {
                                     Text(p)
                                         .font(.system(size: 12, design: .monospaced))
                                         .lineLimit(1)
+                                        .truncationMode(.tail)
                                     Spacer()
                                     Button(t("复制")) {
                                         KeychainAndBiometrics.copySensitive(p)
-                                        store.showToast(t("已复制"))
+                                        store.showToast(t("已复制密码"))
                                     }
                                     .font(.system(size: 12, weight: .semibold))
                                     .foregroundColor(AppTheme.brand)
@@ -513,16 +604,16 @@ struct GeneratorView: View {
                 }
             }
             .padding(16)
-            .padding(.bottom, 24)
+            .padding(.bottom, store.navStyle == "floating" ? 96 : 24)
         }
         .background(AppTheme.pageBackground(store.isDark).ignoresSafeArea())
         .onAppear {
-            if currentPwd.isEmpty { regenerate(recordHistory: true) }
+            if currentPwd.isEmpty { regenerate() }
         }
         .alert(t("清空最近生成记录？"), isPresented: $confirmClearHistory) {
             Button(t("取消"), role: .cancel) {}
-            Button(t("确认清空"), role: .destructive) {
-                store.clearGenHistory()
+            Button(t("清空记录"), role: .destructive) {
+                store.clearGenHistory(mode: mode)
             }
         } message: {
             Text(t("清空后将无法找回此前生成的临时密码，请确认重要密码已保存至保险箱。"))
@@ -532,6 +623,7 @@ struct GeneratorView: View {
     private func modeButton(key: String, label: String) -> some View {
         let on = mode == key
         return Button {
+            guard mode != key else { return }
             mode = key
             regenerate()
         } label: {
@@ -544,6 +636,22 @@ struct GeneratorView: View {
                 .cornerRadius(9)
         }
         .buttonStyle(.plain)
+    }
+
+    private func charsetBinding(_ binding: Binding<Bool>) -> Binding<Bool> {
+        Binding(
+            get: { binding.wrappedValue },
+            set: { next in
+                if !next {
+                    let activeCount = [optUpper, optLower, optNum, optSym].filter { $0 }.count
+                    if activeCount <= 1 {
+                        store.showToast(t("至少保留一种字符类型"), warn: true)
+                        return
+                    }
+                }
+                binding.wrappedValue = next
+            }
+        )
     }
 
     private func optionToggleRow(_ title: String, isOn: Binding<Bool>) -> some View {
@@ -563,12 +671,15 @@ struct GeneratorView: View {
     private func sepChip(_ value: String, _ label: String) -> some View {
         let on = bipSep == value
         return Button {
+            guard bipSep != value else { return }
             bipSep = value
             regenerate()
         } label: {
             Text(label)
                 .font(.system(size: 11, weight: .medium))
                 .foregroundColor(on ? .white : .primary.opacity(0.7))
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 6)
                 .background(on ? AppTheme.brand : Color.clear)
@@ -577,7 +688,7 @@ struct GeneratorView: View {
         .buttonStyle(.plain)
     }
 
-    private func regenerate(recordHistory: Bool = false) {
+    private func regenerate() {
         if mode == "random" {
             currentPwd = (try? SecureVaultCore.generatePassword(
                 length: Int(length),
@@ -593,9 +704,6 @@ struct GeneratorView: View {
                 sep: bipSep,
                 capitalize: bipCap
             )) ?? ""
-        }
-        if recordHistory {
-            store.recordGeneratedPassword(currentPwd)
         }
     }
 }

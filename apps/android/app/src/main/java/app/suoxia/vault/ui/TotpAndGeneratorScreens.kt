@@ -15,6 +15,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -23,6 +24,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -41,7 +43,8 @@ import kotlinx.coroutines.delay
 fun TotpTabScreen(
     p: SvPalette,
     vm: VaultViewModel,
-    onAddToken: () -> Unit
+    onAddToken: () -> Unit,
+    onEditToken: (StandaloneTotp) -> Unit = {}
 ) {
     val ctx = LocalContext.current
     var tick by remember { mutableIntStateOf(0) }
@@ -105,17 +108,28 @@ fun TotpTabScreen(
                     Text(t("未找到匹配的令牌"), fontSize = 12.sp, color = p.fg.copy(alpha = 0.5f))
                 }
             } else {
+                val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
                 LazyColumn(
                     modifier = Modifier.fillMaxWidth().weight(1f),
-                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 84.dp),
+                    contentPadding = PaddingValues(
+                        start = 16.dp,
+                        end = 16.dp,
+                        top = 4.dp,
+                        bottom = if (vm.navStyle == "floating") 96.dp + navBarBottom else 20.dp
+                    ),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     items(filtered, key = { it.id }) { token ->
-                        val (code, rem) = remember(tick, token.secret) {
-                            runCatching { RustCore.generateTotp(token.secret) }.getOrDefault("------" to 30)
+                        val (code, rem, period) = remember(tick, token.secret) {
+                            runCatching { RustCore.generateTotp(token.secret) }.getOrDefault(RustCore.TotpResult("------", 30, 30))
                         }
-                        val formatted = if (code.length == 6) "${code.substring(0, 3)} ${code.substring(3)}" else code
+                        val formatted = when (code.length) {
+                            6 -> "${code.substring(0, 3)} ${code.substring(3)}"
+                            8 -> "${code.substring(0, 4)} ${code.substring(4)}"
+                            else -> code
+                        }
                         val ringColor = if (rem <= 5) SvRose else SvIndigo
+                        val isSteam = token.secret.trim().lowercase().startsWith("steam://")
 
                         Surface(
                             shape = RoundedCornerShape(16.dp),
@@ -124,6 +138,10 @@ fun TotpTabScreen(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clickable {
+                                    if (code.isBlank() || code.startsWith("-")) {
+                                        vm.showToast(t("密钥无效"), true)
+                                        return@clickable
+                                    }
                                     BiometricAndKeystoreManager.copySensitive(ctx, token.issuer, code)
                                     vm.showToast(tf("已复制%s", token.issuer))
                                 }
@@ -134,12 +152,25 @@ fun TotpTabScreen(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
-                                    Text(token.issuer, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = p.fg, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        Text(token.issuer, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = p.fg, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                                        if (isSteam) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(4.dp))
+                                                    .background(SvIndigo.copy(alpha = 0.14f))
+                                                    .padding(horizontal = 5.dp, vertical = 1.dp)
+                                            ) {
+                                                Text("Steam", fontSize = 10.sp, fontWeight = FontWeight.Medium, color = SvIndigo)
+                                            }
+                                        }
+                                    }
                                     Text(
                                         token.account.ifEmpty { t("动态令牌") },
                                         fontSize = 12.sp,
                                         color = p.fg.copy(alpha = 0.55f),
                                         maxLines = 1,
+                                        softWrap = false,
                                         overflow = TextOverflow.Ellipsis
                                     )
                                     Text(
@@ -147,20 +178,41 @@ fun TotpTabScreen(
                                         fontSize = 24.sp,
                                         fontWeight = FontWeight.Bold,
                                         fontFamily = FontFamily.Monospace,
-                                        color = SvIndigo,
+                                        color = ringColor,
                                         letterSpacing = 1.sp,
+                                        maxLines = 1,
+                                        softWrap = false,
                                         modifier = Modifier.padding(top = 4.dp)
                                     )
                                 }
                                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     Box(
-                                        modifier = Modifier
-                                            .size(40.dp)
-                                            .clip(CircleShape)
-                                            .border(2.dp, ringColor, CircleShape),
+                                        modifier = Modifier.size(40.dp),
                                         contentAlignment = Alignment.Center
                                     ) {
-                                        Text("${rem}s", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = ringColor)
+                                        CircularProgressIndicator(
+                                            progress = { (rem.coerceIn(0, period) / period.toFloat()) },
+                                            modifier = Modifier.fillMaxSize(),
+                                            color = ringColor,
+                                            trackColor = p.sub,
+                                            strokeWidth = 2.5.dp
+                                        )
+                                        Text(
+                                            "${rem}s",
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = ringColor,
+                                            style = TextStyle(fontFeatureSettings = "tnum")
+                                        )
+                                    }
+                                    Box(
+                                        modifier = Modifier
+                                            .size(32.dp)
+                                            .clip(CircleShape)
+                                            .clickable { onEditToken(token) },
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(Icons.Outlined.Edit, contentDescription = t("编辑"), tint = p.fg.copy(alpha = 0.55f), modifier = Modifier.size(17.dp))
                                     }
                                     Box(
                                         modifier = Modifier
@@ -214,16 +266,17 @@ fun TotpTabScreen(
 fun AddTotpSheet(
     p: SvPalette,
     vm: VaultViewModel,
+    existing: StandaloneTotp? = null,
     onScanQr: () -> Unit,
     onDismiss: () -> Unit
 ) {
-    var issuer by remember { mutableStateOf("") }
-    var account by remember { mutableStateOf("") }
-    var secret by remember { mutableStateOf("") }
+    var issuer by remember(existing) { mutableStateOf(existing?.issuer ?: "") }
+    var account by remember(existing) { mutableStateOf(existing?.account ?: "") }
+    var secret by remember(existing) { mutableStateOf(existing?.secret ?: "") }
 
     SvPageSheet(
         p = p,
-        title = t("添加动态令牌"),
+        title = if (existing != null) t("编辑动态令牌") else t("添加动态令牌"),
         onDismiss = onDismiss,
         leftLabel = t("取消"),
         rightAction = {
@@ -233,7 +286,12 @@ fun AddTotpSheet(
                 fontWeight = FontWeight.SemiBold,
                 color = SvIndigo,
                 modifier = Modifier.clickable {
-                    if (vm.addStandaloneTotp(issuer, account, secret)) {
+                    val ok = if (existing != null) {
+                        vm.updateStandaloneTotp(existing.id, issuer, account, secret)
+                    } else {
+                        vm.addStandaloneTotp(issuer, account, secret)
+                    }
+                    if (ok) {
                         onDismiss()
                     }
                 }
@@ -247,34 +305,36 @@ fun AddTotpSheet(
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            // Gradient QR button
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(Brush.horizontalGradient(listOf(SvIndigo, SvViolet)))
-                    .clickable { onScanQr() }
-                    .padding(16.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
+            // Gradient QR button (only for new token)
+            if (existing == null) {
                 Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(Brush.horizontalGradient(listOf(SvIndigo, SvViolet)))
+                        .clickable { onScanQr() }
+                        .padding(16.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Box(
-                        modifier = Modifier.size(40.dp).clip(CircleShape).background(Color.White.copy(alpha = 0.16f)),
-                        contentAlignment = Alignment.Center
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        modifier = Modifier.weight(1f)
                     ) {
-                        Icon(Icons.Filled.QrCodeScanner, null, tint = Color.White, modifier = Modifier.size(20.dp))
+                        Box(
+                            modifier = Modifier.size(40.dp).clip(CircleShape).background(Color.White.copy(alpha = 0.16f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(Icons.Filled.QrCodeScanner, null, tint = Color.White, modifier = Modifier.size(20.dp))
+                        }
+                        Column {
+                            Text(t("扫描二维码快速添加"), color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                            Text(t("对准服务商二维码自动识别"), color = Color.White.copy(alpha = 0.8f), fontSize = 12.sp)
+                        }
                     }
-                    Column {
-                        Text(t("扫描二维码快速添加"), color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-                        Text(t("对准服务商二维码自动识别"), color = Color.White.copy(alpha = 0.8f), fontSize = 12.sp)
-                    }
+                    Text("›", color = Color.White.copy(alpha = 0.85f), fontSize = 18.sp)
                 }
-                Text("›", color = Color.White.copy(alpha = 0.85f), fontSize = 18.sp)
             }
 
             // Divider
@@ -323,32 +383,47 @@ fun GeneratorTabScreen(
 
     var showClearConfirm by remember { mutableStateOf(false) }
 
-    fun nextPassword(recordHistory: Boolean = false): String {
-        val out = if (mode == "random") {
-            RustCore.generatePassword(length, upper, lower, numbers, symbols, excludeAmbiguous)
-        } else {
-            RustCore.generateBip39(bipWords, bipSep, bipCap)
-        }
-        if (recordHistory) {
-            vm.addGenHistory(out)
-        }
-        return out
+    fun nextPassword(): String {
+        return runCatching {
+            if (mode == "random") {
+                RustCore.generatePassword(length, upper, lower, numbers, symbols, excludeAmbiguous)
+            } else {
+                RustCore.generateBip39(bipWords, bipSep, bipCap)
+            }
+        }.getOrDefault("")
     }
 
     var currentPwd by remember { mutableStateOf("") }
     LaunchedEffect(Unit) {
-        if (currentPwd.isEmpty()) currentPwd = nextPassword(recordHistory = false)
+        if (currentPwd.isEmpty()) currentPwd = nextPassword()
     }
 
-    val strengthBadge = if (mode == "random") {
-        val score = (length * 5.9).toInt()
-        when {
-            score >= 90 -> t("密码强度：极强")
-            score >= 65 -> t("密码强度：高")
-            else -> t("密码强度：中等")
-        }
+    val entropyBits = if (mode == "random") {
+        val pool = (if (upper) (if (excludeAmbiguous) 24 else 26) else 0) +
+            (if (lower) (if (excludeAmbiguous) 25 else 26) else 0) +
+            (if (numbers) (if (excludeAmbiguous) 8 else 10) else 0) +
+            (if (symbols) 13 else 0)
+        if (pool > 1) length * kotlin.math.ln(pool.toDouble()) / kotlin.math.ln(2.0) else 0.0
     } else {
-        if (bipWords * 11 >= 66) t("密码强度：极强") else t("密码强度：高")
+        bipWords * 11.0
+    }
+    val strengthBadge = when {
+        entropyBits >= 75.0 -> t("密码强度：极强")
+        entropyBits >= 55.0 -> t("密码强度：高")
+        entropyBits >= 40.0 -> t("密码强度：中等")
+        else -> t("密码强度：弱")
+    }
+    val strengthFg = when {
+        entropyBits >= 75.0 -> Color(0xFF6EE7B7)
+        entropyBits >= 55.0 -> Color(0xFF7DD3FC)
+        entropyBits >= 40.0 -> Color(0xFFFCD34D)
+        else -> Color(0xFFFDA4AF)
+    }
+    val strengthBg = when {
+        entropyBits >= 75.0 -> SvEmerald.copy(alpha = 0.2f)
+        entropyBits >= 55.0 -> Color(0x330EA5E9)
+        entropyBits >= 40.0 -> Color(0x33F59E0B)
+        else -> Color(0x33F43F5E)
     }
 
     Column(
@@ -377,7 +452,7 @@ fun GeneratorTabScreen(
                     Box(
                         modifier = Modifier
                             .clip(RoundedCornerShape(9.dp))
-                            .background(if (on) Color.White else Color.Transparent)
+                            .background(if (on) p.card else Color.Transparent)
                             .clickable {
                                 if (mode != key) {
                                     mode = key
@@ -390,7 +465,7 @@ fun GeneratorTabScreen(
                             lbl,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Medium,
-                            color = if (on) Color(0xFF0F172A) else p.fg.copy(alpha = 0.7f)
+                            color = if (on) p.fg else p.fg.copy(alpha = 0.7f)
                         )
                     }
                 }
@@ -410,7 +485,7 @@ fun GeneratorTabScreen(
                     fontFamily = FontFamily.Monospace,
                     fontSize = 16.sp,
                     lineHeight = 24.sp,
-                    modifier = Modifier.defaultMinSize(minHeight = 48.dp)
+                    modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 48.dp)
                 )
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -420,33 +495,34 @@ fun GeneratorTabScreen(
                     Box(
                         modifier = Modifier
                             .clip(CircleShape)
-                            .background(SvEmerald.copy(alpha = 0.2f))
+                            .background(strengthBg)
                             .padding(horizontal = 10.dp, vertical = 4.dp)
                     ) {
-                        Text(strengthBadge, color = Color(0xFF6EE7B7), fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                        Text(strengthBadge, color = strengthFg, fontSize = 12.sp, fontWeight = FontWeight.Medium, maxLines = 1, softWrap = false)
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Box(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(8.dp))
                                 .background(Color(0xFF1E293B))
-                                .clickable { currentPwd = nextPassword(recordHistory = true) }
+                                .clickable { currentPwd = nextPassword() }
                                 .padding(horizontal = 12.dp, vertical = 6.dp)
                         ) {
-                            Text(t("换一个"), color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                            Text(t("换一个"), color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Medium, maxLines = 1, softWrap = false)
                         }
                         Box(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(8.dp))
                                 .background(SvIndigo)
                                 .clickable {
-                                    vm.addGenHistory(currentPwd)
+                                    if (currentPwd.isEmpty()) return@clickable
+                                    vm.addGenHistory(mode, currentPwd)
                                     BiometricAndKeystoreManager.copySensitive(ctx, t("密码"), currentPwd)
                                     vm.showToast(tf("已复制%s", t("密码")))
                                 }
                                 .padding(horizontal = 12.dp, vertical = 6.dp)
                         ) {
-                            Text(t("复制"), color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                            Text(t("复制"), color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
                         }
                     }
                 }
@@ -464,21 +540,30 @@ fun GeneratorTabScreen(
                     Slider(
                         value = length.toFloat(),
                         onValueChange = {
-                            length = it.toInt()
-                            currentPwd = nextPassword(recordHistory = false)
-                        },
-                        onValueChangeFinished = {
-                            vm.addGenHistory(currentPwd)
+                            val next = kotlin.math.round(it).toInt()
+                            if (next != length) {
+                                length = next
+                                currentPwd = nextPassword()
+                            }
                         },
                         valueRange = 8f..48f,
                         colors = SliderDefaults.colors(thumbColor = SvIndigo, activeTrackColor = SvIndigo)
                     )
                 }
+                fun canChangeCharset(nextOn: Boolean): Boolean {
+                    if (nextOn) return true
+                    val activeCount = listOf(upper, lower, numbers, symbols).count { it }
+                    if (activeCount <= 1) {
+                        vm.showToast(t("至少保留一种字符类型"), warn = true)
+                        return false
+                    }
+                    return true
+                }
                 val toggles = listOf(
-                    Triple(t("大写字母 (A-Z)"), upper) { v: Boolean -> upper = v; currentPwd = nextPassword() },
-                    Triple(t("小写字母 (a-z)"), lower) { v: Boolean -> lower = v; currentPwd = nextPassword() },
-                    Triple(t("数字 (0-9)"), numbers) { v: Boolean -> numbers = v; currentPwd = nextPassword() },
-                    Triple(t("特殊符号 (!@#\$%)"), symbols) { v: Boolean -> symbols = v; currentPwd = nextPassword() },
+                    Triple(t("大写字母 (A-Z)"), upper) { v: Boolean -> if (canChangeCharset(v)) { upper = v; currentPwd = nextPassword() } },
+                    Triple(t("小写字母 (a-z)"), lower) { v: Boolean -> if (canChangeCharset(v)) { lower = v; currentPwd = nextPassword() } },
+                    Triple(t("数字 (0-9)"), numbers) { v: Boolean -> if (canChangeCharset(v)) { numbers = v; currentPwd = nextPassword() } },
+                    Triple(t("特殊符号 (!@#\$%)"), symbols) { v: Boolean -> if (canChangeCharset(v)) { symbols = v; currentPwd = nextPassword() } },
                     Triple(t("排除易混淆字符 (0/O, 1/l/I)"), excludeAmbiguous) { v: Boolean -> excludeAmbiguous = v; currentPwd = nextPassword() }
                 )
                 toggles.forEach { (lbl, checked, onChange) ->
@@ -488,7 +573,7 @@ fun GeneratorTabScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text(lbl, fontSize = 14.sp, color = p.fg, modifier = Modifier.weight(1f))
+                        Text(lbl, fontSize = 14.sp, color = p.fg, modifier = Modifier.weight(1f).padding(end = 12.dp))
                         SvSwitch(checked = checked, onCheckedChange = onChange)
                     }
                 }
@@ -501,11 +586,11 @@ fun GeneratorTabScreen(
                     Slider(
                         value = bipWords.toFloat(),
                         onValueChange = {
-                            bipWords = it.toInt()
-                            currentPwd = nextPassword(recordHistory = false)
-                        },
-                        onValueChangeFinished = {
-                            vm.addGenHistory(currentPwd)
+                            val next = kotlin.math.round(it).toInt()
+                            if (next != bipWords) {
+                                bipWords = next
+                                currentPwd = nextPassword()
+                            }
                         },
                         valueRange = 3f..10f,
                         steps = 6,
@@ -532,13 +617,15 @@ fun GeneratorTabScreen(
                                     .clip(RoundedCornerShape(8.dp))
                                     .background(if (on) SvIndigo else Color.Transparent)
                                     .clickable {
-                                        bipSep = sep
-                                        currentPwd = nextPassword()
+                                        if (bipSep != sep) {
+                                            bipSep = sep
+                                            currentPwd = nextPassword()
+                                        }
                                     }
                                     .padding(vertical = 6.dp),
                                 contentAlignment = Alignment.Center
                             ) {
-                                Text(lbl, fontSize = 11.sp, fontWeight = FontWeight.Medium, color = if (on) Color.White else p.fg.copy(alpha = 0.7f), maxLines = 1)
+                                Text(lbl, fontSize = 11.sp, fontWeight = FontWeight.Medium, color = if (on) Color.White else p.fg.copy(alpha = 0.7f), maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                             }
                         }
                     }
@@ -555,15 +642,20 @@ fun GeneratorTabScreen(
             }
         }
 
-        // Recent History
-        Column(verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(bottom = 16.dp)) {
+        // Recent History (isolated per mode)
+        val currentHistory = vm.genHistoryFor(mode)
+        val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+        Column(
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+            modifier = Modifier.padding(bottom = if (vm.navStyle == "floating") 96.dp + navBarBottom else 16.dp)
+        ) {
             Row(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(t("最近生成"), fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = p.fg.copy(alpha = 0.6f))
-                if (vm.genHistory.isNotEmpty()) {
+                if (currentHistory.isNotEmpty()) {
                     Text(
                         t("清空"),
                         fontSize = 12.sp,
@@ -574,12 +666,12 @@ fun GeneratorTabScreen(
                 }
             }
             SvGroupedCard(p = p) {
-                if (vm.genHistory.isEmpty()) {
+                if (currentHistory.isEmpty()) {
                     Box(modifier = Modifier.fillMaxWidth().padding(16.dp), contentAlignment = Alignment.Center) {
                         Text(t("暂无记录"), fontSize = 12.sp, color = p.fg.copy(alpha = 0.45f))
                     }
                 } else {
-                    vm.genHistory.forEachIndexed { idx, hPwd ->
+                    currentHistory.forEachIndexed { idx, hPwd ->
                         if (idx > 0) SvHairlineDivider(p)
                         Row(
                             modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
@@ -592,6 +684,7 @@ fun GeneratorTabScreen(
                                 fontSize = 12.sp,
                                 color = p.fg,
                                 maxLines = 1,
+                                softWrap = false,
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f).padding(end = 12.dp)
                             )
@@ -621,7 +714,7 @@ fun GeneratorTabScreen(
             isDestructive = true,
             onDismiss = { showClearConfirm = false },
             onConfirm = {
-                vm.clearGenHistory()
+                vm.clearGenHistory(mode)
                 showClearConfirm = false
             }
         )

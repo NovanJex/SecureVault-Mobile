@@ -1,10 +1,12 @@
 import { userAuth } from '@kit.UserAuthenticationKit';
+import { vibrator } from '@kit.SensorServiceKit';
 import { huks } from '@kit.UniversalKeystoreKit';
 import { cryptoFramework } from '@kit.CryptoArchitectureKit';
+import { http } from '@kit.NetworkKit';
 import { util } from '@kit.ArkTS';
 import { scanBarcode, scanCore } from '@kit.ScanKit';
 import { common, Want } from '@kit.AbilityKit';
-import { window } from '@kit.ArkUI';
+import { display, window } from '@kit.ArkUI';
 import { pasteboard } from '@kit.BasicServicesKit';
 import { fileIo, picker } from '@kit.CoreFileKit';
 import { t } from '../i18n/AppI18n';
@@ -14,13 +16,81 @@ const HUKS_KEY_ALIAS = 'suoxia_master_wrap_key';
 const HUKS_AAD_BYTES: Uint8Array = new Uint8Array([83, 85, 79, 88, 73, 65]); // "SUOXIA"
 const HUKS_GCM_TAG_LEN = 16;
 
-type SingleAuthOutcome = 'success' | 'cancelled' | 'failed';
+export type BiometricAuthOutcome = 'success' | 'switch_custom' | 'cancelled' | 'failed';
+
+export interface UpdateCheckResult {
+  status: 'update_available' | 'up_to_date' | 'error';
+  latestVersion: string;
+  releaseUrl: string;
+}
+
+function compareSemver(remoteRaw: string, localRaw: string): number {
+  const clean = (v: string): number[] =>
+    v.trim().replace(/^[vV]/, '').split('-')[0].split('.').map((n: string) => {
+      const parsed = parseInt(n, 10);
+      return isNaN(parsed) ? 0 : parsed;
+    });
+  const r = clean(remoteRaw);
+  const l = clean(localRaw);
+  const len = Math.max(r.length, l.length);
+  for (let i = 0; i < len; i++) {
+    const rv = i < r.length ? r[i] : 0;
+    const lv = i < l.length ? l[i] : 0;
+    if (rv !== lv) {
+      return rv > lv ? 1 : -1;
+    }
+  }
+  return 0;
+}
 
 export class SecurityService {
   private static mainWindow: window.Window | null = null;
+  private static bottomSafeInsetVp: number = 24;
+  private static biometricBusyCount: number = 0;
+
+  static isBiometricInProgress(): boolean {
+    return SecurityService.biometricBusyCount > 0;
+  }
 
   static attachWindow(win: window.Window): void {
     SecurityService.mainWindow = win;
+    SecurityService.refreshBottomSafeInset(win);
+    try {
+      win.on('avoidAreaChange', (data: window.AvoidAreaOptions) => {
+        if (
+          data.type === window.AvoidAreaType.TYPE_NAVIGATION_INDICATOR ||
+          data.type === window.AvoidAreaType.TYPE_SYSTEM
+        ) {
+          SecurityService.refreshBottomSafeInset(win);
+        }
+      });
+    } catch (_) {
+      // Ignore on devices/previewers where avoidAreaChange is unavailable
+    }
+  }
+
+  private static refreshBottomSafeInset(win: window.Window): void {
+    try {
+      const indPx = win.getWindowAvoidArea(window.AvoidAreaType.TYPE_NAVIGATION_INDICATOR).bottomRect.height;
+      const sysPx = win.getWindowAvoidArea(window.AvoidAreaType.TYPE_SYSTEM).bottomRect.height;
+      const maxPx = Math.max(indPx, sysPx);
+      const density = display.getDefaultDisplaySync().densityPixels || 3;
+      if (maxPx > 0) {
+        SecurityService.bottomSafeInsetVp = Math.round(maxPx / density);
+      } else {
+        SecurityService.bottomSafeInsetVp = 0;
+      }
+    } catch (_) {
+      // Keep fallback value
+    }
+  }
+
+  /**
+   * Returns bottom padding (in vp) that equals `extraVp` of visible breathing space
+   * above the device's real system navigation indicator / 3-button nav bar.
+   */
+  static sheetBottomPad(extraVp: number = 24): number {
+    return extraVp + SecurityService.bottomSafeInsetVp;
   }
 
   static applyImmersiveSystemBars(isDark: boolean): void {
@@ -50,9 +120,33 @@ export class SecurityService {
     }
   }
 
+  private static clipboardClearTimer: number = -1;
+
   static copySensitive(text: string): void {
+    if (SecurityService.clipboardClearTimer >= 0) {
+      clearTimeout(SecurityService.clipboardClearTimer);
+      SecurityService.clipboardClearTimer = -1;
+    }
+    const pb = pasteboard.getSystemPasteboard();
     const data = pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, text);
-    pasteboard.getSystemPasteboard().setData(data).catch(() => {});
+    pb.setData(data).then(() => {
+      let expectedCount = -1;
+      try {
+        expectedCount = pb.getChangeCount();
+      } catch (_) {
+        expectedCount = -1;
+      }
+      SecurityService.clipboardClearTimer = setTimeout(() => {
+        SecurityService.clipboardClearTimer = -1;
+        try {
+          if (expectedCount < 0 || pb.getChangeCount() === expectedCount) {
+            pb.clearData().catch(() => {});
+          }
+        } catch (_) {
+          // Ignore pasteboard clear failures when app is suspended
+        }
+      }, 60000);
+    }).catch(() => {});
   }
 
   static openExternalUrl(context: common.UIAbilityContext, url: string): boolean {
@@ -66,6 +160,62 @@ export class SecurityService {
       return true;
     } catch (_) {
       return false;
+    }
+  }
+
+  static async checkLatestRelease(
+    currentVersion: string,
+    apiUrl: string,
+    fallbackUrl: string
+  ): Promise<UpdateCheckResult> {
+    const req = http.createHttp();
+    try {
+      const resp = await req.request(apiUrl, {
+        method: http.RequestMethod.GET,
+        header: {
+          'Accept': 'application/vnd.github+json',
+          'User-Agent': `SecureVault-Mobile/${currentVersion}`,
+        },
+        connectTimeout: 10000,
+        readTimeout: 10000,
+        expectDataType: http.HttpDataType.STRING,
+      });
+      if (resp.responseCode === 404) {
+        return { status: 'up_to_date', latestVersion: `v${currentVersion}`, releaseUrl: fallbackUrl };
+      }
+      if (resp.responseCode < 200 || resp.responseCode >= 300) {
+        return { status: 'error', latestVersion: '', releaseUrl: fallbackUrl };
+      }
+      const rawText = typeof resp.result === 'string' ? resp.result : `${resp.result}`;
+      const json = JSON.parse(rawText) as Record<string, Object>;
+      const tag = typeof json['tag_name'] === 'string' ? (json['tag_name'] as string).trim() : '';
+      const htmlUrl = typeof json['html_url'] === 'string' ? (json['html_url'] as string).trim() : fallbackUrl;
+      if (tag.length === 0) {
+        return { status: 'up_to_date', latestVersion: `v${currentVersion}`, releaseUrl: htmlUrl };
+      }
+      if (compareSemver(tag, currentVersion) > 0) {
+        return { status: 'update_available', latestVersion: tag, releaseUrl: htmlUrl };
+      }
+      return { status: 'up_to_date', latestVersion: tag, releaseUrl: htmlUrl };
+    } catch (_) {
+      return { status: 'error', latestVersion: '', releaseUrl: fallbackUrl };
+    } finally {
+      try {
+        req.destroy();
+      } catch (_) {
+        // Ignore cleanup error
+      }
+    }
+  }
+
+  static deleteTempFile(path: string): void {
+    if (!path || path.length === 0) {
+      return;
+    }
+    try {
+      fileIo.unlinkSync(path);
+    } catch (_) {
+      // Ignore if file already removed
     }
   }
 
@@ -177,62 +327,224 @@ export class SecurityService {
     return lastSlash >= 0 ? decoded.slice(lastSlash + 1) : suggestedFileName;
   }
 
-  private static randomBytes(length: number): Uint8Array {
-    try {
-      const rand = cryptoFramework.createRandom();
-      const blob = rand.generateRandomSync(length);
-      if (blob && blob.data && blob.data.length === length) {
-        return blob.data;
-      }
-    } catch (_) {
-      // Fallback below
+  private static bytesToHex(bytes: Uint8Array): string {
+    let out = '';
+    for (let i = 0; i < bytes.length; i++) {
+      out += bytes[i].toString(16).padStart(2, '0');
     }
-    const fallback = new Uint8Array(length);
-    for (let i = 0; i < length; i++) {
-      fallback[i] = Math.floor(Math.random() * 256);
-    }
-    return fallback;
+    return out;
   }
 
-  /**
-   * HarmonyOS NEXT biometric auth: prefer Face, fallback to Fingerprint only on non-cancel failure.
-   */
-  static async authenticateBiometric(preferFace: boolean, allowFinger: boolean): Promise<boolean> {
-    const authTypes: userAuth.UserAuthType[] = [];
-    if (preferFace) {
-      authTypes.push(userAuth.UserAuthType.FACE);
-    }
-    if (allowFinger) {
-      authTypes.push(userAuth.UserAuthType.FINGERPRINT);
-    }
-    if (authTypes.length === 0) {
+  private static constantTimeEqual(a: string, b: string): boolean {
+    if (a.length !== b.length) {
       return false;
     }
+    let diff = 0;
+    for (let i = 0; i < a.length; i++) {
+      diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+    }
+    return diff === 0;
+  }
 
-    for (let i = 0; i < authTypes.length; i++) {
-      const outcome = await SecurityService.runSingleAuth(authTypes[i]);
-      if (outcome === 'success') {
-        return true;
+  static isHashedGesturePattern(stored: string): boolean {
+    return stored.startsWith('gh1:');
+  }
+
+  static hashGesturePattern(rawPattern: string): string {
+    if (rawPattern.length === 0) {
+      return '';
+    }
+    const saltHex = SecurityService.bytesToHex(SecurityService.randomBytes(16));
+    const md = cryptoFramework.createMd('SHA256');
+    const encoder = new util.TextEncoder();
+    const payload = encoder.encodeInto(`suoxia_gesture_v1:${saltHex}:${rawPattern}`);
+    md.updateSync({ data: payload });
+    const digest = md.digestSync();
+    return `gh1:${saltHex}:${SecurityService.bytesToHex(digest.data)}`;
+  }
+
+  static verifyGesturePattern(input: string, stored: string): boolean {
+    if (input.length === 0 || stored.length === 0) {
+      return false;
+    }
+    if (stored.startsWith('gh1:')) {
+      const parts = stored.split(':');
+      if (parts.length !== 3 || parts[1].length === 0 || parts[2].length === 0) {
+        return false;
       }
-      if (outcome === 'cancelled') {
+      try {
+        const md = cryptoFramework.createMd('SHA256');
+        const encoder = new util.TextEncoder();
+        const payload = encoder.encodeInto(`suoxia_gesture_v1:${parts[1]}:${input}`);
+        md.updateSync({ data: payload });
+        const digest = md.digestSync();
+        const actualHex = SecurityService.bytesToHex(digest.data);
+        return SecurityService.constantTimeEqual(actualHex, parts[2]);
+      } catch (_) {
         return false;
       }
     }
-    return false;
+    // Legacy plaintext compatibility
+    return SecurityService.constantTimeEqual(input, stored);
   }
 
-  private static runSingleAuth(authType: userAuth.UserAuthType): Promise<SingleAuthOutcome> {
-    return new Promise<SingleAuthOutcome>((resolve) => {
+  private static randomBytes(length: number): Uint8Array {
+    const rand = cryptoFramework.createRandom();
+    const blob = rand.generateRandomSync(length);
+    if (blob && blob.data && blob.data.length === length) {
+      return blob.data;
+    }
+    throw new Error('Secure random generation failed');
+  }
+
+  /**
+   * Trigger a crisp tactile click feedback for custom controls (e.g. switches, gesture dots).
+   * Uses `haptic.effect.hard` + `physicalFeedback` usage with a 16ms time fallback so it is
+   * clearly felt on HarmonyOS linear motors.
+   */
+  static hapticClick(): void {
+    try {
+      vibrator.startVibration(
+        { type: 'preset', effectId: 'haptic.effect.hard', count: 1, intensity: 40 },
+        { usage: 'physicalFeedback' }
+      ).catch(() => {
+        try {
+          vibrator.startVibration(
+            { type: 'time', duration: 8 },
+            { usage: 'physicalFeedback' }
+          ).catch(() => {});
+        } catch (_) {
+          // Ignore on devices/previewers where vibrator is unavailable
+        }
+      });
+    } catch (_) {
+      // Ignore on devices/previewers where vibrator is unavailable
+    }
+  }
+
+  /**
+   * HarmonyOS NEXT biometric auth following official UserAuthenticationKit WidgetParam.navigationButtonText spec.
+   * - Single authType per session (avoids 12500005 TYPE_NOT_SUPPORT on [FACE, FINGERPRINT] without PIN).
+   * - Configures navigationButtonText so the system failure dialog natively shows "Use Fingerprint" / "Use Pattern" / "Use Master Password".
+   * - Captures CANCELED_FROM_WIDGET (12500011) to seamlessly switch from Face -> Fingerprint -> Custom (Pattern/Password).
+   */
+  static async authenticateBiometricDetailed(
+    preferFace: boolean,
+    allowFinger: boolean,
+    customFallbackLabel?: string,
+    promptTitle?: string
+  ): Promise<BiometricAuthOutcome> {
+    const requestedTypes: userAuth.UserAuthType[] = [];
+    if (preferFace) {
+      requestedTypes.push(userAuth.UserAuthType.FACE);
+    }
+    if (allowFinger) {
+      requestedTypes.push(userAuth.UserAuthType.FINGERPRINT);
+    }
+    if (requestedTypes.length === 0) {
+      return 'failed';
+    }
+
+    const availableTypes: userAuth.UserAuthType[] = [];
+    for (let i = 0; i < requestedTypes.length; i++) {
       try {
-        userAuth.getAvailableStatus(authType, userAuth.AuthTrustLevel.ATL2);
+        userAuth.getAvailableStatus(requestedTypes[i], userAuth.AuthTrustLevel.ATL2);
+        availableTypes.push(requestedTypes[i]);
+      } catch (_) {
+        // Skip unsupported, unenrolled, or locked-out biometric type
+      }
+    }
+    if (availableTypes.length === 0) {
+      return 'failed';
+    }
+
+    const fallbackText = customFallbackLabel && customFallbackLabel.length > 0
+      ? customFallbackLabel
+      : t('使用主密码');
+
+    const resolvedTitle = promptTitle && promptTitle.length > 0
+      ? promptTitle
+      : t('验证身份以解锁锁匣');
+
+    for (let i = 0; i < availableTypes.length; i++) {
+      const hasNextBiometric = i + 1 < availableTypes.length;
+      const navText = hasNextBiometric ? t('使用指纹解锁') : fallbackText;
+      const outcome = await SecurityService.runSingleAuth(availableTypes[i], navText, resolvedTitle);
+
+      if (outcome === 'success') {
+        return 'success';
+      }
+
+      if (outcome === 'switch_custom') {
+        if (hasNextBiometric) {
+          // Launch Fingerprint immediately (0ms); runSingleAuth handles BUSY with a brief retry if needed
+          continue;
+        }
+        return 'switch_custom';
+      }
+
+      if (outcome === 'cancelled') {
+        // User tapped top-right X: check if all enabled biometrics are now locked out
+        let anyStillAvailable = false;
+        for (let j = 0; j < availableTypes.length; j++) {
+          try {
+            userAuth.getAvailableStatus(availableTypes[j], userAuth.AuthTrustLevel.ATL2);
+            anyStillAvailable = true;
+            break;
+          } catch (_) {
+            // Locked out or unavailable
+          }
+        }
+        return anyStillAvailable ? 'cancelled' : 'failed';
+      }
+
+      // outcome === 'failed' (e.g. LOCKED 12500009 or hardware failure): advance to next biometric immediately
+      if (hasNextBiometric) {
+        continue;
+      }
+    }
+    return 'failed';
+  }
+
+  static async authenticateBiometric(
+    preferFace: boolean,
+    allowFinger: boolean,
+    customFallbackLabel?: string,
+    promptTitle?: string
+  ): Promise<boolean> {
+    return (await SecurityService.authenticateBiometricDetailed(
+      preferFace,
+      allowFinger,
+      customFallbackLabel,
+      promptTitle
+    )) === 'success';
+  }
+
+  private static runSingleAuth(
+    authType: userAuth.UserAuthType,
+    navigationButtonText: string,
+    promptTitle: string,
+    allowBusyRetry: boolean = true
+  ): Promise<BiometricAuthOutcome> {
+    return new Promise<BiometricAuthOutcome>((resolve) => {
+      try {
         const challenge = SecurityService.randomBytes(16);
         const authParam: userAuth.AuthParam = {
           challenge,
           authType: [authType],
           authTrustLevel: userAuth.AuthTrustLevel.ATL2,
         };
-        const instance = userAuth.getUserAuthInstance(authParam, { title: t('验证身份以解锁锁匣') });
+        const widgetParam: userAuth.WidgetParam = {
+          title: promptTitle,
+          navigationButtonText,
+        };
+        const instance = userAuth.getUserAuthInstance(authParam, widgetParam);
         let settled = false;
+        SecurityService.biometricBusyCount += 1;
+        const finish = (outcome: BiometricAuthOutcome): void => {
+          SecurityService.biometricBusyCount = Math.max(0, SecurityService.biometricBusyCount - 1);
+          resolve(outcome);
+        };
         instance.on('result', {
           onResult(result: userAuth.UserAuthResult) {
             try {
@@ -245,19 +557,24 @@ export class SecurityService {
             }
             settled = true;
             if (result.result === userAuth.UserAuthResultCode.SUCCESS) {
-              resolve('success');
-            } else if (
-              result.result === userAuth.UserAuthResultCode.CANCELED ||
-              result.result === userAuth.UserAuthResultCode.CANCELED_FROM_WIDGET
-            ) {
-              resolve('cancelled');
+              finish('success');
+            } else if (result.result === userAuth.UserAuthResultCode.CANCELED_FROM_WIDGET) {
+              finish('switch_custom');
+            } else if (result.result === userAuth.UserAuthResultCode.CANCELED) {
+              finish('cancelled');
+            } else if (result.result === userAuth.UserAuthResultCode.BUSY && allowBusyRetry) {
+              SecurityService.biometricBusyCount = Math.max(0, SecurityService.biometricBusyCount - 1);
+              setTimeout(() => {
+                SecurityService.runSingleAuth(authType, navigationButtonText, promptTitle, false).then(resolve);
+              }, 120);
             } else {
-              resolve('failed');
+              finish('failed');
             }
           }
         });
         instance.start();
       } catch (_) {
+        SecurityService.biometricBusyCount = Math.max(0, SecurityService.biometricBusyCount - 1);
         resolve('failed');
       }
     });
@@ -314,7 +631,7 @@ export class SecurityService {
     try {
       const ready = await SecurityService.ensureHuksKey();
       if (!ready) {
-        return `plain1:${b64Helper.encodeToStringSync(plainBytes)}`;
+        return '';
       }
       const nonce = SecurityService.randomBytes(12);
       const props: huks.HuksParam[] = [
@@ -337,9 +654,9 @@ export class SecurityService {
         return `huks1:${nonceB64}:${cipherB64}`;
       }
     } catch (_) {
-      // Safe fallback below
+      // Never downgrade hardware key wrapping to plaintext
     }
-    return `plain1:${b64Helper.encodeToStringSync(plainBytes)}`;
+    return '';
   }
 
   /**
@@ -352,10 +669,6 @@ export class SecurityService {
     const b64Helper = new util.Base64Helper();
     const decoder = util.TextDecoder.create('utf-8');
     try {
-      if (wrapped.startsWith('plain1:')) {
-        const rawBytes = b64Helper.decodeSync(wrapped.slice(7));
-        return decoder.decodeToString(rawBytes);
-      }
       if (wrapped.startsWith('huks1:')) {
         const rest = wrapped.slice(6);
         const sep = rest.indexOf(':');

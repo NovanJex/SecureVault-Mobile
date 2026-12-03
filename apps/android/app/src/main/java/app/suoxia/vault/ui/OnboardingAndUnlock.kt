@@ -1,5 +1,15 @@
 package app.suoxia.vault.ui
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -7,9 +17,12 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Cloud
+import androidx.compose.material.icons.filled.Face
 import androidx.compose.material.icons.filled.Fingerprint
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Shield
@@ -19,17 +32,24 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.fragment.app.FragmentActivity
 import app.suoxia.vault.i18n.t
 import app.suoxia.vault.security.BiometricAndKeystoreManager
 import app.suoxia.vault.state.VaultViewModel
+import kotlinx.coroutines.launch
+import kotlin.math.roundToInt
 
 @Composable
 fun OnboardingScreen(
@@ -411,168 +431,491 @@ fun UnlockScreen(
     vm: VaultViewModel
 ) {
     var pwd by remember { mutableStateOf("") }
-    var forcePassword by remember { mutableStateOf(false) }
+    var pwdError by remember { mutableStateOf("") }
+    var bioError by remember { mutableStateOf("") }
     var gestureFails by remember { mutableIntStateOf(0) }
-
-    val useGesture = !forcePassword && vm.gestureOn && vm.gesturePattern.isNotEmpty()
-    val bioBtnLabel = when {
-        vm.bioFaceOn && vm.bioFingerOn -> t("面容识别解锁（优先）")
-        vm.bioFaceOn -> t("面容识别解锁")
-        vm.bioFingerOn -> t("指纹解锁")
-        else -> ""
-    }
-    val subtitle = when {
-        useGesture && bioBtnLabel.isNotEmpty() -> t("可划动九宫格，或点击下方使用面容/指纹")
-        useGesture -> t("请绘制手势图案以解锁")
-        bioBtnLabel.isNotEmpty() -> t("输入主密码或通过生物识别快速解锁")
-        else -> t("请输入主密码以解锁")
-    }
-
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .statusBarsPadding()
-            .navigationBarsPadding()
-            .imePadding()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 24.dp, vertical = 32.dp),
-        verticalArrangement = Arrangement.SpaceBetween,
-        horizontalAlignment = Alignment.CenterHorizontally
-    ) {
-        Column(
-            horizontalAlignment = Alignment.CenterHorizontally,
-            modifier = Modifier.padding(top = 32.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(64.dp)
-                    .clip(RoundedCornerShape(20.dp))
-                    .background(SvIndigo),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(Icons.Filled.Lock, contentDescription = null, tint = Color.White, modifier = Modifier.size(30.dp))
+    val shakeOffset = remember { Animatable(0f) }
+    val scope = rememberCoroutineScope()
+    val hasBiometric = vm.bioFaceOn || vm.bioFingerOn
+    val isBothBiometric = vm.bioFaceOn && vm.bioFingerOn
+    val hasGesture = vm.gestureOn && vm.gesturePattern.isNotEmpty()
+    var unlockMode by remember(hasBiometric, hasGesture) {
+        mutableStateOf(
+            when {
+                hasBiometric -> "biometric"
+                hasGesture -> "gesture"
+                else -> "password"
             }
-            Text(t("锁匣已锁定"), fontSize = 20.sp, fontWeight = FontWeight.Bold, color = p.fg)
-            Text(subtitle, fontSize = 12.sp, color = p.fg.copy(alpha = 0.6f), textAlign = TextAlign.Center)
-        }
+        )
+    }
 
-        if (useGesture) {
+    val bioPrimaryLabel = when {
+        isBothBiometric -> t("轻触使用面容 / 指纹解锁")
+        vm.bioFaceOn -> t("轻触使用面容识别解锁")
+        else -> t("轻触使用指纹识别解锁")
+    }
+    val bioSubLabel = when {
+        isBothBiometric -> t("优先面容 · 失败时可切换指纹")
+        vm.bioFaceOn -> t("仅在设备本地完成验证")
+        else -> t("按压指纹传感器以解锁")
+    }
+    val bioShortLabel = when {
+        isBothBiometric -> t("面容 / 指纹解锁")
+        vm.bioFaceOn -> t("面容解锁")
+        else -> t("指纹解锁")
+    }
+
+    val pillBg = if (p.isDark) Color.White.copy(alpha = 0.08f) else Color(0xFF0F172A).copy(alpha = 0.045f)
+    val softBtnBg = if (p.isDark) Color.White.copy(alpha = 0.07f) else Color(0xFF0F172A).copy(alpha = 0.065f)
+    val softBtnFg = if (p.isDark) Color(0xFFF8FAFC).copy(alpha = 0.34f) else Color(0xFF0F172A).copy(alpha = 0.36f)
+    val dangerColor = if (p.isDark) Color(0xFFFB7185) else Color(0xFFE11D48)
+    val dangerSoft = dangerColor.copy(alpha = if (p.isDark) 0.16f else 0.10f)
+    val cardBorder = if (p.isDark) Color.White.copy(alpha = 0.10f) else Color(0xFF0F172A).copy(alpha = 0.06f)
+
+    val pulseTransition = rememberInfiniteTransition(label = "unlockPulse")
+    val pulseScale by pulseTransition.animateFloat(
+        initialValue = 0.95f,
+        targetValue = 1.08f,
+        animationSpec = infiniteRepeatable(tween(1800), RepeatMode.Reverse),
+        label = "pulseScale"
+    )
+    val pulseAlpha by pulseTransition.animateFloat(
+        initialValue = 0.92f,
+        targetValue = 0.36f,
+        animationSpec = infiniteRepeatable(tween(1800), RepeatMode.Reverse),
+        label = "pulseAlpha"
+    )
+    val scanY by pulseTransition.animateFloat(
+        initialValue = -3f,
+        targetValue = 3f,
+        animationSpec = infiniteRepeatable(tween(1500), RepeatMode.Reverse),
+        label = "scanY"
+    )
+    val scanAlpha by pulseTransition.animateFloat(
+        initialValue = 0.72f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(tween(1500), RepeatMode.Reverse),
+        label = "scanAlpha"
+    )
+
+    val triggerShake: () -> Unit = {
+        scope.launch {
+            listOf(-18f, 18f, -12f, 12f, -5f, 0f).forEach { target ->
+                shakeOffset.animateTo(target, animationSpec = tween(48))
+            }
+        }
+    }
+
+    val triggerBiometric: (Boolean) -> Unit = { isAuto ->
+        bioError = ""
+        BiometricAndKeystoreManager.authenticate(
+            activity = activity,
+            onSuccess = {
+                if (!vm.unlockWithBiometricSuccess()) {
+                    unlockMode = "password"
+                }
+            },
+            onError = { errMsg ->
+                val isCancel = errMsg.contains("取消") || errMsg.contains("Cancel", ignoreCase = true)
+                if (!isCancel && hasGesture) {
+                    unlockMode = "gesture"
+                    vm.showToast(t("生物识别未通过，已切换手势密码"), true)
+                } else {
+                    if (!isAuto) {
+                        bioError = t("验证未通过，可重试或切换其他方式")
+                    }
+                    vm.showToast(errMsg, true)
+                }
+            }
+        )
+    }
+
+    LaunchedEffect(Unit) {
+        val shouldAutoBio = !vm.suppressNextAutoBio
+        vm.suppressNextAutoBio = false
+        if (hasBiometric && shouldAutoBio) {
+            triggerBiometric(true)
+        }
+    }
+
+    Box(modifier = Modifier.fillMaxSize()) {
+        // Seamless top atmospheric radial glow behind status bar & hero
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(380.dp)
+                .background(
+                    Brush.radialGradient(
+                        colors = if (p.isDark) {
+                            listOf(
+                                SvIndigo.copy(alpha = 0.18f),
+                                SvViolet.copy(alpha = 0.07f),
+                                Color.Transparent
+                            )
+                        } else {
+                            listOf(
+                                SvIndigo.copy(alpha = 0.10f),
+                                Color(0xFF7C3AED).copy(alpha = 0.04f),
+                                Color.Transparent
+                            )
+                        },
+                        radius = 780f
+                    )
+                )
+        )
+
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .imePadding()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 22.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Spacer(Modifier.weight(0.42f))
+
+            // Brand Hero (breathing concentric rings matching onboarding)
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(20.dp)
+                modifier = Modifier.padding(top = 24.dp, bottom = 26.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                GesturePad(onPatternComplete = { pat ->
-                    if (!vm.unlockWithGesture(pat)) {
-                        gestureFails++
-                        if (gestureFails >= 5) {
-                            forcePassword = true
-                            gestureFails = 0
-                        }
+                Box(modifier = Modifier.size(96.dp), contentAlignment = Alignment.Center) {
+                    Box(
+                        modifier = Modifier
+                            .size(92.dp)
+                            .scale(pulseScale)
+                            .alpha(pulseAlpha)
+                            .clip(CircleShape)
+                            .background(SvIndigo.copy(alpha = 0.12f))
+                    )
+                    Box(
+                        modifier = Modifier
+                            .size(70.dp)
+                            .clip(CircleShape)
+                            .background(SvIndigo.copy(alpha = 0.16f))
+                    )
+                    Box(
+                        modifier = Modifier
+                            .size(54.dp)
+                            .shadow(14.dp, CircleShape, ambientColor = SvIndigo, spotColor = SvIndigo)
+                            .clip(CircleShape)
+                            .background(Brush.linearGradient(listOf(SvIndigo, SvViolet))),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(Icons.Filled.Shield, contentDescription = null, tint = Color.White, modifier = Modifier.size(27.dp))
                     }
-                })
-                Row(horizontalArrangement = Arrangement.spacedBy(20.dp)) {
-                    if (bioBtnLabel.isNotEmpty()) {
-                        Text(
-                            bioBtnLabel,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = SvIndigo,
-                            modifier = Modifier.clickable {
-                                BiometricAndKeystoreManager.authenticate(
-                                    activity = activity,
-                                    onSuccess = { vm.unlockWithBiometricSuccess() },
-                                    onError = { vm.showToast(it, true) }
-                                )
-                            }
-                        )
-                    }
+                }
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(t("锁匣 · SecureVault"), fontSize = 21.sp, fontWeight = FontWeight.Bold, color = p.fg)
                     Text(
-                        t("改用主密码"),
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = SvIndigo,
-                        modifier = Modifier.clickable { forcePassword = true }
+                        t("保险库已锁定，验证身份以继续"),
+                        fontSize = 13.sp,
+                        color = p.fg.copy(alpha = 0.56f),
+                        textAlign = TextAlign.Center
                     )
                 }
             }
-        } else {
-            Column(
-                modifier = Modifier.fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(14.dp)
+
+            // Minimalist Floating Vault Card
+            Surface(
+                shape = RoundedCornerShape(24.dp),
+                color = p.card,
+                border = BorderStroke(1.dp, cardBorder),
+                shadowElevation = if (p.isDark) 10.dp else 8.dp,
+                modifier = Modifier.fillMaxWidth()
             ) {
-                SvInputField(
-                    p = p,
-                    value = pwd,
-                    onValueChange = { pwd = it },
-                    placeholder = t("输入主密码"),
-                    isPassword = true,
-                    height = 44.dp
-                )
-                Surface(
-                    shape = RoundedCornerShape(16.dp),
-                    color = SvIndigo,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(48.dp)
-                        .clickable(enabled = !vm.isBusy) {
-                            vm.unlockWithPassword(pwd) { ok ->
-                                if (ok) pwd = ""
-                            }
-                        }
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Text(
-                            if (vm.isBusy) "..." else t("解锁"),
-                            color = Color.White,
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                    }
-                }
-                if (bioBtnLabel.isNotEmpty()) {
-                    Surface(
-                        shape = RoundedCornerShape(16.dp),
-                        color = p.card,
-                        border = BorderStroke(1.dp, p.border),
+                AnimatedContent(
+                    targetState = unlockMode,
+                    transitionSpec = { fadeIn(tween(200)) togetherWith fadeOut(tween(150)) },
+                    label = "unlockCardMode"
+                ) { activeMode ->
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(46.dp)
-                            .clickable {
-                                BiometricAndKeystoreManager.authenticate(
-                                    activity = activity,
-                                    onSuccess = { vm.unlockWithBiometricSuccess() },
-                                    onError = { vm.showToast(it, true) }
-                                )
-                            }
+                            .padding(20.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
                     ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.Center,
-                            modifier = Modifier.fillMaxSize()
-                        ) {
-                            Icon(Icons.Filled.Fingerprint, contentDescription = null, tint = SvIndigo, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(8.dp))
-                            Text(bioBtnLabel, fontSize = 12.sp, fontWeight = FontWeight.Medium, color = p.fg)
+                        when {
+                            activeMode == "biometric" && hasBiometric -> {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(16.dp))
+                                        .clickable { triggerBiometric(false) }
+                                        .padding(vertical = 14.dp, horizontal = 8.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                                ) {
+                                    Box(modifier = Modifier.size(90.dp), contentAlignment = Alignment.Center) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(90.dp)
+                                                .clip(CircleShape)
+                                                .background(SvIndigo.copy(alpha = if (p.isDark) 0.10f else 0.06f))
+                                        )
+                                        Box(
+                                            modifier = Modifier
+                                                .size(74.dp)
+                                                .clip(CircleShape)
+                                                .background(SvIndigo.copy(alpha = 0.14f)),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Icon(
+                                                imageVector = if (vm.bioFaceOn) Icons.Filled.Face else Icons.Filled.Fingerprint,
+                                                contentDescription = null,
+                                                tint = SvIndigo,
+                                                modifier = Modifier
+                                                    .size(34.dp)
+                                                    .then(
+                                                        if (vm.bioFaceOn) {
+                                                            Modifier
+                                                                .offset { IntOffset(0, scanY.roundToInt()) }
+                                                                .alpha(scanAlpha)
+                                                        } else {
+                                                            Modifier
+                                                        }
+                                                    )
+                                            )
+                                        }
+                                    }
+                                    Column(
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.spacedBy(5.dp)
+                                    ) {
+                                        Text(bioPrimaryLabel, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = SvIndigo)
+                                        Text(bioSubLabel, fontSize = 12.sp, color = p.fg.copy(alpha = 0.5f), textAlign = TextAlign.Center)
+                                    }
+                                    if (bioError.isNotEmpty()) {
+                                        Box(
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(999.dp))
+                                                .background(dangerSoft)
+                                                .padding(horizontal = 12.dp, vertical = 5.dp)
+                                        ) {
+                                            Text(
+                                                text = bioError,
+                                                fontSize = 11.5.sp,
+                                                fontWeight = FontWeight.Medium,
+                                                color = dangerColor,
+                                                textAlign = TextAlign.Center
+                                            )
+                                        }
+                                    }
+                                }
+
+                                Row(
+                                    modifier = Modifier.padding(top = 16.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    if (hasGesture) {
+                                        UnlockSwitchPill(t("手势密码"), pillBg, p.fg.copy(alpha = 0.72f)) {
+                                            bioError = ""
+                                            unlockMode = "gesture"
+                                        }
+                                    }
+                                    UnlockSwitchPill(t("主密码"), pillBg, p.fg.copy(alpha = 0.72f)) {
+                                        bioError = ""
+                                        unlockMode = "password"
+                                    }
+                                }
+                            }
+
+                            activeMode == "gesture" && hasGesture -> {
+                                GesturePad(onPatternComplete = { pat ->
+                                    val patternMatched = vm.verifyGesturePattern(pat)
+                                    if (vm.unlockWithGesture(pat)) {
+                                        gestureFails = 0
+                                    } else if (patternMatched) {
+                                        // Pattern matched but Keystore unwrap failed: fall back directly to master password
+                                        gestureFails = 0
+                                        unlockMode = "password"
+                                    } else {
+                                        gestureFails++
+                                        if (gestureFails >= 5) {
+                                            unlockMode = "password"
+                                            gestureFails = 0
+                                        }
+                                    }
+                                })
+                                Row(
+                                    modifier = Modifier.padding(top = 16.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    if (hasBiometric) {
+                                        UnlockSwitchPill(bioShortLabel, pillBg, p.fg.copy(alpha = 0.72f)) {
+                                            unlockMode = "biometric"
+                                            triggerBiometric(false)
+                                        }
+                                    }
+                                    UnlockSwitchPill(t("主密码"), pillBg, p.fg.copy(alpha = 0.72f)) {
+                                        unlockMode = "password"
+                                    }
+                                }
+                            }
+
+                            else -> {
+                                val submitMasterPassword: () -> Unit = {
+                                    if (!vm.isBusy && pwd.isNotEmpty()) {
+                                        pwdError = ""
+                                        vm.unlockWithPassword(pwd) { ok ->
+                                            if (ok) {
+                                                pwd = ""
+                                            } else {
+                                                pwdError = t("主密码不正确，请重试")
+                                                triggerShake()
+                                            }
+                                        }
+                                    }
+                                }
+                                Column(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .offset { IntOffset(shakeOffset.value.roundToInt(), 0) }
+                                    ) {
+                                        SvInputField(
+                                            p = p,
+                                            value = pwd,
+                                            onValueChange = {
+                                                pwd = it
+                                                if (pwdError.isNotEmpty()) pwdError = ""
+                                            },
+                                            placeholder = t("输入主密码"),
+                                            isPassword = true,
+                                            height = 50.dp,
+                                            borderColorOverride = when {
+                                                pwdError.isNotEmpty() -> dangerColor
+                                                pwd.isNotEmpty() -> SvIndigo
+                                                else -> null
+                                            },
+                                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
+                                            keyboardActions = KeyboardActions(onGo = { submitMasterPassword() })
+                                        )
+                                    }
+
+                                    if (pwdError.isNotEmpty()) {
+                                        Text(
+                                            text = pwdError,
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.Medium,
+                                            color = dangerColor,
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(start = 4.dp)
+                                        )
+                                    }
+
+                                    val canUnlock = !vm.isBusy && pwd.isNotEmpty()
+                                    val showActiveBg = pwd.isNotEmpty()
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(50.dp)
+                                            .clip(RoundedCornerShape(14.dp))
+                                            .then(
+                                                if (showActiveBg) {
+                                                    Modifier.background(Brush.linearGradient(listOf(SvIndigo, Color(0xFF7C3AED))))
+                                                } else {
+                                                    Modifier.background(softBtnBg)
+                                                }
+                                            )
+                                            .clickable(enabled = canUnlock) {
+                                                submitMasterPassword()
+                                            },
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Row(
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            if (vm.isBusy) {
+                                                CircularProgressIndicator(
+                                                    modifier = Modifier.size(16.dp),
+                                                    strokeWidth = 2.dp,
+                                                    color = Color.White
+                                                )
+                                            }
+                                            Text(
+                                                if (vm.isBusy) t("处理中...") else t("解锁"),
+                                                color = if (showActiveBg) Color.White else softBtnFg,
+                                                fontSize = 15.sp,
+                                                fontWeight = FontWeight.SemiBold
+                                            )
+                                        }
+                                    }
+
+                                    if (hasBiometric || hasGesture) {
+                                        Row(
+                                            modifier = Modifier.padding(top = 6.dp),
+                                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            if (hasBiometric) {
+                                                UnlockSwitchPill(bioShortLabel, pillBg, p.fg.copy(alpha = 0.72f)) {
+                                                    unlockMode = "biometric"
+                                                    triggerBiometric(false)
+                                                }
+                                            }
+                                            if (hasGesture) {
+                                                UnlockSwitchPill(t("手势密码"), pillBg, p.fg.copy(alpha = 0.72f)) {
+                                                    unlockMode = "gesture"
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 }
-                if (vm.gestureOn && vm.gesturePattern.isNotEmpty()) {
-                    Text(
-                        t("改用手势密码解锁"),
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = SvIndigo,
-                        modifier = Modifier
-                            .align(Alignment.CenterHorizontally)
-                            .padding(top = 4.dp)
-                            .clickable { forcePassword = false }
-                    )
-                }
+            }
+
+            Spacer(Modifier.weight(0.58f))
+
+            Row(
+                modifier = Modifier
+                    .padding(top = 24.dp, bottom = 20.dp)
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(pillBg)
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(Icons.Filled.Shield, contentDescription = null, tint = p.fg.copy(alpha = 0.45f), modifier = Modifier.size(12.dp))
+                Text(t("本地数据已加密保护"), fontSize = 11.sp, color = p.fg.copy(alpha = 0.5f))
             }
         }
+    }
+}
 
-        Text(t("本地数据已加密保护"), fontSize = 12.sp, color = p.fg.copy(alpha = 0.45f))
+@Composable
+private fun UnlockSwitchPill(
+    label: String,
+    bg: Color,
+    fg: Color,
+    onClick: () -> Unit
+) {
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(999.dp))
+            .background(bg)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 13.dp, vertical = 7.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(label, fontSize = 12.sp, fontWeight = FontWeight.Medium, color = fg)
     }
 }
 
@@ -582,69 +925,152 @@ fun GestureSetupSheet(
     vm: VaultViewModel,
     onDismiss: () -> Unit
 ) {
+    val isEdit = remember { vm.gestureOn && vm.gesturePattern.length >= 4 }
+    var verifiedOld by remember { mutableStateOf(!isEdit) }
+    var useMasterPwd by remember { mutableStateOf(false) }
+    var pwdInput by remember { mutableStateOf("") }
     var firstPattern by remember { mutableStateOf<String?>(null) }
-    var tipText by remember { mutableStateOf(t("绘制解锁图案")) }
+    var mismatchHint by remember { mutableStateOf(false) }
+
+    val tipText = when {
+        !verifiedOld -> t("请绘制原手势密码")
+        firstPattern != null -> t("请再绘制一次以确认")
+        mismatchHint -> t("两次图案不一致，请重新绘制")
+        isEdit -> t("绘制新解锁图案（至少 4 个点）")
+        else -> t("绘制解锁图案")
+    }
 
     SvPageSheet(
         p = p,
-        title = if (vm.gestureOn) t("修改手势密码") else t("设置手势密码"),
+        title = if (isEdit) t("修改手势密码") else t("设置手势密码"),
         onDismiss = onDismiss,
-        leftLabel = t("取消"),
-        rightAction = if (vm.gestureOn) {
-            {
+        leftLabel = t("取消")
+    ) {
+        if (!verifiedOld && useMasterPwd) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(24.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(16.dp)
+            ) {
+                Text(t("验证主密码以修改手势密码"), fontSize = 15.sp, fontWeight = FontWeight.Bold, color = p.fg)
+                SvInputField(
+                    p = p,
+                    value = pwdInput,
+                    onValueChange = { pwdInput = it },
+                    placeholder = t("输入当前主密码"),
+                    isPassword = true,
+                    height = 44.dp
+                )
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = SvIndigo,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(44.dp)
+                        .clickable(enabled = !vm.isBusy) {
+                            if (pwdInput.isEmpty()) {
+                                vm.showToast(t("请输入当前主密码"), true)
+                            } else {
+                                vm.verifyMasterPassword(pwdInput) { ok ->
+                                    if (ok) {
+                                        pwdInput = ""
+                                        useMasterPwd = false
+                                        verifiedOld = true
+                                    } else {
+                                        vm.showToast(t("主密码不正确"), true)
+                                    }
+                                }
+                            }
+                        }
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Text(
+                            if (vm.isBusy) t("处理中...") else t("验证"),
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = Color.White
+                        )
+                    }
+                }
                 Text(
-                    t("关闭"),
-                    fontSize = 14.sp,
+                    t("返回绘制原手势"),
+                    fontSize = 13.sp,
                     fontWeight = FontWeight.Medium,
-                    color = SvRose,
-                    modifier = Modifier.clickable {
-                        vm.gestureOn = false
-                        vm.gesturePattern = ""
+                    color = SvIndigo,
+                    modifier = Modifier
+                        .clickable {
+                            useMasterPwd = false
+                            pwdInput = ""
+                        }
+                        .padding(horizontal = 10.dp, vertical = 6.dp)
+                )
+            }
+        } else {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(24.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(20.dp)
+            ) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(tipText, fontSize = 16.sp, fontWeight = FontWeight.Bold, color = p.fg)
+                    if (verifiedOld) {
+                        Text(
+                            t("至少连接 4 个圆点，连续画错 5 次将切回主密码"),
+                            fontSize = 12.sp,
+                            color = p.fg.copy(alpha = 0.55f),
+                            textAlign = TextAlign.Center
+                        )
+                    }
+                }
+                GesturePad(onPatternComplete = { pat ->
+                    if (!verifiedOld) {
+                        if (vm.verifyGesturePattern(pat)) {
+                            verifiedOld = true
+                        } else {
+                            vm.showToast(t("原手势密码不正确，请重试"), true)
+                        }
+                        return@GesturePad
+                    }
+                    if (pat.length < 4) {
+                        vm.showToast(t("至少连接 4 个点"), true)
+                        return@GesturePad
+                    }
+                    val first = firstPattern
+                    if (first == null) {
+                        if (isEdit && vm.verifyGesturePattern(pat)) {
+                            vm.showToast(t("新图案不能与原手势密码相同"), true)
+                            return@GesturePad
+                        }
+                        mismatchHint = false
+                        firstPattern = pat
+                    } else if (pat != first) {
+                        firstPattern = null
+                        mismatchHint = true
+                        vm.showToast(t("两次绘制不一致"), true)
+                    } else {
+                        vm.setGesturePattern(pat)
+                        vm.gestureOn = true
                         vm.saveMeta()
-                        vm.showToast(t("已关闭手势密码"))
+                        vm.showToast(if (isEdit) t("手势密码已更新") else t("手势密码已设置"))
                         onDismiss()
                     }
-                )
-            }
-        } else null
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(24.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(24.dp)
-        ) {
-            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text(tipText, fontSize = 16.sp, fontWeight = FontWeight.Bold, color = p.fg)
-                Text(
-                    t("至少连接 4 个圆点，连续画错 5 次将切回主密码"),
-                    fontSize = 12.sp,
-                    color = p.fg.copy(alpha = 0.55f),
-                    textAlign = TextAlign.Center
-                )
-            }
-            GesturePad(onPatternComplete = { pat ->
-                if (pat.length < 4) {
-                    vm.showToast(t("至少连接 4 个点"), true)
-                    return@GesturePad
+                })
+                if (!verifiedOld) {
+                    Text(
+                        t("忘记手势密码？使用主密码验证"),
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = SvIndigo,
+                        modifier = Modifier
+                            .clickable { useMasterPwd = true }
+                            .padding(horizontal = 10.dp, vertical = 6.dp)
+                    )
                 }
-                val first = firstPattern
-                if (first == null) {
-                    firstPattern = pat
-                    tipText = t("请再绘制一次以确认")
-                } else if (pat != first) {
-                    firstPattern = null
-                    tipText = t("两次图案不一致，请重新绘制")
-                    vm.showToast(t("两次绘制不一致"), true)
-                } else {
-                    vm.gesturePattern = pat
-                    vm.gestureOn = true
-                    vm.saveMeta()
-                    vm.showToast(t("手势密码已设置"))
-                    onDismiss()
-                }
-            })
+            }
         }
     }
 }

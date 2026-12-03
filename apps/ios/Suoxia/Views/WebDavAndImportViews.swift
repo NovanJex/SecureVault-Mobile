@@ -20,6 +20,16 @@ struct WebDavSheet: View {
         SecureVaultCore.normalizeWebDavUrl(urlInput)
     }
 
+    private var isBusy: Bool {
+        store.webdavSyncing || store.webdavTesting
+    }
+
+    private var hasUnsavedChanges: Bool {
+        guard store.webdavConfigured else { return false }
+        if !passInput.isEmpty { return true }
+        return normalizedPreview != store.webdavUrl || userInput.trimmingCharacters(in: .whitespacesAndNewlines) != store.webdavUser
+    }
+
     var body: some View {
         VStack(spacing: 0) {
             SheetTopHeader(
@@ -77,7 +87,7 @@ struct WebDavSheet: View {
                                         VStack(spacing: 2) {
                                             Text(AppI18n.isChinese ? "锁匣本机加密" : "Encrypted Locally")
                                                 .font(.system(size: 11, weight: .bold))
-                                            Text(AppI18n.isChinese ? "高强度本地加密" : "Local encryption")
+                                            Text(AppI18n.isChinese ? "仅你掌握主密码" : "Only you hold the key")
                                                 .font(.system(size: 9))
                                                 .foregroundColor(AppTheme.brand)
                                         }
@@ -169,6 +179,11 @@ struct WebDavSheet: View {
                                     let on = preset == p
                                     Button {
                                         preset = p
+                                        let trimmed = urlInput.trimmingCharacters(in: .whitespacesAndNewlines)
+                                        let untouched = trimmed.isEmpty || WebDavPreset.allCases.contains(where: { $0.placeholder == trimmed })
+                                        if untouched {
+                                            urlInput = (p == .jianguoyun) ? p.placeholder : ""
+                                        }
                                     } label: {
                                         Text(p.label)
                                             .font(.system(size: 11, weight: on ? .semibold : .medium))
@@ -283,9 +298,7 @@ struct WebDavSheet: View {
                             Toggle("", isOn: Binding(
                                 get: { store.webdavAutoSync },
                                 set: { val in
-                                    store.webdavAutoSync = val
-                                    store.saveMeta()
-                                    store.showToast(val ? t("已开启自动同步") : t("已关闭自动同步"))
+                                    store.setWebDavAutoSync(val)
                                 }
                             ))
                             .labelsHidden()
@@ -328,7 +341,7 @@ struct WebDavSheet: View {
                                     await store.testWebDav(url: urlInput, username: userInput, passwordInput: passInput)
                                 }
                             } label: {
-                                Text(t("测试连接"))
+                                Text(store.webdavTesting ? t("测试中...") : t("测试连接"))
                                     .font(.system(size: 13, weight: .semibold))
                                     .foregroundColor(.primary)
                                     .frame(maxWidth: .infinity)
@@ -336,8 +349,9 @@ struct WebDavSheet: View {
                                     .background(AppTheme.cardBackground(store.isDark))
                                     .cornerRadius(14)
                                     .overlay(RoundedRectangle(cornerRadius: 14).stroke(AppTheme.borderColor(store.isDark), lineWidth: 0.8))
+                                    .opacity(isBusy ? 0.55 : 1)
                             }
-                            .disabled(store.webdavSyncing)
+                            .disabled(isBusy)
 
                             Button {
                                 if store.saveWebDavConfig(url: urlInput, username: userInput, passwordInput: passInput) {
@@ -351,18 +365,23 @@ struct WebDavSheet: View {
                                     .frame(height: 44)
                                     .background(AppTheme.brand)
                                     .cornerRadius(14)
+                                    .opacity(isBusy ? 0.55 : 1)
                             }
-                            .disabled(store.webdavSyncing)
+                            .disabled(isBusy)
                         }
 
                         Button {
-                            Task { await store.syncWebDavNow() }
+                            if hasUnsavedChanges {
+                                store.showToast(t("配置有修改，请先保存配置"), warn: true)
+                            } else {
+                                Task { await store.syncWebDavNow() }
+                            }
                         } label: {
                             HStack(spacing: 8) {
                                 if store.webdavSyncing {
                                     ProgressView().tint(AppTheme.brand)
                                 }
-                                Text(t("立即同步"))
+                                Text(store.webdavSyncing ? t("同步中...") : t("立即同步"))
                                     .font(.system(size: 13, weight: .semibold))
                             }
                             .foregroundColor(store.webdavConfigured ? AppTheme.brand : .primary.opacity(0.4))
@@ -374,8 +393,9 @@ struct WebDavSheet: View {
                                 RoundedRectangle(cornerRadius: 14)
                                     .stroke(store.webdavConfigured ? AppTheme.brand.opacity(0.3) : AppTheme.borderColor(store.isDark), lineWidth: 0.8)
                             )
+                            .opacity(isBusy ? 0.55 : 1)
                         }
-                        .disabled(store.webdavSyncing)
+                        .disabled(isBusy)
 
                         if store.webdavConfigured {
                             HStack {
@@ -386,7 +406,9 @@ struct WebDavSheet: View {
                                     Text(t("断开同步"))
                                         .font(.system(size: 12, weight: .medium))
                                         .foregroundColor(AppTheme.danger)
+                                        .opacity(isBusy ? 0.45 : 1)
                                 }
+                                .disabled(isBusy)
                             }
                             .padding(.top, 4)
                             .padding(.horizontal, 4)
@@ -478,7 +500,7 @@ struct RemotePasswordPromptSheet: View {
                 .font(.system(size: 15, weight: .bold))
                 .padding(.top, 20)
 
-            Text(t("云端备份使用了不同的主密码或密钥，请输入对应主密码以解密并同步。"))
+            Text(t("云端备份的加密信息与本机不同，请输入对应的主密码以解密并同步。"))
                 .font(.system(size: 12))
                 .foregroundColor(.primary.opacity(0.6))
                 .multilineTextAlignment(.center)
@@ -774,7 +796,13 @@ struct ImportFlowSheet: View {
         let dupFlags = parsed.items.map { existing.contains("\($0.title)|\($0.username.isEmpty ? $0.cardNumber : $0.username)") }
         let dupCount = dupFlags.filter { $0 }.count
         let newCount = parsed.items.count - dupCount
+        let existingTotpSecrets = Set(store.standaloneTotps.map { $0.secret.trimmingCharacters(in: .whitespacesAndNewlines).uppercased() })
+        let newTotpCount = parsed.standaloneTotps.filter {
+            let norm = $0.secret.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+            return !norm.isEmpty && !existingTotpSecrets.contains(norm)
+        }.count
         let finalCount = strategy == .skip ? newCount : parsed.items.count
+        let isNoOpSkip = strategy == .skip && newCount == 0 && newTotpCount == 0
         let totpCount = parsed.items.filter { !$0.otpSecret.isEmpty }.count + parsed.standaloneTotps.count
 
         return VStack(spacing: 0) {
@@ -945,7 +973,9 @@ struct ImportFlowSheet: View {
                         if store.isBusy {
                             ProgressView().tint(.white)
                         }
-                        Text(strategy == .overwrite
+                        Text(isNoOpSkip
+                             ? t("所有条目均已存在，无需重复导入")
+                             : strategy == .overwrite
                              ? (AppI18n.isChinese ? "覆盖并导入（\(finalCount) 条）" : "Overwrite & Import (\(finalCount))")
                              : (AppI18n.isChinese ? "确认导入（\(finalCount) 条）" : "Confirm Import (\(finalCount))"))
                             .font(.system(size: 14, weight: .semibold))
@@ -953,10 +983,10 @@ struct ImportFlowSheet: View {
                     .foregroundColor(.white)
                     .frame(maxWidth: .infinity)
                     .frame(height: 46)
-                    .background(strategy == .overwrite ? AppTheme.danger : AppTheme.brand)
+                    .background((strategy == .overwrite ? AppTheme.danger : AppTheme.brand).opacity(isNoOpSkip ? 0.45 : 1.0))
                     .cornerRadius(16)
                 }
-                .disabled(store.isBusy)
+                .disabled(store.isBusy || isNoOpSkip)
                 .padding(.horizontal, 16)
                 .padding(.vertical, 12)
             }

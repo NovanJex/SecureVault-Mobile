@@ -56,8 +56,10 @@ struct VaultItem: Identifiable, Hashable {
     var updatedAt: String = ""
     var strength: String = "weak"
     var isFavorite: Bool = false
+    var expiresAt: String = ""
+    var customFields: [String: String] = [:]
 
-    /// Preserves unknown desktop JSON keys (customFields, expiresAt, lastUsedAt, ignoreSecurityWarning, etc.)
+    /// Preserves unknown desktop JSON keys (lastUsedAt, ignoreSecurityWarning, etc.)
     var rawJSON: [String: Any] = [:]
 
     static func == (lhs: VaultItem, rhs: VaultItem) -> Bool {
@@ -82,7 +84,9 @@ struct VaultItem: Identifiable, Hashable {
         lhs.deletedAt == rhs.deletedAt &&
         lhs.updatedAt == rhs.updatedAt &&
         lhs.strength == rhs.strength &&
-        lhs.isFavorite == rhs.isFavorite
+        lhs.isFavorite == rhs.isFavorite &&
+        lhs.expiresAt == rhs.expiresAt &&
+        lhs.customFields == rhs.customFields
     }
 
     func hash(into hasher: inout Hasher) {
@@ -154,6 +158,17 @@ struct VaultItem: Identifiable, Hashable {
             }
         }
 
+        var customFields: [String: String] = [:]
+        if let cfDict = dict["customFields"] as? [String: Any] {
+            for (k, v) in cfDict {
+                let tk = k.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !tk.isEmpty, let sv = v as? String {
+                    customFields[tk] = sv
+                }
+            }
+        }
+        let expiresAt = str("expiresAt").trimmingCharacters(in: .whitespacesAndNewlines)
+
         return VaultItem(
             id: id,
             type: itemType,
@@ -177,6 +192,8 @@ struct VaultItem: Identifiable, Hashable {
             updatedAt: str("updatedAt"),
             strength: strength,
             isFavorite: isFav,
+            expiresAt: expiresAt,
+            customFields: customFields,
             rawJSON: dict
         )
     }
@@ -203,6 +220,19 @@ struct VaultItem: Identifiable, Hashable {
         dict["updatedAt"] = updatedAt.isEmpty ? VaultHelpers.currentUpdatedAtString() : updatedAt
         dict["strength"] = VaultHelpers.computePasswordStrength(password)
         dict["isFavorite"] = isFavorite
+
+        let trimmedExp = expiresAt.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedExp.isEmpty {
+            dict["expiresAt"] = trimmedExp
+        } else {
+            dict.removeValue(forKey: "expiresAt")
+        }
+
+        if !customFields.isEmpty {
+            dict["customFields"] = customFields
+        } else {
+            dict.removeValue(forKey: "customFields")
+        }
 
         if !passwordHistory.isEmpty {
             dict["passwordHistory"] = passwordHistory.map { ["password": $0.password, "changedAt": $0.changedAt] }
@@ -400,26 +430,72 @@ enum VaultHelpers {
 
     static func currentUpdatedAtString() -> String {
         let fmt = DateFormatter()
+        fmt.locale = Locale(identifier: "en_US_POSIX")
         fmt.dateFormat = "yyyy-MM-dd HH:mm"
         return fmt.string(from: Date())
     }
 
     static func todayDateString() -> String {
         let fmt = DateFormatter()
+        fmt.locale = Locale(identifier: "en_US_POSIX")
         fmt.dateFormat = "yyyy-MM-dd"
         return fmt.string(from: Date())
     }
 
     static func currentHHMM() -> String {
         let fmt = DateFormatter()
+        fmt.locale = Locale(identifier: "en_US_POSIX")
         fmt.dateFormat = "HH:mm"
         return fmt.string(from: Date())
     }
 
+    static func formatDateYMD(_ date: Date) -> String {
+        let fmt = DateFormatter()
+        fmt.locale = Locale(identifier: "en_US_POSIX")
+        fmt.dateFormat = "yyyy-MM-dd"
+        return fmt.string(from: date)
+    }
+
+    static func parseDateYMD(_ raw: String) -> Date? {
+        let clean = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard clean.count >= 10 else { return nil }
+        let fmt = DateFormatter()
+        fmt.locale = Locale(identifier: "en_US_POSIX")
+        fmt.dateFormat = "yyyy-MM-dd"
+        return fmt.date(from: String(clean.prefix(10)))
+    }
+
+    static func expiryBadge(for expiresAt: String) -> (show: Bool, expired: Bool, label: String) {
+        guard let targetDate = parseDateYMD(expiresAt) else {
+            return (false, false, "")
+        }
+        let cal = Calendar.current
+        let todayStart = cal.startOfDay(for: Date())
+        let targetStart = cal.startOfDay(for: targetDate)
+        let diffDays = cal.dateComponents([.day], from: todayStart, to: targetStart).day ?? 999
+        if diffDays < 0 {
+            return (true, true, t("已过期"))
+        }
+        if diffDays == 0 {
+            return (true, true, t("今日到期"))
+        }
+        if diffDays <= 30 {
+            let lbl = AppI18n.isChinese ? "剩 \(diffDays) 天" : "\(diffDays)d left"
+            return (true, false, lbl)
+        }
+        return (false, false, "")
+    }
+
     static func formatTotpCode(_ code: String) -> String {
-        guard code.count == 6 else { return code }
-        let idx = code.index(code.startIndex, offsetBy: 3)
-        return "\(code[..<idx]) \(code[idx...])"
+        if code.count == 6 {
+            let idx = code.index(code.startIndex, offsetBy: 3)
+            return "\(code[..<idx]) \(code[idx...])"
+        }
+        if code.count == 8 {
+            let idx = code.index(code.startIndex, offsetBy: 4)
+            return "\(code[..<idx]) \(code[idx...])"
+        }
+        return code
     }
 
     /// RFC 4180-compatible CSV parser for browser password exports (Chrome, Edge, Safari, Firefox, Bitwarden)

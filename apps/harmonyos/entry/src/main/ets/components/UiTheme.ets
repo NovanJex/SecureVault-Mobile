@@ -1,4 +1,27 @@
+import { display } from '@kit.ArkUI';
 import { ThemeMode } from '../models/VaultModels';
+
+/**
+ * Absolute (vp) max height for the inner Scroll of a FIT_CONTENT bindSheet.
+ * Percentage maxHeight does NOT resolve correctly inside SheetSize.FIT_CONTENT
+ * (the sheet has no definite height during measurement), so we compute it from
+ * the physical screen. The system caps a FIT_CONTENT sheet noticeably below the
+ * full screen (status bar + top gap + bottom indicator; measured ~680vp of usable
+ * sheet height on an 809vp Mate 80), so the whole sheet is kept at 75% of the
+ * screen, minus `reserveVp` for header (44) / drag bar (~24) / sticky footer.
+ */
+export function sheetScrollMaxHeight(reserveVp: number = 68): number {
+  let screenVp = 800;
+  try {
+    const d = display.getDefaultDisplaySync();
+    if (d.densityPixels > 0 && d.height > 0) {
+      screenVp = d.height / d.densityPixels;
+    }
+  } catch (_) {
+    // keep fallback
+  }
+  return Math.max(240, Math.floor(screenVp * 0.75 - reserveVp));
+}
 
 export interface ThemePalette {
   bgPage: string;
@@ -30,7 +53,7 @@ const LIGHT_PALETTE: ThemePalette = {
   fgSub: '#64748B',
   placeholder: '#660F172A',
   border: '#140F172A',
-  divider: '#0F000000',
+  divider: '#1F0F172A',
   brand: '#4F46E5',
   brandSoft: '#1A4F46E5',
   danger: '#E11D48',
@@ -52,7 +75,7 @@ const DARK_PALETTE: ThemePalette = {
   fgSub: '#94A3B8',
   placeholder: '#66F8FAFC',
   border: '#1EFFFFFF',
-  divider: '#12FFFFFF',
+  divider: '#24FFFFFF',
   brand: '#6366F1',
   brandSoft: '#266366F1',
   danger: '#FB7185',
@@ -70,24 +93,29 @@ export function getPalette(theme: ThemeMode): ThemePalette {
   return theme === 'dark' ? DARK_PALETTE : LIGHT_PALETTE;
 }
 
+export const APP_VERSION: string = '1.0.0';
 export const MOBILE_REPO_URL: string = 'https://github.com/NovanJex/SecureVault-Mobile';
 export const MOBILE_ISSUES_URL: string = 'https://github.com/NovanJex/SecureVault-Mobile/issues';
-export const FEEDBACK_EMAIL: string = 'feedback@suoxia.app';
+export const MOBILE_RELEASES_API_URL: string = 'https://api.github.com/repos/NovanJex/SecureVault-Mobile/releases/latest';
+export const FEEDBACK_EMAIL: string = 'NovanJex@gmail.com';
 
 export interface ColoredCharSegment {
   text: string;
   color: string;
 }
 
-export function colorizePasswordSegments(pwd: string): ColoredCharSegment[] {
+export function colorizePasswordSegments(pwd: string, isDark: boolean = true): ColoredCharSegment[] {
   const out: ColoredCharSegment[] = [];
+  const letterColor = isDark ? '#FFFFFF' : '#0F172A';
+  const digitColor = isDark ? '#38BDF8' : '#0284C7';
+  const symColor = isDark ? '#FBBF24' : '#D97706';
   for (let i = 0; i < pwd.length; i++) {
     const ch = pwd.charAt(i);
-    let color = '#FFFFFF';
+    let color = letterColor;
     if (ch >= '0' && ch <= '9') {
-      color = '#38BDF8';
+      color = digitColor;
     } else if (!((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z'))) {
-      color = '#FBBF24';
+      color = symColor;
     }
     if (out.length > 0 && out[out.length - 1].color === color) {
       out[out.length - 1].text += ch;

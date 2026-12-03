@@ -1,4 +1,5 @@
 import { promptAction } from '@kit.ArkUI';
+import { ToastHud, ToastLevel } from '../components/ToastHud';
 import { fileIo } from '@kit.CoreFileKit';
 import { RustCoreBridge } from '../bridge/RustCoreBridge';
 import { t, tf } from '../i18n/AppI18n';
@@ -20,6 +21,7 @@ import {
   PasswordHistoryEntry,
   StandaloneTotp,
   ThemeMode,
+  ThemePreference,
   VaultFolder,
   VaultItem,
   WebDavSnapshot,
@@ -39,6 +41,8 @@ interface LocalMeta {
   autoLock: AutoLockOption;
   privacyMask: boolean;
   theme: ThemeMode;
+  themePref?: ThemePreference;
+  navStyle?: 'classic' | 'floating';
   webdavConfigured: boolean;
   webdavAutoSync?: boolean;
   webdavLastSync?: string;
@@ -162,7 +166,11 @@ export class VaultStore {
   @Trace gesturePattern: string = '';
   @Trace autoLock: AutoLockOption = '5 分钟';
   @Trace privacyMask: boolean = true;
+  @Trace showPrivacyOverlay: boolean = false;
   @Trace theme: ThemeMode = 'light';
+  @Trace themePreference: ThemePreference = 'system';
+  @Trace navStyle: 'classic' | 'floating' = 'classic';
+  private systemIsDark: boolean = false;
 
   // WebDAV reactive state
   @Trace webdavConfigured: boolean = false;
@@ -174,8 +182,9 @@ export class VaultStore {
   @Trace showWebDavConflict: boolean = false;
   @Trace showRemotePwdPrompt: boolean = false;
 
-  // Generator history (max 6)
-  @Trace genHistory: string[] = [];
+  // Generator history per mode (max 6 each)
+  @Trace genRandomHistory: string[] = [];
+  @Trace genBip39History: string[] = [];
 
   // Toast HUD (legacy fields kept inactive; native promptAction.showToast is used)
   @Trace toastMsg: string = '';
@@ -204,6 +213,7 @@ export class VaultStore {
     if (!meta || !meta.hasVault) {
       this.hasVault = false;
       this.screen = 'onboarding';
+      this.applyResolvedTheme();
       return;
     }
     this.saltB64 = meta.saltB64;
@@ -215,9 +225,25 @@ export class VaultStore {
     this.bioFingerOn = meta.bioFingerOn;
     this.gestureOn = meta.gestureOn;
     this.gesturePattern = meta.gesturePattern;
+    if (this.gesturePattern.length >= 4 && !SecurityService.isHashedGesturePattern(this.gesturePattern)) {
+      try {
+        this.gesturePattern = SecurityService.hashGesturePattern(this.gesturePattern);
+        this.saveMeta();
+      } catch (_) {
+        // Keep legacy value in memory if hashing fails on init
+      }
+    }
     this.autoLock = meta.autoLock;
     this.privacyMask = meta.privacyMask;
-    this.theme = meta.theme;
+    if (meta.themePref === 'system' || meta.themePref === 'light' || meta.themePref === 'dark') {
+      this.themePreference = meta.themePref;
+    } else if (meta.theme === 'dark') {
+      this.themePreference = 'dark';
+    } else {
+      this.themePreference = 'system';
+    }
+    this.applyResolvedTheme();
+    this.navStyle = meta.navStyle === 'floating' ? 'floating' : 'classic';
     this.webdavConfigured = meta.webdavConfigured;
     this.webdavAutoSync = meta.webdavAutoSync ?? true;
     this.webdavLastSync = meta.webdavLastSync ?? '';
@@ -298,6 +324,8 @@ export class VaultStore {
       autoLock: this.autoLock,
       privacyMask: this.privacyMask,
       theme: this.theme,
+      themePref: this.themePreference,
+      navStyle: this.navStyle,
       webdavConfigured: this.webdavConfigured,
       webdavAutoSync: this.webdavAutoSync,
       webdavLastSync: this.webdavLastSync,
@@ -436,43 +464,113 @@ export class VaultStore {
   }
 
   async unlockWithPassword(masterPassword: string): Promise<boolean> {
+    let raw = '';
     try {
-      const raw = RustCoreBridge.loadVaultFile(this.dataDir);
-      const parsed = this.parseVaultFileContent(raw);
-      const saltToUse = parsed.salt.length > 0 ? parsed.salt : this.saltB64;
-      const attempt = await this.tryDeriveAndDecryptAsync(masterPassword, saltToUse, parsed.cipher, this.kdfType);
-      this.saltB64 = saltToUse;
-      this.masterKeyB64 = attempt.keyB64;
-      this.kdfType = attempt.kdf;
-      this.hasVault = true;
+      raw = RustCoreBridge.loadVaultFile(this.dataDir);
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      console.error(`[VaultStore] loadVaultFile failed: ${msg}`);
+      this.showToast(`${t('读取保险箱失败')} (${msg})`, true);
+      return false;
+    }
+
+    const parsed = this.parseVaultFileContent(raw);
+    const primarySalt = parsed.salt.length > 0 ? parsed.salt : this.saltB64;
+    let usedSalt = primarySalt;
+    let attempt: DecryptAttempt;
+    try {
+      attempt = await this.tryDeriveAndDecryptAsync(masterPassword, primarySalt, parsed.cipher, this.kdfType);
+    } catch (e1) {
+      if (this.saltB64.length > 0 && this.saltB64 !== primarySalt) {
+        try {
+          attempt = await this.tryDeriveAndDecryptAsync(masterPassword, this.saltB64, parsed.cipher, this.kdfType);
+          usedSalt = this.saltB64;
+        } catch (e2) {
+          const m1 = e1 instanceof Error ? e1.message : String(e1);
+          const m2 = e2 instanceof Error ? e2.message : String(e2);
+          console.error(
+            `[VaultStore] unlock decrypt failed: primary=${m1}, fallback=${m2}, rawLen=${raw.length}, saltLen=${primarySalt.length}, cipherLen=${parsed.cipher.length}`
+          );
+          return false;
+        }
+      } else {
+        const m1 = e1 instanceof Error ? e1.message : String(e1);
+        console.error(
+          `[VaultStore] unlock decrypt failed: err=${m1}, rawLen=${raw.length}, saltLen=${primarySalt.length}, cipherLen=${parsed.cipher.length}, kdf=${this.kdfType}`
+        );
+        return false;
+      }
+    }
+
+    this.saltB64 = usedSalt;
+    this.masterKeyB64 = attempt.keyB64;
+    this.kdfType = attempt.kdf;
+    this.hasVault = true;
+    try {
       this.applyDecryptedPayloadJson(attempt.plain);
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      console.error(`[VaultStore] applyDecryptedPayloadJson failed: ${msg}`);
+      this.showToast(`${t('解析保险箱数据失败')} (${msg})`, true);
+      return false;
+    }
+    try {
       if (parsed.isLegacy) {
         this.persistVault(false);
       }
       await this.persistWrappedMasterKey();
-      this.screen = 'home';
-      this.showToast(t('锁匣已解锁'));
-      this.onVaultUnlocked();
-      return true;
-    } catch (_) {
-      this.showToast(t('主密码不正确'), true);
-      return false;
-    }
-  }
-
-  async unlockWithBiometricSuccess(): Promise<boolean> {
-    const ready = await this.unwrapAndLoadForQuickUnlock();
-    if (!ready) {
-      return false;
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      console.error(`[VaultStore] post-unlock persist warning: ${msg}`);
     }
     this.screen = 'home';
-    this.showToast(t('锁匣已解锁'));
     this.onVaultUnlocked();
     return true;
   }
 
+  async unlockWithBiometricSuccess(minRevealDelayMs: number = 260): Promise<boolean> {
+    const startedAt = Date.now();
+    const ready = await this.unwrapAndLoadForQuickUnlock();
+    if (!ready) {
+      return false;
+    }
+    // Align with system biometric sheet dismiss animation (260ms fast pass / 520ms after retry sheet)
+    const remainMs = minRevealDelayMs - (Date.now() - startedAt);
+    if (remainMs > 0) {
+      await new Promise<void>((resolve) => setTimeout(resolve, remainMs));
+    }
+    if (this.screen !== 'unlock') {
+      return true;
+    }
+    this.screen = 'home';
+    this.onVaultUnlocked();
+    return true;
+  }
+
+  verifyGesturePattern(input: string): boolean {
+    if (this.gesturePattern.length < 4) {
+      return false;
+    }
+    const matched = SecurityService.verifyGesturePattern(input, this.gesturePattern);
+    if (matched && !SecurityService.isHashedGesturePattern(this.gesturePattern)) {
+      try {
+        this.gesturePattern = SecurityService.hashGesturePattern(input);
+        this.saveMeta();
+      } catch (_) {
+        // Non-fatal migration failure
+      }
+    }
+    return matched;
+  }
+
+  setGesturePattern(rawPattern: string): void {
+    this.gesturePattern = SecurityService.hashGesturePattern(rawPattern);
+    this.gestureOn = true;
+    this.saveMeta();
+  }
+
   async unlockWithGesture(pattern: string): Promise<boolean> {
-    if (pattern !== this.gesturePattern || this.gesturePattern.length < 4) {
+    if (!this.verifyGesturePattern(pattern)) {
       this.showToast(t('手势图案错误'), true);
       return false;
     }
@@ -481,7 +579,6 @@ export class VaultStore {
       return false;
     }
     this.screen = 'home';
-    this.showToast(t('手势验证通过'));
     this.onVaultUnlocked();
     return true;
   }
@@ -494,6 +591,10 @@ export class VaultStore {
     }
     if (newPwd.length < 8) {
       this.showToast(t('主密码至少 8 位'), true);
+      return false;
+    }
+    if (oldPwd === newPwd) {
+      this.showToast(t('新主密码不能与当前主密码相同'), true);
       return false;
     }
     // Decrypt saved WebDAV password before rotating masterKeyB64
@@ -527,7 +628,7 @@ export class VaultStore {
 
     this.persistVault(true);
     await this.persistWrappedMasterKey();
-    this.showToast(t('主密码已更新'));
+    this.showToast(t('主密码已更新，下次解锁请使用新密码'));
     return true;
   }
 
@@ -652,14 +753,21 @@ export class VaultStore {
     } else {
       out['otpSecret'] = '';
     }
+    const omitKeys: Set<string> = new Set<string>();
     if (item.passwordHistory && item.passwordHistory.length > 0) {
       out['passwordHistory'] = item.passwordHistory as Object;
+    } else {
+      omitKeys.add('passwordHistory');
     }
     if (item.expiresAt && item.expiresAt.length > 0) {
       out['expiresAt'] = item.expiresAt;
+    } else {
+      omitKeys.add('expiresAt');
     }
     if (item.customFields && Object.keys(item.customFields).length > 0) {
       out['customFields'] = item.customFields as Object;
+    } else {
+      omitKeys.add('customFields');
     }
     if (item.lastUsedAt && item.lastUsedAt.length > 0) {
       out['lastUsedAt'] = item.lastUsedAt;
@@ -670,12 +778,15 @@ export class VaultStore {
     if (item.deletedAt && item.deletedAt.length > 0) {
       out['deletedAt'] = item.deletedAt;
     } else {
-      // Remove deletedAt without using forbidden `delete` operator
+      omitKeys.add('deletedAt');
+    }
+    if (omitKeys.size > 0) {
+      // Remove omitted keys without using forbidden `delete` operator
       const cleaned: Record<string, Object> = {};
       const keys = Object.keys(out);
       for (let i = 0; i < keys.length; i++) {
         const k = keys[i];
-        if (k !== 'deletedAt') {
+        if (!omitKeys.has(k)) {
           cleaned[k] = out[k];
         }
       }
@@ -741,6 +852,9 @@ export class VaultStore {
     }
     // Also ensure any folder used by active items exists in folderRecords
     for (let i = 0; i < parsedItems.length; i++) {
+      if (parsedItems[i].deletedAt && (parsedItems[i].deletedAt as string).length > 0) {
+        continue;
+      }
       const fn = normalizeFolderName(parsedItems[i].folder);
       if (fn !== DEFAULT_FOLDER && !seenNames.has(fn)) {
         seenNames.add(fn);
@@ -873,8 +987,16 @@ export class VaultStore {
         if (prev.id === editingId) {
           item.isFavorite = prev.isFavorite;
           item.rawJson = prev.rawJson;
-          item.customFields = prev.customFields;
-          item.expiresAt = prev.expiresAt;
+          if (item.customFields === undefined) {
+            item.customFields = prev.customFields;
+          } else if (Object.keys(item.customFields).length === 0) {
+            item.customFields = undefined;
+          }
+          if (item.expiresAt === undefined) {
+            item.expiresAt = prev.expiresAt;
+          } else if (item.expiresAt.trim().length === 0) {
+            item.expiresAt = undefined;
+          }
           item.lastUsedAt = prev.lastUsedAt;
           item.ignoreSecurityWarning = prev.ignoreSecurityWarning;
           // Track password history if password changed
@@ -895,10 +1017,64 @@ export class VaultStore {
       this.persistVault();
       return saved;
     } else {
+      if (item.customFields && Object.keys(item.customFields).length === 0) {
+        item.customFields = undefined;
+      }
+      if (item.expiresAt !== undefined && item.expiresAt.trim().length === 0) {
+        item.expiresAt = undefined;
+      }
       this.items = [item, ...this.items];
       this.persistVault();
       return item;
     }
+  }
+
+  restorePasswordFromHistory(itemId: string, password: string): void {
+    const nowStr = formatUpdatedAt();
+    const nextList: VaultItem[] = [];
+    for (let i = 0; i < this.items.length; i++) {
+      const prev = this.items[i];
+      if (prev.id === itemId) {
+        const oldHist: PasswordHistoryEntry[] = prev.passwordHistory ? [...prev.passwordHistory] : [];
+        if (prev.password && prev.password.length > 0 && prev.password !== password) {
+          oldHist.unshift({ password: prev.password, changedAt: nowStr });
+        }
+        const updated: VaultItem = {
+          id: prev.id,
+          type: prev.type,
+          title: prev.title,
+          folder: prev.folder,
+          username: prev.username,
+          password: password,
+          url: prev.url,
+          otpSecret: prev.otpSecret,
+          notes: prev.notes,
+          cardName: prev.cardName,
+          cardNumber: prev.cardNumber,
+          cardExpiry: prev.cardExpiry,
+          cardCvv: prev.cardCvv,
+          identityName: prev.identityName,
+          identityEmail: prev.identityEmail,
+          identityPhone: prev.identityPhone,
+          identityAddress: prev.identityAddress,
+          updatedAt: nowStr,
+          strength: evaluatePasswordStrength(password),
+          isFavorite: prev.isFavorite,
+          passwordHistory: oldHist.length > 0 ? oldHist.slice(0, 5) : undefined,
+          deletedAt: prev.deletedAt,
+          customFields: prev.customFields,
+          expiresAt: prev.expiresAt,
+          lastUsedAt: prev.lastUsedAt,
+          ignoreSecurityWarning: prev.ignoreSecurityWarning,
+          rawJson: prev.rawJson,
+        };
+        nextList.push(updated);
+      } else {
+        nextList.push(prev);
+      }
+    }
+    this.items = nextList;
+    this.persistVault();
   }
 
   toggleFavorite(itemId: string): boolean {
@@ -907,19 +1083,49 @@ export class VaultStore {
     for (let i = 0; i < this.items.length; i++) {
       const it = this.items[i];
       if (it.id === itemId) {
-        it.isFavorite = !(it.isFavorite === true);
-        newState = it.isFavorite;
+        newState = !(it.isFavorite === true);
+        const cloned: VaultItem = {
+          id: it.id,
+          type: it.type,
+          title: it.title,
+          folder: it.folder,
+          username: it.username,
+          password: it.password,
+          url: it.url,
+          otpSecret: it.otpSecret,
+          notes: it.notes,
+          cardName: it.cardName,
+          cardNumber: it.cardNumber,
+          cardExpiry: it.cardExpiry,
+          cardCvv: it.cardCvv,
+          identityName: it.identityName,
+          identityEmail: it.identityEmail,
+          identityPhone: it.identityPhone,
+          identityAddress: it.identityAddress,
+          isFavorite: newState,
+          updatedAt: it.updatedAt,
+          deletedAt: it.deletedAt,
+          strength: it.strength,
+          passwordHistory: it.passwordHistory,
+          customFields: it.customFields,
+          expiresAt: it.expiresAt,
+          lastUsedAt: it.lastUsedAt,
+          ignoreSecurityWarning: it.ignoreSecurityWarning,
+          rawJson: it.rawJson,
+        };
+        nextList.push(cloned);
+      } else {
+        nextList.push(it);
       }
-      nextList.push(it);
     }
     this.items = nextList;
     this.persistVault();
-    this.showToast(newState ? t('已加星标') : t('已取消星标'));
+    this.showToast(newState ? t('已收藏') : t('已取消收藏'));
     return newState;
   }
 
   moveToTrash(itemId: string): void {
-    const nowStr = formatUpdatedAt();
+    const nowStr = new Date().toISOString();
     const nextList: VaultItem[] = [];
     for (let i = 0; i < this.items.length; i++) {
       const it = this.items[i];
@@ -960,14 +1166,43 @@ export class VaultStore {
   }
 
   // ---- Standalone 2FA ----
-  addStandaloneTotp(issuer: string, account: string, secret: string): void {
+  addStandaloneTotp(issuer: string, account: string, secret: string): boolean {
+    const cleanSecret = secret.trim();
+    const normNew = cleanSecret.toUpperCase().replace(/[\s\-=]/g, '');
+    const exists = this.standaloneTotps.some(
+      (item: StandaloneTotp) => item.secret.trim().toUpperCase().replace(/[\s\-=]/g, '') === normNew
+    );
+    if (exists) {
+      this.showToast(t('该验证令牌已存在'), true);
+      return false;
+    }
     const entry: StandaloneTotp = {
-      id: `t_${Date.now()}`,
+      id: `t_${Date.now()}_${Math.floor(Math.random() * 10000)}`,
       issuer: issuer.trim(),
       account: account.trim(),
-      secret: secret.trim(),
+      secret: cleanSecret,
     };
     this.standaloneTotps = [entry, ...this.standaloneTotps];
+    this.persistVault();
+    return true;
+  }
+
+  updateStandaloneTotp(id: string, issuer: string, account: string, secret: string): void {
+    const cleanIssuer = issuer.trim();
+    const cleanAccount = account.trim();
+    const cleanSecret = secret.trim();
+    this.standaloneTotps = this.standaloneTotps.map((item: StandaloneTotp) => {
+      if (item.id !== id) {
+        return item;
+      }
+      const updated: StandaloneTotp = {
+        id: item.id,
+        issuer: cleanIssuer,
+        account: cleanAccount,
+        secret: cleanSecret,
+      };
+      return updated;
+    });
     this.persistVault();
   }
 
@@ -978,21 +1213,157 @@ export class VaultStore {
   }
 
   // ---- Generator History ----
-  pushGenHistory(pwd: string): void {
+  pushGenHistory(mode: 'random' | 'bip39', pwd: string): void {
     if (pwd.length === 0) {
       return;
     }
-    const filtered = this.genHistory.filter((x: string) => x !== pwd);
-    this.genHistory = [pwd, ...filtered].slice(0, 6);
+    if (mode === 'bip39') {
+      const filtered = this.genBip39History.filter((x: string) => x !== pwd);
+      this.genBip39History = [pwd, ...filtered].slice(0, 6);
+    } else {
+      const filtered = this.genRandomHistory.filter((x: string) => x !== pwd);
+      this.genRandomHistory = [pwd, ...filtered].slice(0, 6);
+    }
   }
 
-  clearGenHistory(): void {
-    this.genHistory = [];
+  clearGenHistory(mode: 'random' | 'bip39'): void {
+    if (mode === 'bip39') {
+      this.genBip39History = [];
+    } else {
+      this.genRandomHistory = [];
+    }
     this.showToast(t('已清空生成记录'));
   }
 
   // ---- Lifecycle & Foreground Hooks ----
+  private purgeExpiredTrashItems(): void {
+    const THIRTY_DAYS_MS = 30 * 24 * 60 * 60 * 1000;
+    const nowMs = Date.now();
+    let purgedCount = 0;
+    const kept: VaultItem[] = [];
+    for (let i = 0; i < this.items.length; i++) {
+      const it = this.items[i];
+      if (it.deletedAt && it.deletedAt.length > 0) {
+        const normalized = it.deletedAt.includes('T')
+          ? it.deletedAt
+          : it.deletedAt.replace(' ', 'T');
+        const ts = Date.parse(normalized);
+        if (!Number.isNaN(ts) && nowMs - ts >= THIRTY_DAYS_MS) {
+          purgedCount += 1;
+          continue;
+        }
+      }
+      kept.push(it);
+    }
+    if (purgedCount > 0) {
+      this.items = kept;
+      this.persistVault(false);
+    }
+  }
+
+  private lastActivityAt: number = Date.now();
+  private onLockListener: (() => void) | null = null;
+  suppressNextAutoBio: boolean = false;
+
+  setOnLockListener(listener: (() => void) | null): void {
+    this.onLockListener = listener;
+  }
+
+  recordUserActivity(): void {
+    this.lastActivityAt = Date.now();
+  }
+
+  private autoLockLimitMs(): number {
+    if (this.autoLock === '切后台立即锁定') {
+      return 0;
+    }
+    if (this.autoLock === '1 分钟') {
+      return 60000;
+    }
+    if (this.autoLock === '5 分钟') {
+      return 300000;
+    }
+    if (this.autoLock === '15 分钟') {
+      return 900000;
+    }
+    return 300000;
+  }
+
+  setSystemDarkMode(isDark: boolean): void {
+    this.systemIsDark = isDark;
+    this.applyResolvedTheme();
+  }
+
+  setThemePreference(pref: ThemePreference): void {
+    this.themePreference = pref;
+    this.applyResolvedTheme();
+    this.saveMeta();
+  }
+
+  private applyResolvedTheme(): void {
+    const nextTheme: ThemeMode =
+      this.themePreference === 'dark' || (this.themePreference === 'system' && this.systemIsDark)
+        ? 'dark'
+        : 'light';
+    this.theme = nextTheme;
+    SecurityService.applyImmersiveSystemBars(nextTheme === 'dark');
+  }
+
+  setPrivacyOverlayVisible(visible: boolean): void {
+    if (visible) {
+      if (this.privacyMask && this.screen === 'home') {
+        this.showPrivacyOverlay = true;
+      }
+    } else {
+      this.showPrivacyOverlay = false;
+    }
+  }
+
+  lockVault(showNotice: boolean = false, suppressAutoBio: boolean = true): void {
+    if (this.screen !== 'home') {
+      return;
+    }
+    if (this.syncDebounceTimer >= 0) {
+      clearTimeout(this.syncDebounceTimer);
+      this.syncDebounceTimer = -1;
+    }
+    this.showPrivacyOverlay = false;
+    this.suppressNextAutoBio = suppressAutoBio;
+    this.masterKeyB64 = '';
+    this.items = [];
+    this.folders = [];
+    this.folderRecords = [];
+    this.standaloneTotps = [];
+    this.extraPayloadFields = {};
+    this.pendingRemoteContent = '';
+    this.pendingRemoteStat = null;
+    this.genRandomHistory = [];
+    this.genBip39History = [];
+    if (this.onLockListener) {
+      this.onLockListener();
+    }
+    this.screen = 'unlock';
+    if (showNotice) {
+      this.showToast(t('已自动锁定'));
+    }
+  }
+
+  checkForegroundIdleLock(): void {
+    if (this.screen !== 'home' || !this.requireUnlock) {
+      return;
+    }
+    const limitMs = this.autoLockLimitMs();
+    if (limitMs <= 0) {
+      return;
+    }
+    if (Date.now() - this.lastActivityAt >= limitMs) {
+      this.lockVault(true, true);
+    }
+  }
+
   private onVaultUnlocked(): void {
+    this.lastActivityAt = Date.now();
+    this.purgeExpiredTrashItems();
     if (this.webdavConfigured && this.webdavAutoSync) {
       this.syncWebDav(false).catch(() => {});
     }
@@ -1003,21 +1374,13 @@ export class VaultStore {
       return;
     }
     if (this.requireUnlock) {
-      let limitMs = 300000;
-      if (this.autoLock === '切后台立即锁定') {
-        limitMs = 0;
-      } else if (this.autoLock === '1 分钟') {
-        limitMs = 60000;
-      } else if (this.autoLock === '5 分钟') {
-        limitMs = 300000;
-      } else if (this.autoLock === '15 分钟') {
-        limitMs = 900000;
-      }
+      const limitMs = this.autoLockLimitMs();
       if (elapsedMs >= limitMs) {
-        this.screen = 'unlock';
+        this.lockVault(false, false);
         return;
       }
     }
+    this.lastActivityAt = Date.now();
     // Vault stays unlocked on foreground → check WebDAV stat if auto-sync enabled
     if (this.webdavConfigured && this.webdavAutoSync) {
       this.syncWebDav(false).catch(() => {});
@@ -1027,9 +1390,16 @@ export class VaultStore {
   // ---- Real Event-Driven Bidirectional WebDAV Sync ----
   private formatSyncClock(): string {
     const d = new Date();
+    const mo = (d.getMonth() + 1).toString().padStart(2, '0');
+    const da = d.getDate().toString().padStart(2, '0');
     const hh = d.getHours().toString().padStart(2, '0');
     const mm = d.getMinutes().toString().padStart(2, '0');
-    return `${hh}:${mm}`;
+    return `${mo}-${da} ${hh}:${mm}`;
+  }
+
+  private isWebDavAuthError(err: Object): boolean {
+    const raw = ((err as Error)?.message ?? `${err}`).trim().toLowerCase();
+    return raw.includes('err_webdav_auth') || raw.includes('http 401') || raw.includes('http 403');
   }
 
   private statDiffersFromSnapshot(stat: WebDavStat): boolean {
@@ -1071,6 +1441,68 @@ export class VaultStore {
     }
   }
 
+  private formatWebDavError(err: Object, isDownload: boolean = false): string {
+    const raw = ((err as Error)?.message ?? `${err}`).trim();
+    const lower = raw.toLowerCase();
+    if (lower.includes('err_webdav_auth') || lower.includes('http 401') || lower.includes('http 403')) {
+      return t('账号或应用专用密码错误，请检查授权信息');
+    }
+    if (
+      lower.includes('dns') ||
+      lower.includes('failed to lookup') ||
+      lower.includes('name or service not known') ||
+      lower.includes('no such host')
+    ) {
+      return t('无法解析服务器域名，请检查地址是否正确');
+    }
+    if (lower.includes('timed out') || lower.includes('timeout')) {
+      return t('连接超时，请检查网络或服务器状态');
+    }
+    if (
+      lower.includes('certificate') ||
+      lower.includes('tls') ||
+      lower.includes('ssl') ||
+      lower.includes('handshake')
+    ) {
+      return t('服务器 HTTPS 证书异常，无法建立安全连接');
+    }
+    if (
+      lower.includes('connection refused') ||
+      lower.includes('connection reset') ||
+      lower.includes('connect error') ||
+      lower.includes('error trying to connect') ||
+      lower.includes('client error (connect)')
+    ) {
+      return t('无法连接到服务器，请确认地址与端口已开启');
+    }
+    if (lower.includes('http 404') || lower.includes('err_webdav_not_found')) {
+      return isDownload
+        ? t('云端未找到备份文件，请确认路径或先在其他设备上传')
+        : t('目标路径不存在，请先在网盘创建对应文件夹');
+    }
+    if (lower.includes('http 405') || lower.includes('http 409')) {
+      return t('目标文件夹不存在或无写入权限，请先在网盘创建目录');
+    }
+    if (
+      lower.includes('http 500') ||
+      lower.includes('http 502') ||
+      lower.includes('http 503') ||
+      lower.includes('http 504')
+    ) {
+      return t('网盘服务器暂时不可用，请稍后重试');
+    }
+    if (lower.includes('err_webdav_url')) {
+      return t('服务器地址格式不正确，请使用 https:// 开头');
+    }
+    if (lower.includes('err_webdav_empty')) {
+      return t('本地保险箱尚未创建，无法上传');
+    }
+    if (lower.includes('err_webdav_net') || lower.includes('error sending request')) {
+      return t('网络连接失败，请检查网络与服务器地址');
+    }
+    return raw.length > 0 ? raw : t('连接失败，请检查网络与配置');
+  }
+
   async testWebDavConnection(url: string, username: string, passwordInput: string): Promise<boolean> {
     const u = url.trim();
     const usr = username.trim();
@@ -1094,7 +1526,7 @@ export class VaultStore {
       this.showToast(t('连接测试成功'));
       return true;
     } catch (e) {
-      this.showToast((e as Error).message, true);
+      this.showToast(this.formatWebDavError(e as Object, false), true);
       return false;
     }
   }
@@ -1125,16 +1557,30 @@ export class VaultStore {
     }
     try {
       const normalized = normalizeWebDavUrlPreview(u);
+      const urlChanged = this.webdavUrl.length > 0 && normalized !== this.webdavUrl;
       RustCoreBridge.saveWebdavConfig(this.dataDir, normalized, usr, passwordEnc);
       this.webdavConfigured = true;
       this.webdavUrl = normalized;
       this.webdavUser = usr;
+      if (urlChanged) {
+        this.webdavSnapshot = { etag: '', lastModified: '', size: 0 };
+        this.webdavLastSync = '';
+      }
       this.saveMeta();
       this.showToast(t('WebDAV 配置已加密保存'));
       return true;
     } catch (e) {
-      this.showToast((e as Error).message, true);
+      this.showToast(this.formatWebDavError(e as Object, false), true);
       return false;
+    }
+  }
+
+  setWebDavAutoSync(on: boolean): void {
+    this.webdavAutoSync = on;
+    this.saveMeta();
+    this.showToast(on ? t('已开启自动同步') : t('已关闭自动同步'));
+    if (on && this.webdavConfigured && this.webdavLocalDirty) {
+      this.syncWebDav(false).catch(() => {});
     }
   }
 
@@ -1216,7 +1662,9 @@ export class VaultStore {
         this.showToast(t('云端与本机已是最新'));
       }
     } catch (e) {
-      this.showToast((e as Error).message, true);
+      if (isManual || this.isWebDavAuthError(e as Object)) {
+        this.showToast(this.formatWebDavError(e as Object, false), true);
+      }
     } finally {
       this.webdavSyncing = false;
     }
@@ -1242,7 +1690,7 @@ export class VaultStore {
       this.saveMeta();
       this.showToast(t('已用本机数据覆盖云端'));
     } catch (e) {
-      this.showToast((e as Error).message, true);
+      this.showToast(this.formatWebDavError(e as Object, false), true);
     } finally {
       this.webdavSyncing = false;
     }
@@ -1259,7 +1707,7 @@ export class VaultStore {
       const dl = await RustCoreBridge.webdavDownloadAsync(creds.url, creds.username, creds.password);
       this.applyRemoteDownload(dl.content, dl.stat, true);
     } catch (e) {
-      this.showToast((e as Error).message, true);
+      this.showToast(this.formatWebDavError(e as Object, true), true);
     } finally {
       this.webdavSyncing = false;
     }
@@ -1313,7 +1761,7 @@ export class VaultStore {
       this.showRemotePwdPrompt = true;
       return true;
     } catch (e) {
-      this.showToast((e as Error).message, true);
+      this.showToast(this.formatWebDavError(e as Object, true), true);
       return false;
     } finally {
       this.webdavSyncing = false;
@@ -1326,6 +1774,10 @@ export class VaultStore {
       return false;
     }
     try {
+      // Preserve decrypted WebDAV password before masterKeyB64 rotates
+      const prevWebDavCreds = !this.pendingOnboardingWebDav && this.webdavConfigured
+        ? this.getDecryptedWebDavCredentials()
+        : null;
       const parsed = this.parseVaultFileContent(this.pendingRemoteContent);
       const saltToUse = parsed.salt.length > 0 ? parsed.salt : this.saltB64;
       const attempt = await this.tryDeriveAndDecryptAsync(password, saltToUse, parsed.cipher, 'argon2id');
@@ -1346,6 +1798,18 @@ export class VaultStore {
         this.webdavUrl = ob.url;
         this.webdavUser = ob.username;
         this.pendingOnboardingWebDav = null;
+      } else if (prevWebDavCreds) {
+        try {
+          const reEncPass = RustCoreBridge.encryptVault(prevWebDavCreds.password, this.masterKeyB64);
+          RustCoreBridge.saveWebdavConfig(
+            this.dataDir,
+            prevWebDavCreds.url,
+            prevWebDavCreds.username,
+            reEncPass
+          );
+        } catch (_) {
+          // Ignore re-encryption error
+        }
       }
       this.webdavLocalDirty = false;
       this.webdavLastSync = this.formatSyncClock();
@@ -1402,6 +1866,17 @@ export class VaultStore {
             folderSet.add(folder);
           }
           let otpSec = '';
+          let explicitType = '';
+          let cardName = '';
+          let cardNumber = '';
+          let cardExpiry = '';
+          let cardCvv = '';
+          let identityName = '';
+          let identityEmail = '';
+          let identityPhone = '';
+          let identityAddress = '';
+          const customRec: Record<string, string> = {};
+
           const custom = r['custom'];
           if (custom && typeof custom === 'object') {
             const cRec = custom as Record<string, Object>;
@@ -1416,21 +1891,117 @@ export class VaultStore {
             } else if (otpVal.length > 0) {
               otpSec = otpVal;
             }
+
+            explicitType = asStr(cRec, 'SecureVaultType').trim();
+            cardName = asStr(cRec, '持卡人');
+            cardNumber = asStr(cRec, '卡号');
+            cardExpiry = asStr(cRec, '有效期');
+            cardCvv = asStr(cRec, 'CVV');
+            identityName = asStr(cRec, '姓名');
+            identityEmail = asStr(cRec, '邮箱');
+            identityPhone = asStr(cRec, '电话');
+            identityAddress = asStr(cRec, '地址');
+
+            const cKeys = Object.keys(cRec);
+            for (let kIdx = 0; kIdx < cKeys.length; kIdx++) {
+              const ck = cKeys[kIdx];
+              if (ck === 'otp' || ck === 'SecureVaultType') {
+                continue;
+              }
+              const cv = asStr(cRec, ck);
+              if (cv.length > 0) {
+                customRec[ck] = cv;
+              }
+            }
           }
           if (otpSec.length > 0) {
             totpCount += 1;
           }
+
+          const username = asStr(r, 'username');
           const pwd = asStr(r, 'password');
+          const url = asStr(r, 'url');
+          const notes = asStr(r, 'notes');
+          const hasLoginCore =
+            username.length > 0 || pwd.length > 0 || url.length > 0 || otpSec.length > 0;
+
+          let resolvedType: ItemType = 'login';
+          if (
+            explicitType === 'login' ||
+            explicitType === 'card' ||
+            explicitType === 'note' ||
+            explicitType === 'identity'
+          ) {
+            resolvedType = explicitType;
+          } else if (
+            (cardNumber.length > 0 && (cardExpiry.length > 0 || cardCvv.length > 0)) ||
+            (!hasLoginCore &&
+              (cardNumber.length > 0 ||
+                cardExpiry.length > 0 ||
+                cardCvv.length > 0 ||
+                cardName.length > 0))
+          ) {
+            resolvedType = 'card';
+          } else if (
+            !hasLoginCore &&
+            (identityName.length > 0 ||
+              identityEmail.length > 0 ||
+              identityPhone.length > 0 ||
+              identityAddress.length > 0)
+          ) {
+            resolvedType = 'identity';
+          } else if (!hasLoginCore && notes.length > 0) {
+            resolvedType = 'note';
+          }
+
+          // Only strip structured keys that are actually mapped to the resolved template type;
+          // preserve all other custom fields untouched (zero data loss for 3rd-party KeePass files).
+          const extraCustom: Record<string, string> = {};
+          let extraCustomCount = 0;
+          const allCustomKeys = Object.keys(customRec);
+          for (let kIdx = 0; kIdx < allCustomKeys.length; kIdx++) {
+            const ck = allCustomKeys[kIdx];
+            if (
+              resolvedType === 'card' &&
+              (ck === '持卡人' || ck === '卡号' || ck === '有效期' || ck === 'CVV')
+            ) {
+              continue;
+            }
+            if (
+              resolvedType === 'identity' &&
+              (ck === '姓名' || ck === '邮箱' || ck === '电话' || ck === '地址')
+            ) {
+              continue;
+            }
+            extraCustom[ck] = customRec[ck];
+            extraCustomCount += 1;
+          }
+
           items.push({
             id: `imp_kdbx_${Date.now()}_${i}`,
-            type: 'login',
+            type: resolvedType,
             title: asStr(r, 'title') || 'Untitled',
             folder: folder,
-            username: asStr(r, 'username'),
-            password: pwd,
-            url: asStr(r, 'url'),
-            notes: asStr(r, 'notes'),
+            username: username.length > 0 ? username : undefined,
+            password: pwd.length > 0 ? pwd : undefined,
+            url: url.length > 0 ? url : undefined,
+            notes: notes.length > 0 ? notes : undefined,
             otpSecret: otpSec.length > 0 ? otpSec : undefined,
+            cardName: resolvedType === 'card' && cardName.length > 0 ? cardName : undefined,
+            cardNumber: resolvedType === 'card' && cardNumber.length > 0 ? cardNumber : undefined,
+            cardExpiry: resolvedType === 'card' && cardExpiry.length > 0 ? cardExpiry : undefined,
+            cardCvv: resolvedType === 'card' && cardCvv.length > 0 ? cardCvv : undefined,
+            identityName:
+              resolvedType === 'identity' && identityName.length > 0 ? identityName : undefined,
+            identityEmail:
+              resolvedType === 'identity' && identityEmail.length > 0 ? identityEmail : undefined,
+            identityPhone:
+              resolvedType === 'identity' && identityPhone.length > 0 ? identityPhone : undefined,
+            identityAddress:
+              resolvedType === 'identity' && identityAddress.length > 0
+                ? identityAddress
+                : undefined,
+            customFields: extraCustomCount > 0 ? extraCustom : undefined,
             isFavorite: asBool(r, 'favorite'),
             expiresAt: asOptStr(r, 'expiresAt'),
             updatedAt: formatUpdatedAt(),
@@ -1489,6 +2060,7 @@ export class VaultStore {
     const rawList = (obj['vaultItems'] ?? obj['items']) as Array<Object>;
     const items: VaultItem[] = [];
     const folderSet: Set<string> = new Set<string>();
+    const standaloneTotps: StandaloneTotp[] = [];
     let totpCount = 0;
 
     if (Array.isArray(rawList)) {
@@ -1500,16 +2072,22 @@ export class VaultStore {
           const lRec = loginObj as Record<string, Object>;
           const pwd = asStr(lRec, 'password');
           const totp = asStr(lRec, 'totp');
+          let bwUrl = '';
+          const uris = lRec['uris'];
+          if (Array.isArray(uris) && uris.length > 0 && uris[0] && typeof uris[0] === 'object') {
+            bwUrl = asStr(uris[0] as Record<string, Object>, 'uri');
+          }
           if (totp.length > 0) {
             totpCount += 1;
           }
           items.push({
             id: `imp_bw_${Date.now()}_${i}`,
             type: 'login',
-            title: asStr(r, 'name') || 'Untitled',
+            title: asStr(r, 'name') || bwUrl || 'Untitled',
             folder: DEFAULT_FOLDER,
             username: asStr(lRec, 'username'),
             password: pwd,
+            url: bwUrl,
             notes: asStr(r, 'notes'),
             otpSecret: totp.length > 0 ? totp : undefined,
             updatedAt: formatUpdatedAt(),
@@ -1528,66 +2106,113 @@ export class VaultStore {
       }
     }
 
+    const rawTotps = obj['standaloneTotps'] as Array<Object>;
+    if (Array.isArray(rawTotps)) {
+      for (let i = 0; i < rawTotps.length; i++) {
+        const tr = rawTotps[i] as Record<string, Object>;
+        const sec = asStr(tr, 'secret').trim();
+        if (sec.length === 0) {
+          continue;
+        }
+        standaloneTotps.push({
+          id: asStr(tr, 'id') || `totp_imp_${Date.now()}_${i}`,
+          issuer: asStr(tr, 'issuer'),
+          account: asStr(tr, 'account'),
+          secret: sec,
+        });
+        totpCount += 1;
+      }
+    }
+
     return {
       needsPassword: false,
       items: items,
       folders: Array.from(folderSet),
       totpCount: totpCount,
       badge: badge,
+      standaloneTotps: standaloneTotps,
     };
   }
 
-  private parseCsvLine(line: string): string[] {
-    const cols: string[] = [];
-    let cur = '';
+  private parseCsvRows(input: string): string[][] {
+    const clean = input.startsWith('\uFEFF') ? input.slice(1) : input;
+    const rows: string[][] = [];
+    let currentRow: string[] = [];
+    let field = '';
     let inQuotes = false;
-    for (let i = 0; i < line.length; i++) {
-      const ch = line.charAt(i);
+    for (let i = 0; i < clean.length; i++) {
+      const ch = clean.charAt(i);
       if (inQuotes) {
         if (ch === '"') {
-          if (i + 1 < line.length && line.charAt(i + 1) === '"') {
-            cur += '"';
+          if (i + 1 < clean.length && clean.charAt(i + 1) === '"') {
+            field += '"';
             i += 1;
           } else {
             inQuotes = false;
           }
         } else {
-          cur += ch;
+          field += ch;
         }
       } else {
         if (ch === '"') {
           inQuotes = true;
         } else if (ch === ',') {
-          cols.push(cur);
-          cur = '';
+          currentRow.push(field);
+          field = '';
+        } else if (ch === '\r') {
+          // Skip CR
+        } else if (ch === '\n') {
+          currentRow.push(field);
+          field = '';
+          if (currentRow.some((c: string) => c.trim().length > 0)) {
+            rows.push(currentRow);
+          }
+          currentRow = [];
         } else {
-          cur += ch;
+          field += ch;
         }
       }
     }
-    cols.push(cur);
-    return cols;
+    if (field.length > 0 || currentRow.length > 0) {
+      currentRow.push(field);
+      if (currentRow.some((c: string) => c.trim().length > 0)) {
+        rows.push(currentRow);
+      }
+    }
+    return rows;
   }
 
   private parseCsvImport(csvText: string): ImportParseResult {
-    const lines = csvText.split(/\r?\n/).filter((l: string) => l.trim().length > 0);
-    if (lines.length < 2) {
+    const rows = this.parseCsvRows(csvText);
+    if (rows.length < 2) {
       return { needsPassword: false, items: [], folders: [], totpCount: 0, badge: 'CSV' };
     }
-    const headers = this.parseCsvLine(lines[0]).map((h: string) => h.trim().toLowerCase());
-    const idxTitle = headers.findIndex((h: string) => h === 'name' || h === 'title');
-    const idxUrl = headers.findIndex((h: string) => h === 'url' || h === 'login_uri' || h === 'website');
-    const idxUser = headers.findIndex((h: string) => h === 'username' || h === 'login_username' || h === 'user');
-    const idxPass = headers.findIndex((h: string) => h === 'password' || h === 'login_password');
-    const idxNote = headers.findIndex((h: string) => h === 'note' || h === 'notes' || h === 'extra');
-    const idxFolder = headers.findIndex((h: string) => h === 'folder' || h === 'grouping');
+    const headers = rows[0].map((h: string) => h.trim().toLowerCase());
+    const idxTitle = headers.findIndex((h: string) =>
+      h === 'name' || h === 'title' || h === '名称' || h === '标题' || h === 'service'
+    );
+    const idxUrl = headers.findIndex((h: string) =>
+      h === 'url' || h === 'login_uri' || h === 'website' || h === 'uri' || h === 'origin' || h === '网址'
+    );
+    const idxUser = headers.findIndex((h: string) =>
+      h === 'username' || h === 'login_username' || h === 'user' || h === 'email' || h === '账号' || h === '用户名'
+    );
+    const idxPass = headers.findIndex((h: string) =>
+      h === 'password' || h === 'login_password' || h === 'pass' || h === '密码'
+    );
+    const idxNote = headers.findIndex((h: string) =>
+      h === 'note' || h === 'notes' || h === 'extra' || h === '备注'
+    );
+    const idxFolder = headers.findIndex((h: string) =>
+      h === 'folder' || h === 'grouping' || h === 'group' || h === '分组' || h === '文件夹'
+    );
 
     const items: VaultItem[] = [];
     const folderSet: Set<string> = new Set<string>();
-    for (let i = 1; i < lines.length; i++) {
-      const cols = this.parseCsvLine(lines[i]);
+    for (let i = 1; i < rows.length; i++) {
+      const cols = rows[i];
       const getCol = (idx: number): string => (idx >= 0 && idx < cols.length ? cols[idx].trim() : '');
-      const title = getCol(idxTitle) || getCol(idxUrl) || `Item ${i}`;
+      const title = getCol(idxTitle) || getCol(idxUrl) || getCol(idxUser);
       const user = getCol(idxUser);
       const pass = getCol(idxPass);
       const url = getCol(idxUrl);
@@ -1602,7 +2227,7 @@ export class VaultStore {
       items.push({
         id: `imp_csv_${Date.now()}_${i}`,
         type: 'login',
-        title: title,
+        title: title.length > 0 ? title : `Item ${i}`,
         folder: folder,
         username: user,
         password: pass,
@@ -1624,7 +2249,8 @@ export class VaultStore {
   async executeImport(
     incoming: VaultItem[],
     strategy: ImportStrategy,
-    onboardingMasterPwd?: string
+    onboardingMasterPwd?: string,
+    incomingTotps?: StandaloneTotp[]
   ): Promise<number> {
     // If importing during onboarding, require a user-provided >= 8-char master password (no hardcoded fallback)
     let createdNewVault = false;
@@ -1645,10 +2271,15 @@ export class VaultStore {
     }
 
     const active = this.items.filter((i: VaultItem) => !i.deletedAt);
+    const dedupKeyOf = (it: VaultItem): string => {
+      const sub = (it.username && it.username.length > 0)
+        ? it.username
+        : (it.cardNumber && it.cardNumber.length > 0 ? it.cardNumber : '');
+      return `${it.title}|${sub}`;
+    };
     const existingKeys: Set<string> = new Set<string>();
     for (let i = 0; i < active.length; i++) {
-      const a = active[i];
-      existingKeys.add(`${a.title}|${a.username ?? a.cardNumber ?? ''}`);
+      existingKeys.add(dedupKeyOf(active[i]));
     }
 
     const nowStr = formatUpdatedAt();
@@ -1663,24 +2294,61 @@ export class VaultStore {
     }
 
     let addedCount = 0;
+    const totpsToImport = incomingTotps ?? [];
     if (strategy === 'overwrite') {
       this.items = prepared;
       this.folderRecords = [];
+      this.standaloneTotps = totpsToImport.map((tp: StandaloneTotp, idx: number): StandaloneTotp => ({
+        id: `totp_imp_${Date.now()}_${idx}`,
+        issuer: tp.issuer,
+        account: tp.account,
+        secret: tp.secret,
+      }));
       addedCount = prepared.length;
     } else if (strategy === 'skip') {
       const unique: VaultItem[] = [];
       for (let i = 0; i < prepared.length; i++) {
         const r = prepared[i];
-        const key = `${r.title}|${r.username ?? r.cardNumber ?? ''}`;
-        if (!existingKeys.has(key)) {
+        if (!existingKeys.has(dedupKeyOf(r))) {
           unique.push(r);
         }
       }
       this.items = [...unique, ...this.items];
       addedCount = unique.length;
+      if (totpsToImport.length > 0) {
+        const existingSecrets: Set<string> = new Set<string>(
+          this.standaloneTotps.map((tp: StandaloneTotp) => tp.secret.trim().toUpperCase())
+        );
+        const newTotps: StandaloneTotp[] = [];
+        for (let i = 0; i < totpsToImport.length; i++) {
+          const tp = totpsToImport[i];
+          const secKey = tp.secret.trim().toUpperCase();
+          if (secKey.length > 0 && !existingSecrets.has(secKey)) {
+            existingSecrets.add(secKey);
+            newTotps.push({
+              id: `totp_imp_${Date.now()}_${i}`,
+              issuer: tp.issuer,
+              account: tp.account,
+              secret: tp.secret,
+            });
+          }
+        }
+        if (newTotps.length > 0) {
+          this.standaloneTotps = [...newTotps, ...this.standaloneTotps];
+        }
+      }
     } else {
       this.items = [...prepared, ...this.items];
       addedCount = prepared.length;
+      if (totpsToImport.length > 0) {
+        const mergedTotps = totpsToImport.map((tp: StandaloneTotp, idx: number): StandaloneTotp => ({
+          id: `totp_imp_${Date.now()}_${idx}`,
+          issuer: tp.issuer,
+          account: tp.account,
+          secret: tp.secret,
+        }));
+        this.standaloneTotps = [...mergedTotps, ...this.standaloneTotps];
+      }
     }
 
     // Sync folderRecords with imported folders
@@ -1715,13 +2383,16 @@ export class VaultStore {
   exportEncryptedJsonToTemp(tempPath: string): void {
     const serializedItems: Array<Record<string, Object>> = [];
     for (let i = 0; i < this.items.length; i++) {
-      serializedItems.push(this.serializeItemToRecord(this.items[i]));
+      if (!this.items[i].deletedAt) {
+        serializedItems.push(this.serializeItemToRecord(this.items[i]));
+      }
     }
     const plainPayload: Record<string, Object> = {
       'version': '1.0.0',
       'exportedAt': new Date().toISOString(),
       'folders': this.folderRecords as Object,
       'vaultItems': serializedItems as Object,
+      'standaloneTotps': this.standaloneTotps as Object,
     };
     const plainStr = JSON.stringify(plainPayload);
     const checksum = RustCoreBridge.computeSha256(plainStr);
@@ -1742,21 +2413,32 @@ export class VaultStore {
   async exportKdbxToTemp(tempPath: string, password: string): Promise<void> {
     const serializedItems: Array<Record<string, Object>> = [];
     for (let i = 0; i < this.items.length; i++) {
-      serializedItems.push(this.serializeItemToRecord(this.items[i]));
+      if (!this.items[i].deletedAt) {
+        serializedItems.push(this.serializeItemToRecord(this.items[i]));
+      }
     }
     const itemsJson = JSON.stringify({ 'items': serializedItems });
     await RustCoreBridge.exportKdbxAsync(tempPath, itemsJson, password);
   }
 
-  // ---- Toast (System Top-Layer Overlay, always visible above bindSheet) ----
+  // ---- Toast (desktop-unified top banner HUD via non-modal custom dialog, always above bindSheet) ----
   showToast(msg: string, isWarn: boolean = false): void {
     this.toastMsg = msg;
     this.toastIsWarn = isWarn;
     this.toastVisible = false;
     try {
+      if (ToastHud.isReady()) {
+        let level: ToastLevel = 'success';
+        if (isWarn) {
+          const isErr = /失败|不正确|错误|无效|无法|failed|incorrect|invalid|error/i.test(msg);
+          level = isErr ? 'error' : 'warning';
+        }
+        ToastHud.show(msg, level, this.theme === 'dark');
+        return;
+      }
       promptAction.showToast({
         message: `${isWarn ? '! ' : '✓ '}${msg}`,
-        duration: 2200,
+        duration: 2400,
       });
     } catch (_) {
       // Ignore if UI context is not ready yet
