@@ -100,7 +100,7 @@ fun QrScannerScreen(
                             provider.bindToLifecycle(lifecycleOwner, CameraSelector.DEFAULT_FRONT_CAMERA, preview, analysis)
                         }
                     } catch (_: Exception) {
-                        if (!disposed.value) {
+                        if (!disposed.get()) {
                             onError(t("无法启动相机，请检查相机权限或设备状态"))
                         }
                     }

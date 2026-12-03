@@ -1704,7 +1704,7 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
                             val customObj = o.optJSONObject("custom")
                             val otpRaw = customObj?.optString("otp", "") ?: ""
                             val otpSecret = if (otpRaw.startsWith("otpauth://")) {
-                                runCatching { RustCore.parseOtpauthUri(otpRaw).third }.getOrDefault("")
+                                runCatching { RustCore.parseOtpauthUri(otpRaw).secret }.getOrDefault("")
                             } else otpRaw
                             val pwd = o.optString("password", "")
                             val username = o.optString("username", "")
@@ -1752,7 +1752,7 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
                                     identityEmail = if (resolvedType == ItemType.IDENTITY) idEmail else "",
                                     identityPhone = if (resolvedType == ItemType.IDENTITY) idPhone else "",
                                     identityAddress = if (resolvedType == ItemType.IDENTITY) idAddr else "",
-                                    expiresAt = o.optString("expiresAt", "").ifEmpty { null },
+                                    expiresAt = o.optString("expiresAt", ""),
                                     isFavorite = o.optBoolean("favorite", false),
                                     updatedAt = nowUpdatedAt(),
                                     strength = computePasswordStrength(pwd)

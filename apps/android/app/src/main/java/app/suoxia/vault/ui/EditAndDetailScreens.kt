@@ -752,7 +752,7 @@ fun EditCredentialSheet(
     var notes by remember { mutableStateOf(existing?.notes ?: "") }
     var expiresAt by remember { mutableStateOf(existing?.expiresAt ?: "") }
     var customRows by remember {
-        mutableStateOf(
+        mutableStateOf<List<Triple<String, String, String>>>(
             existing?.customFields?.entries?.mapIndexed { idx, e ->
                 Triple("cf_${idx}_${System.nanoTime()}", e.key, e.value)
             } ?: emptyList()
