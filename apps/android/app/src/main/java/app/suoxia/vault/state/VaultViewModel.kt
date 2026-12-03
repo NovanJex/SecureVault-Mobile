@@ -485,6 +485,7 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
         return matched
     }
 
+    @JvmName("updateGesturePattern")
     fun setGesturePattern(rawPattern: String) {
         gesturePattern = BiometricAndKeystoreManager.hashGesturePattern(rawPattern)
         gestureOn = true

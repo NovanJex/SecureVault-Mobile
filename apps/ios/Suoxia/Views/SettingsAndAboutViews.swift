@@ -86,7 +86,7 @@ struct PreferencesView: View {
                     } else {
                         store.showToast(
                             kind == "face" ? t("面容识别暂不可用或未通过验证") : t("指纹识别暂不可用或未通过验证"),
-                            isWarn: true
+                            warn: true
                         )
                     }
                 }
