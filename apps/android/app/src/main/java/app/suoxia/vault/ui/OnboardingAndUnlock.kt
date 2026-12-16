@@ -450,7 +450,7 @@ fun UnlockScreen(
     val scope = rememberCoroutineScope()
     val hasBiometric = vm.bioFaceOn || vm.bioFingerOn
     val isBothBiometric = vm.bioFaceOn && vm.bioFingerOn
-    val hasGesture = vm.gestureOn && vm.gesturePattern.length >= 4
+    val hasGesture = vm.gestureOn && vm.gesturePattern.length >= 4 && !vm.isGestureLockedOut
     var unlockMode by remember(hasBiometric, hasGesture) {
         mutableStateOf(
             when {
@@ -750,18 +750,14 @@ fun UnlockScreen(
                                     onPatternComplete = { pat ->
                                         val patternMatched = vm.verifyGesturePattern(pat)
                                         if (vm.unlockWithGesture(pat)) {
-                                            gestureFails = 0
+                                            // Unlocked and fail count cleared inside vm
                                         } else if (patternMatched) {
                                             // Pattern matched but Keystore unwrap failed: fall back directly to master password
-                                            gestureFails = 0
+                                            vm.resetGestureFailCount()
                                             unlockMode = "password"
-                                        } else {
-                                            gestureFails++
-                                            if (gestureFails >= 5) {
-                                                unlockMode = "password"
-                                                gestureFails = 0
-                                                vm.showToast(t("手势连续错误过多，请使用主密码解锁"), true)
-                                            }
+                                        } else if (vm.recordGestureFailure()) {
+                                            unlockMode = "password"
+                                            vm.showToast(t("手势连续错误过多，请使用主密码解锁"), true)
                                         }
                                     }
                                 )
@@ -870,7 +866,7 @@ fun UnlockScreen(
                                                 )
                                             }
                                             Text(
-                                                if (vm.isBusy) t("处理中...") else t("解锁"),
+                                                if (vm.isBusy) t("解锁中...") else t("解锁"),
                                                 color = if (showActiveBg) Color.White else softBtnFg,
                                                 fontSize = 15.sp,
                                                 fontWeight = FontWeight.SemiBold
@@ -982,13 +978,32 @@ fun GestureSetupSheet(
                 verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
                 Text(t("验证主密码以修改手势密码"), fontSize = 15.sp, fontWeight = FontWeight.Bold, color = p.fg)
+                val submitMasterPwd: () -> Unit = {
+                    if (!vm.isBusy) {
+                        if (pwdInput.isEmpty()) {
+                            vm.showToast(t("请输入当前主密码"), true)
+                        } else {
+                            vm.verifyMasterPassword(pwdInput) { ok ->
+                                if (ok) {
+                                    pwdInput = ""
+                                    useMasterPwd = false
+                                    verifiedOld = true
+                                } else {
+                                    vm.showToast(t("主密码不正确"), true)
+                                }
+                            }
+                        }
+                    }
+                }
                 SvInputField(
                     p = p,
                     value = pwdInput,
                     onValueChange = { pwdInput = it },
                     placeholder = t("输入当前主密码"),
                     isPassword = true,
-                    height = 44.dp
+                    height = 44.dp,
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                    keyboardActions = KeyboardActions(onDone = { submitMasterPwd() })
                 )
                 Surface(
                     shape = RoundedCornerShape(12.dp),
@@ -996,21 +1011,7 @@ fun GestureSetupSheet(
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(44.dp)
-                        .clickable(enabled = !vm.isBusy) {
-                            if (pwdInput.isEmpty()) {
-                                vm.showToast(t("请输入当前主密码"), true)
-                            } else {
-                                vm.verifyMasterPassword(pwdInput) { ok ->
-                                    if (ok) {
-                                        pwdInput = ""
-                                        useMasterPwd = false
-                                        verifiedOld = true
-                                    } else {
-                                        vm.showToast(t("主密码不正确"), true)
-                                    }
-                                }
-                            }
-                        }
+                        .clickable(enabled = !vm.isBusy) { submitMasterPwd() }
                 ) {
                     Box(contentAlignment = Alignment.Center) {
                         Text(

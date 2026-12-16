@@ -265,7 +265,10 @@ export class RustCoreBridge {
     const res = RustCoreBridge.invoke<WebDavStoredConfig | null>('get_webdav_config', {
       'dataDir': dataDir,
     });
-    return res ?? null;
+    if (!res || !res.url || res.url.length === 0) {
+      return null;
+    }
+    return res;
   }
 
   static saveWebdavConfig(dataDir: string, url: string, username: string, passwordEnc: string): void {

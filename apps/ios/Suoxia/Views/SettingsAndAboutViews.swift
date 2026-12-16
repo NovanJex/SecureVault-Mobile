@@ -470,10 +470,10 @@ struct PreferencesView: View {
             switch sheet {
             case .changePwd:
                 ChangeMasterPasswordSheet(store: store)
-                    .svSheetPresentation(.large)
+                    .svSheetPresentation(.fitContent())
             case .gestureSetup:
                 GestureSetupSheet(store: store)
-                    .svSheetPresentation(.large)
+                    .svSheetPresentation(.fitContent())
                     .interactiveDismissDisabled(true)
             case .verifyBio(let kind):
                 VerifyMasterPasswordSheet(
@@ -483,13 +483,13 @@ struct PreferencesView: View {
                 ) {
                     applyAppLockTarget(kind, fromSheet: true)
                 }
-                .svSheetPresentation(hasEnabledGesture ? .large : .compact(260))
+                .svSheetPresentation(.fitContent())
             case .webdav:
                 WebDavSheet(store: store, isOnboardingRestore: false)
                     .svSheetPresentation(.large)
             case .importFlow:
                 ImportFlowSheet(store: store)
-                    .svSheetPresentation(.large)
+                    .svSheetPresentation(.fitContent())
             case .kdbxExportPwd:
                 KdbxExportPasswordSheet(store: store, password: $kdbxExportPassword) { pwd in
                     guard !pwd.isEmpty else {
@@ -508,10 +508,10 @@ struct PreferencesView: View {
                         return false
                     }
                 }
-                .svSheetPresentation(.compact(270))
+                .svSheetPresentation(.fitContent())
             case .about:
                 AboutSheet(store: store)
-                    .svSheetPresentation(.large)
+                    .svSheetPresentation(.fitContent())
             }
         }
         .fileExporter(
@@ -637,6 +637,7 @@ struct ChangeMasterPasswordSheet: View {
                 title: t("修改主密码"),
                 isDark: store.isDark
             )
+            .svSheetMeasurePart()
 
             ScrollView(showsIndicators: false) {
                 VStack(alignment: .leading, spacing: 14) {
@@ -668,7 +669,30 @@ struct ChangeMasterPasswordSheet: View {
                         showEyeToggle: true,
                         borderHighlight: confirmStatus.mismatch ? AppTheme.danger : nil,
                         trailingLabelText: confirmStatus.text.isEmpty ? nil : confirmStatus.text,
-                        trailingLabelColor: confirmStatus.color
+                        trailingLabelColor: confirmStatus.color,
+                        submitLabel: .done,
+                        onSubmit: {
+                            guard !store.isBusy else { return }
+                            if newPwd.count < 8 {
+                                store.showToast(t("主密码至少 8 位"), warn: true)
+                                return
+                            }
+                            if newPwd == currentPwd {
+                                store.showToast(t("新主密码不能与当前主密码相同"), warn: true)
+                                return
+                            }
+                            if newPwd != confirmPwd {
+                                store.showToast(t("两次密码输入不一致"), warn: true)
+                                return
+                            }
+                            let cur = currentPwd
+                            let next = newPwd
+                            Task {
+                                if await store.changeMasterPassword(current: cur, newPassword: next) {
+                                    dismiss()
+                                }
+                            }
+                        }
                     )
 
                     Text(t("修改后将使用新密码重新加密本地数据；同步到云端后，其他设备需使用新主密码解锁。"))
@@ -715,6 +739,7 @@ struct ChangeMasterPasswordSheet: View {
                     .padding(.top, 4)
                 }
                 .padding(16)
+                .svSheetMeasurePart()
             }
         }
         .background(AppTheme.pageBackground(store.isDark).ignoresSafeArea())
@@ -802,22 +827,26 @@ struct AboutSheet: View {
                 title: pageTitle,
                 isDark: store.isDark
             )
+            .svSheetMeasurePart()
 
             ScrollViewReader { proxy in
                 ScrollView(showsIndicators: false) {
-                    Color.clear.frame(height: 0).id("about_top")
-                    switch page {
-                    case .root:
-                        aboutRootBody
-                    case .privacy:
-                        privacyBody
-                    case .security:
-                        securityBody
-                    case .license:
-                        licenseBody
-                    case .contact:
-                        contactBody
+                    VStack(spacing: 0) {
+                        Color.clear.frame(height: 0).id("about_top")
+                        switch page {
+                        case .root:
+                            aboutRootBody
+                        case .privacy:
+                            privacyBody
+                        case .security:
+                            securityBody
+                        case .license:
+                            licenseBody
+                        case .contact:
+                            contactBody
+                        }
                     }
+                    .svSheetMeasurePart()
                 }
                 .onChange(of: page) { _ in
                     proxy.scrollTo("about_top", anchor: .top)
@@ -1242,7 +1271,21 @@ private struct KdbxExportPasswordSheet: View {
                 text: $password,
                 isDark: store.isDark,
                 isSecure: true,
-                showEyeToggle: true
+                showEyeToggle: true,
+                submitLabel: .done,
+                onSubmit: {
+                    guard !store.isBusy else { return }
+                    let pwd = password
+                    if pwd.count < 4 {
+                        store.showToast(t("请输入至少 4 位导出密码"), warn: true)
+                        return
+                    }
+                    Task {
+                        if await onConfirm(pwd) {
+                            dismiss()
+                        }
+                    }
+                }
             )
             .padding(.horizontal, 16)
 
@@ -1290,9 +1333,9 @@ private struct KdbxExportPasswordSheet: View {
                 .disabled(store.isBusy)
             }
             .padding(.horizontal, 16)
-
-            Spacer(minLength: 8)
+            .padding(.bottom, 16)
         }
+        .svSheetMeasurePart()
         .background(AppTheme.pageBackground(store.isDark).ignoresSafeArea())
         .svToastOverlay(store: store)
     }

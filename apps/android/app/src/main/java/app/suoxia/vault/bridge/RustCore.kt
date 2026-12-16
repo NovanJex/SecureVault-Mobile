@@ -25,11 +25,15 @@ object RustCore {
         System.loadLibrary("suoxia_jni")
     }
 
-    private external fun svInvoke(cmd: String, argsJson: String): String
+    private external fun svInvokeBytes(cmd: ByteArray, argsJson: ByteArray): ByteArray
 
     fun invoke(cmd: String, args: Map<String, Any?> = emptyMap()): Any? {
         val jsonArgs = JSONObject(args).toString()
-        val raw = svInvoke(cmd, jsonArgs)
+        val rawBytes = svInvokeBytes(
+            cmd.toByteArray(Charsets.UTF_8),
+            jsonArgs.toByteArray(Charsets.UTF_8)
+        )
+        val raw = String(rawBytes, Charsets.UTF_8)
         val env = JSONObject(raw)
         if (!env.optBoolean("ok", false)) {
             throw IllegalStateException(env.optString("error", "ERR_RUST_CORE"))

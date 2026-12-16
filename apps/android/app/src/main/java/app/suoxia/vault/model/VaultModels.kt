@@ -78,10 +78,16 @@ fun computeExpiryBadge(expiresAt: String, expiredLabel: String, todayLabel: Stri
         set(java.util.Calendar.MILLISECOND, 0)
     }
     val target = java.util.Calendar.getInstance().apply {
+        isLenient = false
         set(y, m - 1, d, 0, 0, 0)
         set(java.util.Calendar.MILLISECOND, 0)
     }
-    val diffDays = kotlin.math.round((target.timeInMillis - today.timeInMillis) / 86_400_000.0).toInt()
+    val targetMillis = try {
+        target.timeInMillis
+    } catch (_: IllegalArgumentException) {
+        return ExpiryBadgeInfo(false, false, "")
+    }
+    val diffDays = kotlin.math.round((targetMillis - today.timeInMillis) / 86_400_000.0).toInt()
     return when {
         diffDays < 0 -> ExpiryBadgeInfo(true, true, expiredLabel)
         diffDays == 0 -> ExpiryBadgeInfo(true, true, todayLabel)

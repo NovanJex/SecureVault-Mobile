@@ -107,7 +107,7 @@ enum KeychainAndBiometrics {
     }
 
     static func isHashedGesturePattern(_ stored: String) -> Bool {
-        stored.hasPrefix("gh1:")
+        stored.hasPrefix("gh1:") || stored.hasPrefix("gh2:")
     }
 
     private static func constantTimeEqual(_ a: String, _ b: String) -> Bool {

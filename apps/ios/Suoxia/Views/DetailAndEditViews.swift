@@ -326,6 +326,7 @@ struct CredentialDetailView: View {
                             .padding(.bottom, 32)
                         }
                     }
+                    .svToastOverlay(store: store)
                 }
             } else {
                 Color.clear.onAppear { dismiss() }
@@ -659,6 +660,10 @@ struct CredentialDetailView: View {
                     }
                     .frame(width: 36, height: 36)
                     Button(t("复制")) {
+                        guard !res.code.hasPrefix("-") else {
+                            store.showToast(t("密钥无效"), warn: true)
+                            return
+                        }
                         KeychainAndBiometrics.copySensitive(res.code)
                         store.showToast(t("已复制验证码"))
                     }
@@ -952,44 +957,50 @@ struct CredentialEditSheet: View {
                             .foregroundColor(.primary.opacity(0.6))
                             .padding(.horizontal, 4)
 
-                        Button {
-                            if let parsed = VaultHelpers.parseDateYMD(expiresAt) {
-                                pickerDate = parsed
-                            } else {
-                                pickerDate = Date()
-                            }
-                            withAnimation(.easeInOut(duration: 0.2)) {
-                                showDatePicker.toggle()
-                            }
-                        } label: {
-                            HStack {
-                                Text(expiresAt.isEmpty ? t("选择到期日期") : expiresAt)
-                                    .font(expiresAt.isEmpty ? .system(size: 14) : .system(size: 14, design: .monospaced))
-                                    .foregroundColor(expiresAt.isEmpty ? .primary.opacity(0.4) : .primary)
-                                Spacer()
-                                if !expiresAt.isEmpty {
-                                    Button {
-                                        expiresAt = ""
-                                        showDatePicker = false
-                                    } label: {
-                                        Image(systemName: "xmark.circle.fill")
-                                            .font(.system(size: 15))
-                                            .foregroundColor(.primary.opacity(0.35))
-                                    }
-                                    .buttonStyle(.plain)
+                        HStack {
+                            Button {
+                                if let parsed = VaultHelpers.parseDateYMD(expiresAt) {
+                                    pickerDate = parsed
                                 } else {
-                                    Image(systemName: "chevron.right")
-                                        .font(.system(size: 12, weight: .semibold))
-                                        .foregroundColor(.primary.opacity(0.35))
+                                    pickerDate = Date()
                                 }
+                                withAnimation(.easeInOut(duration: 0.2)) {
+                                    showDatePicker.toggle()
+                                }
+                            } label: {
+                                HStack {
+                                    Text(expiresAt.isEmpty ? t("选择到期日期") : expiresAt)
+                                        .font(expiresAt.isEmpty ? .system(size: 14) : .system(size: 14, design: .monospaced))
+                                        .foregroundColor(expiresAt.isEmpty ? .primary.opacity(0.4) : .primary)
+                                    Spacer()
+                                }
+                                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                                .contentShape(Rectangle())
                             }
-                            .padding(.horizontal, 14)
-                            .frame(height: 46)
-                            .background(AppTheme.cardBackground(store.isDark))
-                            .cornerRadius(12)
-                            .overlay(RoundedRectangle(cornerRadius: 12).stroke(AppTheme.borderColor(store.isDark), lineWidth: 0.8))
+                            .buttonStyle(.plain)
+
+                            if !expiresAt.isEmpty {
+                                Button {
+                                    expiresAt = ""
+                                    showDatePicker = false
+                                } label: {
+                                    Image(systemName: "xmark.circle.fill")
+                                        .font(.system(size: 15))
+                                        .foregroundColor(.primary.opacity(0.35))
+                                        .padding(6)
+                                }
+                                .buttonStyle(.plain)
+                            } else {
+                                Image(systemName: "chevron.right")
+                                    .font(.system(size: 12, weight: .semibold))
+                                    .foregroundColor(.primary.opacity(0.35))
+                            }
                         }
-                        .buttonStyle(.plain)
+                        .padding(.horizontal, 14)
+                        .frame(height: 46)
+                        .background(AppTheme.cardBackground(store.isDark))
+                        .cornerRadius(12)
+                        .overlay(RoundedRectangle(cornerRadius: 12).stroke(AppTheme.borderColor(store.isDark), lineWidth: 0.8))
 
                         if showDatePicker {
                             DatePicker(
@@ -1129,7 +1140,7 @@ struct CredentialEditSheet: View {
                     password = generated
                     store.showToast(t("已填入生成的随机密码"))
                 }
-                .svSheetPresentation(.compact(250))
+                .svSheetPresentation(.fitContent())
             case .qrScanner:
                 QrScannerModal(isDark: store.isDark) { scanned in
                     if let parsed = try? SecureVaultCore.parseOtpauthUri(scanned) {
@@ -1280,9 +1291,10 @@ struct QuickGenSheet: View {
                     .background(AppTheme.brand)
                     .cornerRadius(14)
             }
-            Spacer()
+            .padding(.bottom, 16)
         }
         .padding(.horizontal, 20)
+        .svSheetMeasurePart()
         .background(AppTheme.pageBackground(isDark).ignoresSafeArea())
         .onAppear {
             if pwd.isEmpty { regenerate() }

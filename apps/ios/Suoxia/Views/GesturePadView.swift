@@ -48,7 +48,7 @@ struct GesturePadView: View {
         }
         .frame(width: size, height: size)
         .contentShape(Rectangle())
-        .gesture(
+        .highPriorityGesture(
             DragGesture(minimumDistance: 0)
                 .onChanged { value in
                     if dragPoint == nil && !selected.isEmpty {

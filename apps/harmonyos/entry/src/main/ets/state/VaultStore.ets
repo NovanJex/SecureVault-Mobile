@@ -38,6 +38,7 @@ interface LocalMeta {
   bioFingerOn: boolean;
   gestureOn: boolean;
   gesturePattern: string;
+  gestureFailCount?: number;
   autoLock: AutoLockOption;
   privacyMask: boolean;
   theme: ThemeMode;
@@ -164,6 +165,7 @@ export class VaultStore {
   @Trace bioFingerOn: boolean = false;
   @Trace gestureOn: boolean = false;
   @Trace gesturePattern: string = '';
+  @Trace gestureFailCount: number = 0;
   @Trace autoLock: AutoLockOption = '5 分钟';
   @Trace privacyMask: boolean = true;
   @Trace showPrivacyOverlay: boolean = false;
@@ -225,6 +227,7 @@ export class VaultStore {
     this.bioFingerOn = meta.bioFingerOn;
     this.gestureOn = meta.gestureOn;
     this.gesturePattern = meta.gesturePattern;
+    this.gestureFailCount = typeof meta.gestureFailCount === 'number' ? meta.gestureFailCount : 0;
     if (this.gesturePattern.length >= 4 && !SecurityService.isHashedGesturePattern(this.gesturePattern)) {
       try {
         this.gesturePattern = SecurityService.hashGesturePattern(this.gesturePattern);
@@ -255,17 +258,52 @@ export class VaultStore {
     }
     this.syncWebDavMetaFromRustConfig();
 
-    if (!this.requireUnlock && meta.cachedKeyB64.length > 0) {
-      this.masterKeyB64 = meta.cachedKeyB64;
-      try {
-        this.loadAndDecryptVault();
-        this.screen = 'home';
-        this.onVaultUnlocked();
-      } catch (_) {
-        this.masterKeyB64 = '';
+    if (!this.requireUnlock) {
+      if (this.wrappedKeyB64.length > 0) {
+        this.screen = 'unlock';
+        void this.autoUnlockFromHuks(meta.cachedKeyB64.length > 0);
+      } else if (meta.cachedKeyB64.length > 0) {
+        // One-time migration from legacy plaintext cachedKeyB64 into HUKS-wrapped key
+        this.masterKeyB64 = meta.cachedKeyB64;
+        try {
+          this.loadAndDecryptVault();
+          this.screen = 'home';
+          void this.persistWrappedMasterKey();
+          this.onVaultUnlocked();
+        } catch (_) {
+          this.masterKeyB64 = '';
+          this.saveMeta();
+          this.screen = 'unlock';
+        }
+      } else {
         this.screen = 'unlock';
       }
     } else {
+      if (meta.cachedKeyB64.length > 0) {
+        this.saveMeta();
+      }
+      this.screen = 'unlock';
+    }
+  }
+
+  private async autoUnlockFromHuks(scrubLegacyCachedKey: boolean): Promise<void> {
+    try {
+      const unwrapped = await SecurityService.unwrapKeyWithHuks(this.wrappedKeyB64);
+      if (unwrapped.length === 0) {
+        if (scrubLegacyCachedKey) {
+          this.saveMeta();
+        }
+        return;
+      }
+      this.masterKeyB64 = unwrapped;
+      this.loadAndDecryptVault();
+      if (scrubLegacyCachedKey) {
+        this.saveMeta();
+      }
+      this.screen = 'home';
+      this.onVaultUnlocked();
+    } catch (_) {
+      this.masterKeyB64 = '';
       this.screen = 'unlock';
     }
   }
@@ -321,6 +359,7 @@ export class VaultStore {
       bioFingerOn: this.bioFingerOn,
       gestureOn: this.gestureOn,
       gesturePattern: this.gesturePattern,
+      gestureFailCount: this.gestureFailCount,
       autoLock: this.autoLock,
       privacyMask: this.privacyMask,
       theme: this.theme,
@@ -333,15 +372,21 @@ export class VaultStore {
       webdavUser: this.webdavUser,
       webdavLocalDirty: this.webdavLocalDirty,
       webdavSnapshot: this.webdavSnapshot,
-      cachedKeyB64: this.requireUnlock ? '' : this.masterKeyB64,
+      cachedKeyB64: '',
       wrappedKeyB64: this.wrappedKeyB64,
     };
+    const tmpPath = `${this.metaPath()}.tmp`;
     const file = fileIo.openSync(
-      this.metaPath(),
+      tmpPath,
       fileIo.OpenMode.READ_WRITE | fileIo.OpenMode.CREATE | fileIo.OpenMode.TRUNC
     );
-    fileIo.writeSync(file.fd, JSON.stringify(meta));
-    fileIo.closeSync(file);
+    try {
+      fileIo.writeSync(file.fd, JSON.stringify(meta));
+      fileIo.fsyncSync(file.fd);
+    } finally {
+      fileIo.closeSync(file);
+    }
+    fileIo.renameSync(tmpPath, this.metaPath());
   }
 
   private async persistWrappedMasterKey(): Promise<void> {
@@ -542,19 +587,54 @@ export class VaultStore {
     if (this.screen !== 'unlock') {
       return true;
     }
+    this.resetGestureFailCount();
     this.screen = 'home';
     this.onVaultUnlocked();
     return true;
+  }
+
+  private hashGestureStrong(rawPattern: string): string {
+    if (this.saltB64.length > 0) {
+      try {
+        const derived = RustCoreBridge.deriveMasterKey(`sv_gesture:${rawPattern}`, this.saltB64, 'pbkdf2');
+        if (derived.length > 0) {
+          return `gh2:${derived}`;
+        }
+      } catch (_) {
+        // Fallback to SHA-256 helper
+      }
+    }
+    return SecurityService.hashGesturePattern(rawPattern);
+  }
+
+  isGestureLockedOut(): boolean {
+    return this.gestureFailCount >= 5;
+  }
+
+  recordGestureFailure(): boolean {
+    this.gestureFailCount += 1;
+    this.saveMeta();
+    return this.gestureFailCount >= 5;
+  }
+
+  resetGestureFailCount(): void {
+    if (this.gestureFailCount !== 0) {
+      this.gestureFailCount = 0;
+      this.saveMeta();
+    }
   }
 
   verifyGesturePattern(input: string): boolean {
     if (this.gesturePattern.length < 4) {
       return false;
     }
+    if (this.gesturePattern.startsWith('gh2:')) {
+      return this.hashGestureStrong(input) === this.gesturePattern;
+    }
     const matched = SecurityService.verifyGesturePattern(input, this.gesturePattern);
-    if (matched && !SecurityService.isHashedGesturePattern(this.gesturePattern)) {
+    if (matched) {
       try {
-        this.gesturePattern = SecurityService.hashGesturePattern(input);
+        this.gesturePattern = this.hashGestureStrong(input);
         this.saveMeta();
       } catch (_) {
         // Non-fatal migration failure
@@ -564,12 +644,17 @@ export class VaultStore {
   }
 
   setGesturePattern(rawPattern: string): void {
-    this.gesturePattern = SecurityService.hashGesturePattern(rawPattern);
+    this.gesturePattern = this.hashGestureStrong(rawPattern);
     this.gestureOn = true;
+    this.gestureFailCount = 0;
     this.saveMeta();
   }
 
   async unlockWithGesture(pattern: string): Promise<boolean> {
+    if (this.isGestureLockedOut()) {
+      this.showToast(t('手势连续错误过多，请使用主密码解锁'), true);
+      return false;
+    }
     if (!this.verifyGesturePattern(pattern)) {
       this.showToast(t('手势图案错误'), true);
       return false;
@@ -578,6 +663,7 @@ export class VaultStore {
     if (!ready) {
       return false;
     }
+    this.resetGestureFailCount();
     this.screen = 'home';
     this.onVaultUnlocked();
     return true;
@@ -1366,6 +1452,12 @@ export class VaultStore {
     this.purgeExpiredTrashItems();
     if (this.webdavConfigured && this.webdavAutoSync) {
       this.syncWebDav(false).catch(() => {});
+    }
+  }
+
+  handleBackgroundEnter(): void {
+    if (this.screen === 'home' && this.requireUnlock && this.autoLockLimitMs() === 0) {
+      this.lockVault(false, false);
     }
   }
 

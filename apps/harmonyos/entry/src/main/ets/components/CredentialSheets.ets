@@ -273,7 +273,8 @@ export struct DetailView {
                       .fontWeight(FontWeight.Bold)
                       .fontFamily('monospace')
                       .letterSpacing(2.5)
-                  }
+                  },
+                  (seg: ColoredCharSegment, idx: number) => `${idx}_${seg.text}_${seg.color}`
                 )
               }
               .textAlign(TextAlign.Center)
@@ -812,7 +813,8 @@ export struct DetailView {
                             .fontColor(seg.color)
                             .fontSize(13.5)
                             .fontFamily('monospace')
-                        }
+                        },
+                        (seg: ColoredCharSegment, idx: number) => `${idx}_${seg.text}_${seg.color}`
                       )
                     }
                     .layoutWeight(1)
@@ -1015,7 +1017,8 @@ export struct DetailView {
                               .fontColor(seg.color)
                               .fontSize(13)
                               .fontFamily('monospace')
-                          }
+                          },
+                          (seg: ColoredCharSegment, sIdx: number) => `${sIdx}_${seg.text}_${seg.color}`
                         )
                       }
                       .width('100%')
@@ -1063,7 +1066,7 @@ export struct DetailView {
                       })
                   }.alignItems(VerticalAlign.Center)
                 }.width('100%').padding({ left: 16, right: 16, top: 12, bottom: 12 }).alignItems(VerticalAlign.Center)
-              })
+              }, (h: PasswordHistoryEntry, idx: number) => `${idx}_${h.changedAt}_${h.password}`)
             }
             .width('100%')
             .borderRadius(16)
@@ -1502,7 +1505,8 @@ export struct EditCredentialSheet {
               colorizePasswordSegments(this.quickGenPwd, vaultStore.theme === 'dark'),
               (seg: ColoredCharSegment) => {
                 Span(seg.text).fontColor(seg.color).fontSize(15).fontFamily('monospace')
-              }
+              },
+              (seg: ColoredCharSegment, idx: number) => `${idx}_${seg.text}_${seg.color}`
             )
           }
           .width('100%')

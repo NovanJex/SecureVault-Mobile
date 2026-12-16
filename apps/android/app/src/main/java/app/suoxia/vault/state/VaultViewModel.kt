@@ -53,6 +53,8 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
     var bioFaceOn by mutableStateOf(false)
     var bioFingerOn by mutableStateOf(false)
     var gestureOn by mutableStateOf(false)
+    var gestureFailCount by mutableStateOf(0)
+    val isGestureLockedOut: Boolean get() = gestureFailCount >= 5
     var gesturePattern by mutableStateOf("")
     var autoLock by mutableStateOf("5 分钟")
     var privacyMask by mutableStateOf(true)
@@ -110,7 +112,13 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
     private var debounceSyncJob: Job? = null
     private var backgroundedAtMs: Long = 0L
     private var kdfType: String = "argon2id"
+    var hasActiveModalSheet: Boolean = false
+    private var skipNextBackgroundLockAtMs: Long = 0L
     var skipNextBackgroundLock: Boolean = false
+        set(value) {
+            field = value
+            skipNextBackgroundLockAtMs = if (value) System.currentTimeMillis() else 0L
+        }
 
     private var pendingRemoteContent: String? = null
     private var pendingRemoteStat: WebDavStat? = null
@@ -138,6 +146,7 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
             bioFingerOn = meta.optBoolean("bioFingerOn", false)
             gestureOn = meta.optBoolean("gestureOn", false)
             gesturePattern = meta.optString("gesturePattern", "")
+            gestureFailCount = meta.optInt("gestureFailCount", 0)
             var upgradedLegacyGesture = false
             if (gesturePattern.length >= 4 && !BiometricAndKeystoreManager.isHashedGesturePattern(gesturePattern)) {
                 gesturePattern = BiometricAndKeystoreManager.hashGesturePattern(gesturePattern)
@@ -165,24 +174,32 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
             loadWebDavConfigMeta()
 
             wrappedKeyB64 = meta.optString("wrappedKeyB64", "")
-            val cachedKey = meta.optString("cachedKeyB64", "")
-            val autoKey = cachedKey.ifEmpty {
-                if (wrappedKeyB64.isNotEmpty()) BiometricAndKeystoreManager.unwrapKey(appCtx, wrappedKeyB64).orEmpty() else ""
-            }
-            if (upgradedLegacyGesture) {
-                saveMeta()
-            }
+            val legacyCachedKey = meta.optString("cachedKeyB64", "")
+            val unwrappedKey = if (wrappedKeyB64.isNotEmpty()) {
+                BiometricAndKeystoreManager.unwrapKey(appCtx, wrappedKeyB64).orEmpty()
+            } else ""
+            val autoKey = unwrappedKey.ifEmpty { legacyCachedKey }
+            val needsMetaMigration = upgradedLegacyGesture || legacyCachedKey.isNotEmpty()
             if (!requireUnlock && autoKey.isNotEmpty()) {
                 masterKeyB64 = autoKey
                 try {
                     decryptLocalVault()
+                    if (needsMetaMigration) {
+                        saveMeta()
+                    }
                     screen = AppScreen.HOME
                     onUnlockedTriggerSync()
                 } catch (_: Exception) {
                     masterKeyB64 = ""
+                    if (needsMetaMigration) {
+                        saveMeta()
+                    }
                     screen = AppScreen.UNLOCK
                 }
             } else {
+                if (needsMetaMigration) {
+                    saveMeta()
+                }
                 screen = AppScreen.UNLOCK
             }
         } catch (_: Exception) {
@@ -233,6 +250,7 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
             put("bioFingerOn", bioFingerOn)
             put("gestureOn", gestureOn)
             put("gesturePattern", gesturePattern)
+            put("gestureFailCount", gestureFailCount)
             put("autoLock", autoLock)
             put("privacyMask", privacyMask)
             put("isDark", isDark)
@@ -250,9 +268,18 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
                 })
             }
             put("wrappedKeyB64", wrappedKeyB64)
-            put("cachedKeyB64", if (requireUnlock) "" else masterKeyB64)
+            put("cachedKeyB64", "")
         }
-        metaFile.writeText(obj.toString())
+        val tmpFile = File(metaFile.parentFile, "${metaFile.name}.tmp")
+        java.io.FileOutputStream(tmpFile).use { fos ->
+            fos.write(obj.toString().toByteArray(Charsets.UTF_8))
+            fos.flush()
+            fos.fd.sync()
+        }
+        if (!tmpFile.renameTo(metaFile)) {
+            tmpFile.copyTo(metaFile, overwrite = true)
+            tmpFile.delete()
+        }
     }
 
     private var lastActivityAtMs: Long = System.currentTimeMillis()
@@ -281,17 +308,25 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
 
     fun onAppBackgrounded() {
         if (screen == AppScreen.HOME) {
-            backgroundedAtMs = System.currentTimeMillis()
+            if (requireUnlock && autoLockThresholdMs() == 0L && !skipNextBackgroundLock) {
+                backgroundedAtMs = 0L
+                lockVaultNow(null, suppressAutoBio = false)
+            } else {
+                backgroundedAtMs = System.currentTimeMillis()
+            }
         }
     }
 
     fun onAppResumed() {
         if (screen != AppScreen.HOME) return
         if (skipNextBackgroundLock) {
+            val withinGrace = (System.currentTimeMillis() - skipNextBackgroundLockAtMs) <= 60_000L
             skipNextBackgroundLock = false
-            backgroundedAtMs = 0L
-            recordUserActivity()
-            return
+            if (withinGrace) {
+                backgroundedAtMs = 0L
+                recordUserActivity()
+                return
+            }
         }
         if (requireUnlock && backgroundedAtMs > 0L) {
             val elapsed = System.currentTimeMillis() - backgroundedAtMs
@@ -443,6 +478,7 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
                 if (isLegacy) {
                     persistVault(triggerSync = false)
                 }
+                gestureFailCount = 0
                 saveMeta()
                 screen = AppScreen.HOME
                 onUnlockedTriggerSync()
@@ -489,6 +525,7 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
             val remainMs = 260L - (System.currentTimeMillis() - startedAt)
             if (remainMs > 0) delay(remainMs)
             if (screen == AppScreen.UNLOCK) {
+                resetGestureFailCount()
                 screen = AppScreen.HOME
                 onUnlockedTriggerSync()
             }
@@ -496,11 +533,37 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
         return true
     }
 
+    private fun hashGestureStrong(rawPattern: String): String {
+        if (saltB64.isNotEmpty()) {
+            val derived = runCatching {
+                RustCore.deriveMasterKey("sv_gesture:$rawPattern", saltB64, "pbkdf2")
+            }.getOrNull()
+            if (!derived.isNullOrEmpty()) return "gh2:$derived"
+        }
+        return BiometricAndKeystoreManager.hashGesturePattern(rawPattern)
+    }
+
+    fun recordGestureFailure(): Boolean {
+        gestureFailCount += 1
+        saveMeta()
+        return gestureFailCount >= 5
+    }
+
+    fun resetGestureFailCount() {
+        if (gestureFailCount != 0) {
+            gestureFailCount = 0
+            saveMeta()
+        }
+    }
+
     fun verifyGesturePattern(input: String): Boolean {
         if (gesturePattern.isEmpty()) return false
+        if (gesturePattern.startsWith("gh2:")) {
+            return hashGestureStrong(input) == gesturePattern
+        }
         val matched = BiometricAndKeystoreManager.verifyGesturePattern(input, gesturePattern)
-        if (matched && !BiometricAndKeystoreManager.isHashedGesturePattern(gesturePattern)) {
-            gesturePattern = BiometricAndKeystoreManager.hashGesturePattern(input)
+        if (matched) {
+            gesturePattern = hashGestureStrong(input)
             saveMeta()
         }
         return matched
@@ -508,12 +571,17 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
 
     @JvmName("updateGesturePattern")
     fun setGesturePattern(rawPattern: String) {
-        gesturePattern = BiometricAndKeystoreManager.hashGesturePattern(rawPattern)
+        gesturePattern = hashGestureStrong(rawPattern)
         gestureOn = true
+        gestureFailCount = 0
         saveMeta()
     }
 
     fun unlockWithGesture(pattern: String): Boolean {
+        if (isGestureLockedOut) {
+            showToast(t("手势连续错误过多，请使用主密码解锁"), true)
+            return false
+        }
         if (!verifyGesturePattern(pattern)) {
             showToast(t("手势图案错误，请重试"), true)
             return false
@@ -528,6 +596,7 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
             showToast(t("密钥解密失败，请使用主密码解锁"), true)
             return false
         }
+        resetGestureFailCount()
         screen = AppScreen.HOME
         onUnlockedTriggerSync()
         return true

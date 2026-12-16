@@ -36,6 +36,7 @@ export default class EntryAbility extends UIAbility {
           }
         } else if (eventType === window.WindowStageEventType.HIDDEN) {
           vaultStore.setPrivacyOverlayVisible(true);
+          vaultStore.handleBackgroundEnter();
           if (this.backgroundAt === 0) {
             this.backgroundAt = Date.now();
           }
@@ -43,12 +44,12 @@ export default class EntryAbility extends UIAbility {
           eventType === window.WindowStageEventType.RESUMED ||
           eventType === window.WindowStageEventType.ACTIVE
         ) {
-          vaultStore.setPrivacyOverlayVisible(false);
           if (this.backgroundAt > 0) {
             const elapsed = Date.now() - this.backgroundAt;
             this.backgroundAt = 0;
             vaultStore.handleForegroundResume(elapsed);
           }
+          vaultStore.setPrivacyOverlayVisible(false);
         }
       });
     } catch (_) {
@@ -70,17 +71,18 @@ export default class EntryAbility extends UIAbility {
 
   onBackground(): void {
     vaultStore.setPrivacyOverlayVisible(true);
+    vaultStore.handleBackgroundEnter();
     if (this.backgroundAt === 0) {
       this.backgroundAt = Date.now();
     }
   }
 
   onForeground(): void {
-    vaultStore.setPrivacyOverlayVisible(false);
     if (this.backgroundAt > 0) {
       const elapsed = Date.now() - this.backgroundAt;
       this.backgroundAt = 0;
       vaultStore.handleForegroundResume(elapsed);
     }
+    vaultStore.setPrivacyOverlayVisible(false);
   }
 }

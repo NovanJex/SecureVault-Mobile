@@ -355,6 +355,7 @@ enum AppI18n {
         "关于锁匣": "About SecureVault",
         "锁匣加密备份": "SecureVault Encrypted Backup",
         "处理中...": "Processing...",
+        "解锁中...": "Unlocking...",
         "导出密码": "Export Password",
         "无效的网址格式": "Invalid URL format",
         "所有条目均已存在，无需重复导入": "All entries already exist, nothing to import",
@@ -634,7 +635,10 @@ enum AppI18n {
         "相册": "Photos",
         "手电筒": "Torch",
         "将两步验证二维码放入框内": "Align 2FA QR code inside the frame",
-        "未在图片中识别到二维码": "No QR code found in the selected image"
+        "未在图片中识别到二维码": "No QR code found in the selected image",
+        "保存本地配置失败，请检查存储空间": "Failed to save local config. Check storage space",
+        "加密保存失败，请检查存储空间": "Failed to save encrypted vault. Check storage space",
+        "保存云端保险箱失败，请检查存储空间": "Failed to save remote vault. Check storage space"
     ]
 }
 

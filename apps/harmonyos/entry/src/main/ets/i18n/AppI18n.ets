@@ -92,6 +92,7 @@ const EN_PAIRS: Array<[string, string]> = [
   ['导出失败', 'Export failed'],
   ['写入导出文件失败', 'Failed to write export file'],
   ['处理中...', 'Processing...'],
+  ['解锁中...', 'Unlocking...'],
 
   // Tabs & Navigation
   ['保险箱', 'Vault'],

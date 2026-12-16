@@ -1061,6 +1061,7 @@ export struct ImportFlowSheet {
                 TextInput({ placeholder: t('输入备份文件密码'), text: this.decryptPwd })
                   .type(this.showDecryptPwd ? InputType.Normal : InputType.Password)
                   .showPasswordIcon(false)
+                  .enterKeyType(EnterKeyType.Done)
                   .fontSize(14)
                   .fontColor(this.p().fgMain)
                   .placeholderColor(this.p().placeholder)
@@ -1071,6 +1072,11 @@ export struct ImportFlowSheet {
                   .height('100%')
                   .onChange((v: string) => {
                     this.decryptPwd = v;
+                  })
+                  .onSubmit(() => {
+                    if (!this.busy) {
+                      this.runDecrypt();
+                    }
                   })
                 SymbolGlyph(this.showDecryptPwd ? $r('sys.symbol.eye_slash') : $r('sys.symbol.eye'))
                   .fontSize(17)
@@ -1344,6 +1350,7 @@ export struct ImportFlowSheet {
                     TextInput({ placeholder: t('再次输入以确认'), text: this.onboardingPwd2 })
                       .type(this.showObPwd2 ? InputType.Normal : InputType.Password)
                       .showPasswordIcon(false)
+                      .enterKeyType(EnterKeyType.Done)
                       .fontSize(14)
                       .fontColor(this.p().fgMain)
                       .placeholderColor(this.p().placeholder)
@@ -1354,6 +1361,11 @@ export struct ImportFlowSheet {
                       .height('100%')
                       .onChange((v: string) => {
                         this.onboardingPwd2 = v;
+                      })
+                      .onSubmit(() => {
+                        if (!this.busy) {
+                          this.confirmAndImport();
+                        }
                       })
                     SymbolGlyph(this.showObPwd2 ? $r('sys.symbol.eye_slash') : $r('sys.symbol.eye'))
                       .fontSize(17)
@@ -1623,6 +1635,7 @@ export struct ChangeMasterPwdSheet {
               TextInput({ placeholder: t('再次输入新主密码'), text: this.confirmPwd })
                 .type(this.showConfirm ? InputType.Normal : InputType.Password)
                 .showPasswordIcon(false)
+                .enterKeyType(EnterKeyType.Done)
                 .fontSize(14)
                 .fontColor(this.p().fgMain)
                 .placeholderColor(this.p().placeholder)
@@ -1633,6 +1646,9 @@ export struct ChangeMasterPwdSheet {
                 .height('100%')
                 .onChange((v: string) => {
                   this.confirmPwd = v;
+                })
+                .onSubmit(() => {
+                  void this.submitChangePwd();
                 })
               SymbolGlyph(this.showConfirm ? $r('sys.symbol.eye_slash') : $r('sys.symbol.eye'))
                 .fontSize(17).fontColor([this.p().fgMain]).opacity(0.5).padding({ left: 6, right: 4 })
@@ -1668,32 +1684,8 @@ export struct ChangeMasterPwdSheet {
             .opacity(this.canSubmit() ? 1 : 0.45)
             .margin({ top: 4 })
             .enabled(this.canSubmit())
-            .onClick(async () => {
-              if (this.curPwd.length === 0) {
-                vaultStore.showToast(t('请输入当前主密码'), true);
-                return;
-              }
-              if (this.newPwd.length < 8) {
-                vaultStore.showToast(t('主密码至少 8 位'), true);
-                return;
-              }
-              if (this.newPwd === this.curPwd) {
-                vaultStore.showToast(t('新主密码不能与当前主密码相同'), true);
-                return;
-              }
-              if (this.newPwd !== this.confirmPwd) {
-                vaultStore.showToast(t('两次密码输入不一致'), true);
-                return;
-              }
-              this.submitting = true;
-              try {
-                const ok = await vaultStore.changeMasterPassword(this.curPwd, this.newPwd);
-                if (ok) {
-                  this.onClose();
-                }
-              } finally {
-                this.submitting = false;
-              }
+            .onClick(() => {
+              void this.submitChangePwd();
             })
         }
         .padding({ left: 16, right: 16, top: 16, bottom: 16 })
@@ -1705,6 +1697,37 @@ export struct ChangeMasterPwdSheet {
     }
     .width('100%')
     .backgroundColor(this.p().bgPage)
+  }
+
+  private async submitChangePwd(): Promise<void> {
+    if (this.submitting) {
+      return;
+    }
+    if (this.curPwd.length === 0) {
+      vaultStore.showToast(t('请输入当前主密码'), true);
+      return;
+    }
+    if (this.newPwd.length < 8) {
+      vaultStore.showToast(t('主密码至少 8 位'), true);
+      return;
+    }
+    if (this.newPwd === this.curPwd) {
+      vaultStore.showToast(t('新主密码不能与当前主密码相同'), true);
+      return;
+    }
+    if (this.newPwd !== this.confirmPwd) {
+      vaultStore.showToast(t('两次密码输入不一致'), true);
+      return;
+    }
+    this.submitting = true;
+    try {
+      const ok = await vaultStore.changeMasterPassword(this.curPwd, this.newPwd);
+      if (ok) {
+        this.onClose();
+      }
+    } finally {
+      this.submitting = false;
+    }
   }
 }
 
@@ -1777,6 +1800,7 @@ export struct VerifyPwdSheet {
           TextInput({ placeholder: t('输入当前主密码'), text: this.pwd })
             .type(this.showPwd ? InputType.Normal : InputType.Password)
             .showPasswordIcon(false)
+            .enterKeyType(EnterKeyType.Done)
             .fontSize(14)
             .fontColor(this.p().fgMain)
             .placeholderColor(this.p().placeholder)
@@ -1787,6 +1811,9 @@ export struct VerifyPwdSheet {
             .height('100%')
             .onChange((v: string) => {
               this.pwd = v;
+            })
+            .onSubmit(() => {
+              void this.submitVerifyPwd();
             })
           SymbolGlyph(this.showPwd ? $r('sys.symbol.eye_slash') : $r('sys.symbol.eye'))
             .fontSize(17)
@@ -1825,23 +1852,8 @@ export struct VerifyPwdSheet {
             .backgroundColor(this.p().brand)
             .fontColor('#FFFFFF')
             .enabled(!this.verifying)
-            .onClick(async () => {
-              if (this.pwd.length === 0) {
-                vaultStore.showToast(t('请输入当前主密码'), true);
-                return;
-              }
-              this.verifying = true;
-              try {
-                const ok = await vaultStore.verifyMasterPassword(this.pwd);
-                if (!ok) {
-                  vaultStore.showToast(t('主密码不正确'), true);
-                  return;
-                }
-                this.pwd = '';
-                this.onVerified();
-              } finally {
-                this.verifying = false;
-              }
+            .onClick(() => {
+              void this.submitVerifyPwd();
             })
         }.width('100%')
       }
@@ -1849,5 +1861,27 @@ export struct VerifyPwdSheet {
     .padding({ left: 20, right: 20, top: 20, bottom: 16 })
     .width('100%')
     .backgroundColor(this.p().bgPage)
+  }
+
+  private async submitVerifyPwd(): Promise<void> {
+    if (this.verifying) {
+      return;
+    }
+    if (this.pwd.length === 0) {
+      vaultStore.showToast(t('请输入当前主密码'), true);
+      return;
+    }
+    this.verifying = true;
+    try {
+      const ok = await vaultStore.verifyMasterPassword(this.pwd);
+      if (!ok) {
+        vaultStore.showToast(t('主密码不正确'), true);
+        return;
+      }
+      this.pwd = '';
+      this.onVerified();
+    } finally {
+      this.verifying = false;
+    }
   }
 }

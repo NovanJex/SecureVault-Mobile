@@ -146,10 +146,10 @@ struct TotpListView: View {
             switch sheet {
             case .add:
                 AddTotpSheet(store: store)
-                    .svSheetPresentation(.large)
+                    .svSheetPresentation(.fitContent())
             case .edit(let tk):
                 AddTotpSheet(store: store, editToken: tk)
-                    .svSheetPresentation(.large)
+                    .svSheetPresentation(.fitContent())
             }
         }
         .alert(
@@ -303,6 +303,7 @@ struct AddTotpSheet: View {
                         .foregroundColor(AppTheme.brand)
                 }
             }
+            .svSheetMeasurePart()
 
             ScrollView(showsIndicators: false) {
                 VStack(alignment: .leading, spacing: 16) {
@@ -380,6 +381,7 @@ struct AddTotpSheet: View {
                         .padding(.horizontal, 4)
                 }
                 .padding(16)
+                .svSheetMeasurePart()
             }
         }
         .background(AppTheme.pageBackground(store.isDark).ignoresSafeArea())

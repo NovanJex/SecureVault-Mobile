@@ -153,7 +153,7 @@ export function normalizeFolderName(raw?: string | null): string {
     trimmed === '未分组' ||
     trimmed === '未分类' ||
     trimmed === '默认' ||
-    trimmed === 'Default'
+    trimmed.toLowerCase() === 'default'
   ) {
     return DEFAULT_FOLDER;
   }

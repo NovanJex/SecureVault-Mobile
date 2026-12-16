@@ -113,7 +113,9 @@ fun SuoxiaRootApp(activity: FragmentActivity, vm: VaultViewModel) {
         if (vm.screen == AppScreen.HOME && vm.requireUnlock) {
             while (true) {
                 delay(1000L)
-                vm.checkForegroundIdleLock()
+                if (!showWebDavSheet && !showImportSheet && !vm.hasActiveModalSheet) {
+                    vm.checkForegroundIdleLock()
+                }
             }
         }
     }
@@ -366,6 +368,13 @@ fun HomeShell(
     var showQrScanner by remember { mutableStateOf(false) }
     var qrTargetMode by remember { mutableStateOf("standalone") }
 
+    LaunchedEffect(showEditSheet, showAddTotpSheet, showQrScanner) {
+        vm.hasActiveModalSheet = showEditSheet || showAddTotpSheet || showQrScanner
+        if (vm.hasActiveModalSheet) {
+            vm.recordUserActivity()
+        }
+    }
+
     val cameraPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
     ) { granted ->
@@ -587,31 +596,34 @@ fun HomeShell(
                 decorFitsSystemWindows = false
             )
         ) {
-            QrScannerScreen(
-                onScanned = { uri ->
-                    showQrScanner = false
-                    try {
-                        val (issuer, acc, sec) = RustCore.parseOtpauthUri(uri)
-                        if (qrTargetMode == "standalone") {
-                            if (vm.addStandaloneTotp(issuer, acc, sec)) {
-                                showAddTotpSheet = false
+            Box(modifier = Modifier.fillMaxSize()) {
+                QrScannerScreen(
+                    onScanned = { uri ->
+                        showQrScanner = false
+                        try {
+                            val (issuer, acc, sec) = RustCore.parseOtpauthUri(uri)
+                            if (qrTargetMode == "standalone") {
+                                if (vm.addStandaloneTotp(issuer, acc, sec)) {
+                                    showAddTotpSheet = false
+                                }
+                            } else {
+                                scannedOtpForEdit = sec
+                                vm.showToast(t("已识别并填入验证密钥"))
                             }
-                        } else {
-                            scannedOtpForEdit = sec
-                            vm.showToast(t("已识别并填入验证密钥"))
+                        } catch (e: Exception) {
+                            vm.showToast(e.message ?: t("无效二维码"), true)
                         }
-                    } catch (e: Exception) {
-                        vm.showToast(e.message ?: t("无效二维码"), true)
+                    },
+                    onClose = { showQrScanner = false },
+                    onToast = { msg -> vm.showToast(msg, warn = true) },
+                    onPickImageStart = { vm.skipNextBackgroundLock = true },
+                    onError = { errMsg ->
+                        vm.showToast(errMsg, error = true)
+                        showQrScanner = false
                     }
-                },
-                onClose = { showQrScanner = false },
-                onToast = { msg -> vm.showToast(msg, warn = true) },
-                onPickImageStart = { vm.skipNextBackgroundLock = true },
-                onError = { errMsg ->
-                    vm.showToast(errMsg, error = true)
-                    showQrScanner = false
-                }
-            )
+                )
+                SvToastOverlay(bottomPadding = 24.dp)
+            }
         }
     }
 }

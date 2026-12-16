@@ -29,6 +29,8 @@ final class VaultStore: ObservableObject {
     @Published var bioAuthenticating: Bool = false
     @Published var gestureOn: Bool = false
     @Published var gesturePattern: String = ""
+    @Published var gestureFailCount: Int = 0
+    var isGestureLockedOut: Bool { gestureFailCount >= 5 }
     @Published var autoLock: AutoLockOption = .fiveMin
     @Published var privacyMask: Bool = true
     @Published var isDark: Bool = false
@@ -186,6 +188,7 @@ final class VaultStore: ObservableObject {
         bioFingerOn = (meta["bioFingerOn"] as? Bool) ?? false
         gestureOn = (meta["gestureOn"] as? Bool) ?? false
         gesturePattern = (meta["gesturePattern"] as? String) ?? ""
+        gestureFailCount = (meta["gestureFailCount"] as? Int) ?? 0
         var upgradedLegacyGesture = false
         if gesturePattern.count >= 4 && !KeychainAndBiometrics.isHashedGesturePattern(gesturePattern) {
             gesturePattern = KeychainAndBiometrics.hashGesturePattern(gesturePattern)
@@ -266,6 +269,7 @@ final class VaultStore: ObservableObject {
             "bioFingerOn": bioFingerOn,
             "gestureOn": gestureOn,
             "gesturePattern": gesturePattern,
+            "gestureFailCount": gestureFailCount,
             "autoLock": autoLock.rawValue,
             "privacyMask": privacyMask,
             "isDark": isDark,
@@ -288,22 +292,35 @@ final class VaultStore: ObservableObject {
             KeychainAndBiometrics.saveKeychainValue(masterKeyB64, account: keychainMasterKeyAccount)
         }
 
-        if let data = try? JSONSerialization.data(withJSONObject: meta) {
-            try? data.write(to: metaURL, options: .atomic)
+        do {
+            let data = try JSONSerialization.data(withJSONObject: meta)
+            try data.write(to: metaURL, options: .atomic)
+            var excludedURL = metaURL
+            var resourceValues = URLResourceValues()
+            resourceValues.isExcludedFromBackup = true
+            try? excludedURL.setResourceValues(resourceValues)
+        } catch {
+            showToast(t("保存本地配置失败，请检查存储空间"), warn: true)
         }
     }
 
     // MARK: - Scene Phase & Auto-Lock
 
     private var lastActivityDate = Date()
+    private var openSheetCount: Int = 0
     var suppressNextAutoBio: Bool = false
 
     func recordUserActivity() {
         lastActivityDate = Date()
     }
 
+    func updateSheetVisibility(opened: Bool) {
+        openSheetCount = max(0, openSheetCount + (opened ? 1 : -1))
+        recordUserActivity()
+    }
+
     func checkForegroundIdleLock() {
-        guard screen == .home, requireUnlock else { return }
+        guard screen == .home, requireUnlock, openSheetCount == 0 else { return }
         let limit = autoLock.seconds
         guard limit > 0 else { return }
         if Date().timeIntervalSince(lastActivityDate) >= limit {
@@ -314,7 +331,12 @@ final class VaultStore: ObservableObject {
     func handleScenePhaseChange(_ newPhase: ScenePhase) {
         switch newPhase {
         case .background:
-            lastBackgroundDate = Date()
+            if screen == .home && requireUnlock && autoLock == .immediate {
+                lockNow(showMessage: false, suppressAutoBio: false)
+                lastBackgroundDate = nil
+            } else {
+                lastBackgroundDate = Date()
+            }
         case .active:
             if screen == .home {
                 if requireUnlock, let bg = lastBackgroundDate {
@@ -456,33 +478,66 @@ final class VaultStore: ObservableObject {
             persistVault(markDirty: false)
         }
         loadWebDavConfigMetadata()
+        gestureFailCount = 0
         saveMeta()
         screen = .home
         Task { await syncWebDavOnActive() }
         return true
     }
 
+    private func hashGestureStrong(_ rawPattern: String) -> String {
+        if !saltB64.isEmpty,
+           let derived = try? SecureVaultCore.deriveMasterKey(password: "sv_gesture:\(rawPattern)", saltB64: saltB64, kdf: "pbkdf2"),
+           !derived.isEmpty {
+            return "gh2:\(derived)"
+        }
+        return KeychainAndBiometrics.hashGesturePattern(rawPattern)
+    }
+
+    func recordGestureFailure() -> Bool {
+        gestureFailCount += 1
+        saveMeta()
+        return gestureFailCount >= 5
+    }
+
+    func resetGestureFailCount() {
+        if gestureFailCount != 0 {
+            gestureFailCount = 0
+            saveMeta()
+        }
+    }
+
     func verifyGesturePattern(_ input: String) -> Bool {
         guard !gesturePattern.isEmpty else { return false }
+        if gesturePattern.hasPrefix("gh2:") {
+            let candidate = hashGestureStrong(input)
+            return candidate == gesturePattern
+        }
         let matched = KeychainAndBiometrics.verifyGesturePattern(input, stored: gesturePattern)
-        if matched && !KeychainAndBiometrics.isHashedGesturePattern(gesturePattern) {
-            gesturePattern = KeychainAndBiometrics.hashGesturePattern(input)
+        if matched {
+            gesturePattern = hashGestureStrong(input)
             saveMeta()
         }
         return matched
     }
 
     func setGesturePattern(_ rawPattern: String) {
-        gesturePattern = KeychainAndBiometrics.hashGesturePattern(rawPattern)
+        gesturePattern = hashGestureStrong(rawPattern)
         gestureOn = true
+        gestureFailCount = 0
         saveMeta()
     }
 
     func unlockWithGesture(_ pattern: String) -> Bool {
+        guard !isGestureLockedOut else {
+            showToast(t("手势连续错误过多，请使用主密码解锁"), warn: true)
+            return false
+        }
         guard verifyGesturePattern(pattern) else {
             showToast(t("手势图案错误，请重试"), warn: true)
             return false
         }
+        resetGestureFailCount()
         return unlockUsingStoredKey()
     }
 
@@ -498,6 +553,7 @@ final class VaultStore: ObservableObject {
                 self.bioAuthenticating = false
                 switch outcome {
                 case .success:
+                    self.resetGestureFailCount()
                     if !self.unlockUsingStoredKey() {
                         onKeyUnavailable?()
                     }
@@ -747,15 +803,22 @@ final class VaultStore: ObservableObject {
         return String(data: data, encoding: .utf8)
     }
 
-    func persistVault(markDirty: Bool = true) {
+    @discardableResult
+    func persistVault(markDirty: Bool = true) -> Bool {
         guard !masterKeyB64.isEmpty, !saltB64.isEmpty,
-              let jsonStr = buildPayloadJSONString(),
-              let cipher = try? SecureVaultCore.encryptVault(plaintext: jsonStr, keyB64: masterKeyB64) else {
-            return
+              let jsonStr = buildPayloadJSONString() else {
+            showToast(t("加密保存失败，请检查存储空间"), warn: true)
+            return false
         }
-        // Desktop-compatible salt:ciphertext format
-        let fileContent = "\(saltB64):\(cipher)"
-        try? SecureVaultCore.saveVaultFile(dataDir: dataDir, ciphertextB64: fileContent)
+        do {
+            let cipher = try SecureVaultCore.encryptVault(plaintext: jsonStr, keyB64: masterKeyB64)
+            // Desktop-compatible salt:ciphertext format
+            let fileContent = "\(saltB64):\(cipher)"
+            try SecureVaultCore.saveVaultFile(dataDir: dataDir, ciphertextB64: fileContent)
+        } catch {
+            showToast(t("加密保存失败，请检查存储空间"), warn: true)
+            return false
+        }
 
         if markDirty {
             localDirty = true
@@ -764,6 +827,7 @@ final class VaultStore: ObservableObject {
                 scheduleDebouncedUpload()
             }
         }
+        return true
     }
 
     // MARK: - CRUD Operations
@@ -798,8 +862,9 @@ final class VaultStore: ObservableObject {
             folders.append(VaultFolderRecord(id: UUID().uuidString, name: updated.folder, icon: "folder"))
         }
 
-        persistVault(markDirty: true)
-        showToast(t("已加密保存"))
+        if persistVault(markDirty: true) {
+            showToast(t("已加密保存"))
+        }
     }
 
     func toggleFavorite(id: String) {
@@ -1369,8 +1434,13 @@ final class VaultStore: ObservableObject {
         let parsed = Self.splitVaultFileContent(dl.content)
         let sameSalt = (parsed.salt == nil || parsed.salt == saltB64)
         if sameSalt, let plain = try? SecureVaultCore.decryptVault(ciphertextB64: parsed.cipher, keyB64: masterKeyB64) {
+            do {
+                try SecureVaultCore.saveVaultFile(dataDir: dataDir, ciphertextB64: dl.content)
+            } catch {
+                showToast(t("保存云端保险箱失败，请检查存储空间"), warn: true)
+                return
+            }
             applyDecryptedPayloadJSON(plain)
-            try? SecureVaultCore.saveVaultFile(dataDir: dataDir, ciphertextB64: dl.content)
             localDirty = false
             updateSnapshot(dl.stat)
             if showToastOnSuccess { showToast(t("已从云端更新")) }
@@ -1405,11 +1475,16 @@ final class VaultStore: ObservableObject {
             showToast(t("主密码不正确"), warn: true)
             return false
         }
+        do {
+            try SecureVaultCore.saveVaultFile(dataDir: dataDir, ciphertextB64: dl.content)
+        } catch {
+            showToast(t("保存云端保险箱失败，请检查存储空间"), warn: true)
+            return false
+        }
         saltB64 = remoteSalt
         masterKeyB64 = result.key
         kdfType = result.kdf
         applyDecryptedPayloadJSON(result.plain)
-        try? SecureVaultCore.saveVaultFile(dataDir: dataDir, ciphertextB64: dl.content)
 
         // Re-encrypt WebDAV password under adopted key
         if let wdPass = pendingWebdavPassForRemote, !webdavUrl.isEmpty, !webdavUser.isEmpty,
@@ -1474,11 +1549,16 @@ final class VaultStore: ObservableObject {
                 showToast(t("主密码不正确"), warn: true)
                 return false
             }
+            do {
+                try SecureVaultCore.saveVaultFile(dataDir: dataDir, ciphertextB64: dl.content)
+            } catch {
+                showToast(t("保存云端保险箱失败，请检查存储空间"), warn: true)
+                return false
+            }
             saltB64 = remoteSalt
             masterKeyB64 = dec.key
             kdfType = dec.kdf
             applyDecryptedPayloadJSON(dec.plain)
-            try? SecureVaultCore.saveVaultFile(dataDir: dataDir, ciphertextB64: dl.content)
 
             let normalized = SecureVaultCore.normalizeWebDavUrl(u)
             if let passEnc = try? SecureVaultCore.encryptVault(plaintext: webdavPassword, keyB64: masterKeyB64) {

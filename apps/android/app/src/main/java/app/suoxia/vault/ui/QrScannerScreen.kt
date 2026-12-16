@@ -71,9 +71,10 @@ fun QrScannerScreen(
                     scanner.process(img)
                         .addOnSuccessListener { codes ->
                             val hit = codes.firstOrNull()?.rawValue
-                            if (!hit.isNullOrBlank() && !disposed.get() && handled.compareAndSet(false, true)) {
+                            if (disposed.get() || handled.get()) return@addOnSuccessListener
+                            if (!hit.isNullOrBlank() && handled.compareAndSet(false, true)) {
                                 onScanned(hit)
-                            } else {
+                            } else if (hit.isNullOrBlank()) {
                                 onToast(t("未在图片中识别到有效二维码"))
                             }
                         }
@@ -94,8 +95,8 @@ fun QrScannerScreen(
             runCatching { cameraProviderRef.value?.unbindAll() }
             cameraRef.value = null
             cameraProviderRef.value = null
-            executor.shutdown()
-            scanner.close()
+            executor.shutdownNow()
+            runCatching { scanner.close() }
         }
     }
 
@@ -120,15 +121,19 @@ fun QrScannerScreen(
                         analysis.setAnalyzer(executor) { proxy ->
                             val mediaImage = proxy.image
                             if (mediaImage != null && !handled.get() && !disposed.get()) {
-                                val img = InputImage.fromMediaImage(mediaImage, proxy.imageInfo.rotationDegrees)
-                                scanner.process(img)
-                                    .addOnSuccessListener { codes ->
-                                        val hit = codes.firstOrNull()?.rawValue
-                                        if (!hit.isNullOrBlank() && !disposed.get() && handled.compareAndSet(false, true)) {
-                                            onScanned(hit)
+                                try {
+                                    val img = InputImage.fromMediaImage(mediaImage, proxy.imageInfo.rotationDegrees)
+                                    scanner.process(img)
+                                        .addOnSuccessListener { codes ->
+                                            val hit = codes.firstOrNull()?.rawValue
+                                            if (!hit.isNullOrBlank() && !disposed.get() && handled.compareAndSet(false, true)) {
+                                                onScanned(hit)
+                                            }
                                         }
-                                    }
-                                    .addOnCompleteListener { proxy.close() }
+                                        .addOnCompleteListener { proxy.close() }
+                                } catch (_: Exception) {
+                                    proxy.close()
+                                }
                             } else {
                                 proxy.close()
                             }

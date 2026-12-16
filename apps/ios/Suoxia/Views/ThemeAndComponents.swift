@@ -139,6 +139,8 @@ struct FormTextFieldBox: View {
     var trailingLabelColor: Color = AppTheme.brand
     var trailingAction: (() -> Void)? = nil
     var keyboardType: UIKeyboardType = .default
+    var submitLabel: SubmitLabel = .return
+    var onSubmit: (() -> Void)? = nil
 
     @State private var revealed: Bool = false
     @State private var didApplyInitial: Bool = false
@@ -179,12 +181,16 @@ struct FormTextFieldBox: View {
                             .font(isMonospace ? .system(size: 14, design: .monospaced) : .system(size: 14))
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled(true)
+                            .submitLabel(submitLabel)
+                            .onSubmit { onSubmit?() }
                     } else {
                         TextField("", text: $text)
                             .font(isMonospace ? .system(size: 14, design: .monospaced) : .system(size: 14))
                             .keyboardType(keyboardType)
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled(true)
+                            .submitLabel(submitLabel)
+                            .onSubmit { onSubmit?() }
                     }
                 }
                 if showEyeToggle {
@@ -402,6 +408,14 @@ enum SvSheetStyle {
     case large
     case mediumAndLarge
     case compact(CGFloat)
+    case fitContent(allowExpand: Bool = true)
+}
+
+private struct SvSheetMeasuredHeightKey: PreferenceKey {
+    static var defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+        value += nextValue()
+    }
 }
 
 struct SvCompatNavigationContainer<Content: View>: View {
@@ -427,6 +441,7 @@ struct SvCompatNavigationContainer<Content: View>: View {
 
 private struct LegacySheetDetentsConfigurator: UIViewControllerRepresentable {
     let style: SvSheetStyle
+    var measuredHeight: CGFloat = 0
 
     func makeUIViewController(context: Context) -> UIViewController {
         let vc = UIViewController()
@@ -447,6 +462,15 @@ private struct LegacySheetDetentsConfigurator: UIViewControllerRepresentable {
                 sheet.detents = [.medium(), .large()]
             case .compact:
                 sheet.detents = [.medium()]
+            case .fitContent:
+                // iOS 15 only supports .medium() and .large(); pick .large() when content exceeds ~55% screen height.
+                let screenHeight = uiViewController.view.window?.windowScene?.screen.bounds.height
+                    ?? UIScreen.main.bounds.height
+                if measuredHeight > screenHeight * 0.55 {
+                    sheet.detents = [.large()]
+                } else {
+                    sheet.detents = [.medium(), .large()]
+                }
             }
             sheet.prefersGrabberVisible = true
             sheet.preferredCornerRadius = 28
@@ -454,9 +478,81 @@ private struct LegacySheetDetentsConfigurator: UIViewControllerRepresentable {
     }
 }
 
+@available(iOS 16.0, *)
+private struct SvFitContentSheetModifier: ViewModifier {
+    let allowExpand: Bool
+    @State private var measuredHeight: CGFloat = 0
+
+    private var detents: Set<PresentationDetent> {
+        let screenHeight = UIScreen.main.bounds.height
+        let maxHeight = screenHeight * 0.88
+        let minHeight: CGFloat = 220
+
+        guard measuredHeight > 20 else {
+            return allowExpand ? [.medium, .large] : [.medium]
+        }
+        let targetHeight = max(minHeight, measuredHeight + 16)
+        if targetHeight >= maxHeight {
+            return [.large]
+        }
+        return allowExpand ? [.height(targetHeight), .large] : [.height(targetHeight)]
+    }
+
+    func body(content: Content) -> some View {
+        content
+            .onPreferenceChange(SvSheetMeasuredHeightKey.self) { newHeight in
+                guard newHeight > 20, abs(newHeight - measuredHeight) > 2 else { return }
+                measuredHeight = newHeight
+            }
+            .presentationDetents(detents)
+            .presentationDragIndicator(.visible)
+    }
+}
+
+private struct SvLegacyFitContentSheetModifier: ViewModifier {
+    let allowExpand: Bool
+    @State private var measuredHeight: CGFloat = 0
+
+    func body(content: Content) -> some View {
+        content
+            .onPreferenceChange(SvSheetMeasuredHeightKey.self) { newHeight in
+                guard newHeight > 20, abs(newHeight - measuredHeight) > 2 else { return }
+                measuredHeight = newHeight
+            }
+            .background(
+                LegacySheetDetentsConfigurator(
+                    style: .fitContent(allowExpand: allowExpand),
+                    measuredHeight: measuredHeight
+                )
+            )
+    }
+}
+
+extension Notification.Name {
+    static let svSheetVisibilityChanged = Notification.Name("SuoxiaSheetVisibilityChanged")
+}
+
 extension View {
-    @ViewBuilder
+    func svSheetMeasurePart() -> some View {
+        self.background(
+            GeometryReader { proxy in
+                Color.clear.preference(key: SvSheetMeasuredHeightKey.self, value: proxy.size.height)
+            }
+        )
+    }
+
     func svSheetPresentation(_ style: SvSheetStyle) -> some View {
+        self.svSheetPresentationCore(style)
+            .onAppear {
+                NotificationCenter.default.post(name: .svSheetVisibilityChanged, object: true)
+            }
+            .onDisappear {
+                NotificationCenter.default.post(name: .svSheetVisibilityChanged, object: false)
+            }
+    }
+
+    @ViewBuilder
+    private func svSheetPresentationCore(_ style: SvSheetStyle) -> some View {
         if #available(iOS 16.0, *) {
             switch style {
             case .large:
@@ -471,9 +567,16 @@ extension View {
                 self
                     .presentationDetents([.height(height)])
                     .presentationDragIndicator(.visible)
+            case .fitContent(let allowExpand):
+                self.modifier(SvFitContentSheetModifier(allowExpand: allowExpand))
             }
         } else {
-            self.background(LegacySheetDetentsConfigurator(style: style))
+            switch style {
+            case .fitContent(let allowExpand):
+                self.modifier(SvLegacyFitContentSheetModifier(allowExpand: allowExpand))
+            default:
+                self.background(LegacySheetDetentsConfigurator(style: style))
+            }
         }
     }
 

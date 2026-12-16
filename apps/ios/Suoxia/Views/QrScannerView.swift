@@ -73,12 +73,24 @@ struct QrPhotoPicker: UIViewControllerRepresentable {
         }
 
         func picker(_ picker: PHPickerViewController, didFinishPicking results: [PHPickerResult]) {
-            picker.dismiss(animated: true)
+            guard !results.isEmpty else {
+                picker.dismiss(animated: true)
+                return
+            }
             guard let provider = results.first?.itemProvider,
-                  provider.canLoadObject(ofClass: UIImage.self) else { return }
+                  provider.canLoadObject(ofClass: UIImage.self) else {
+                DispatchQueue.main.async {
+                    self.onDetected(nil)
+                    picker.dismiss(animated: true)
+                }
+                return
+            }
             provider.loadObject(ofClass: UIImage.self) { [weak self] obj, _ in
                 guard let self, let image = obj as? UIImage else {
-                    DispatchQueue.main.async { self?.onDetected(nil) }
+                    DispatchQueue.main.async {
+                        self?.onDetected(nil)
+                        picker.dismiss(animated: true)
+                    }
                     return
                 }
                 let decoded = Self.detectQRCode(in: image)
@@ -87,6 +99,7 @@ struct QrPhotoPicker: UIViewControllerRepresentable {
                         KeychainAndBiometrics.hapticSuccess()
                     }
                     self.onDetected(decoded)
+                    picker.dismiss(animated: true)
                 }
             }
         }
@@ -257,13 +270,18 @@ final class QrScannerViewController: UIViewController {
         }
 
         if showSettingsButton {
-            let btn = UIButton(type: .system)
-            btn.setTitle(t("前往设置"), for: .normal)
-            btn.setTitleColor(.white, for: .normal)
-            btn.titleLabel?.font = .systemFont(ofSize: 14, weight: .semibold)
-            btn.backgroundColor = UIColor(red: 79 / 255, green: 70 / 255, blue: 229 / 255, alpha: 1)
-            btn.layer.cornerRadius = 12
-            btn.contentEdgeInsets = UIEdgeInsets(top: 10, left: 20, bottom: 10, right: 20)
+            var config = UIButton.Configuration.filled()
+            config.title = t("前往设置")
+            config.baseForegroundColor = .white
+            config.baseBackgroundColor = UIColor(red: 79 / 255, green: 70 / 255, blue: 229 / 255, alpha: 1)
+            config.background.cornerRadius = 12
+            config.contentInsets = NSDirectionalEdgeInsets(top: 10, leading: 20, bottom: 10, trailing: 20)
+            config.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
+                var outgoing = incoming
+                outgoing.font = .systemFont(ofSize: 14, weight: .semibold)
+                return outgoing
+            }
+            let btn = UIButton(configuration: config)
             btn.addTarget(self, action: #selector(openAppSettings), for: .touchUpInside)
             stack.addArrangedSubview(btn)
         }

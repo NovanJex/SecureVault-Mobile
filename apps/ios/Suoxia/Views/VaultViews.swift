@@ -414,7 +414,7 @@ struct FolderManagerSheet: View {
                         )
                         ForEach(store.folders) { folder in
                             InsetDivider(isDark: store.isDark)
-                            let cnt = store.activeItems.filter { $0.folder == folder.name }.count
+                            let cnt = store.activeItems.filter { VaultHelpers.normalizeFolderName($0.folder) == folder.name }.count
                             folderRow(
                                 label: folder.name,
                                 count: cnt,
@@ -458,7 +458,7 @@ struct FolderManagerSheet: View {
             }
         } message: {
             if let name = folderToDelete {
-                let cnt = store.activeItems.filter { $0.folder == name }.count
+                let cnt = store.activeItems.filter { VaultHelpers.normalizeFolderName($0.folder) == name }.count
                 if cnt > 0 {
                     Text(AppI18n.isChinese
                          ? "该文件夹内的 \(cnt) 条凭证将自动移入「默认」文件夹，不会丢失数据。"

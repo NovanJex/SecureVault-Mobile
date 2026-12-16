@@ -188,7 +188,9 @@ struct Index {
     this.tickNow = Date.now();
     this.timerId = setInterval(() => {
       if (vaultStore.screen === 'home') {
-        vaultStore.checkForegroundIdleLock();
+        if (!this.showEditSheet && !this.showAddTotpSheet && !this.showWebDavSheet && !this.showImportSheet) {
+          vaultStore.checkForegroundIdleLock();
+        }
         if (vaultStore.activeTab === 'totp' || this.detailItemId.length > 0) {
           this.tickNow = Date.now();
         }
@@ -411,8 +413,13 @@ struct Index {
         continue;
       }
       if (q.length > 0) {
+        let customText = '';
+        if (it.customFields) {
+          const cfMap: Record<string, string> = it.customFields;
+          customText = Object.keys(cfMap).map((k: string): string => `${k} ${cfMap[k] ?? ''}`).join(' ');
+        }
         const hay =
-          `${it.title} ${it.username ?? ''} ${it.url ?? ''} ${it.cardName ?? ''} ${it.cardNumber ?? ''} ${it.notes ?? ''} ${it.identityName ?? ''} ${it.identityEmail ?? ''} ${it.identityPhone ?? ''}`.toLowerCase();
+          `${it.title} ${it.username ?? ''} ${it.url ?? ''} ${it.cardName ?? ''} ${it.cardNumber ?? ''} ${it.notes ?? ''} ${it.identityName ?? ''} ${it.identityEmail ?? ''} ${it.identityPhone ?? ''} ${it.identityAddress ?? ''} ${customText}`.toLowerCase();
         if (!hay.includes(q)) {
           continue;
         }
@@ -518,7 +525,15 @@ struct Index {
     }
     const now = new Date();
     const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
-    const targetStart = new Date(y, m - 1, d).getTime();
+    const targetDate = new Date(y, m - 1, d);
+    if (
+      targetDate.getFullYear() !== y ||
+      targetDate.getMonth() !== m - 1 ||
+      targetDate.getDate() !== d
+    ) {
+      return { show: false, expired: false, label: '' };
+    }
+    const targetStart = targetDate.getTime();
     const diffDays = Math.round((targetStart - todayStart) / 86400000);
     if (diffDays < 0) {
       return { show: true, expired: true, label: t('已过期') };
@@ -1607,6 +1622,7 @@ struct Index {
           TextInput({ placeholder: t('输入主密码'), text: this.remotePwdInput })
             .type(this.showRemotePwd ? InputType.Normal : InputType.Password)
             .showPasswordIcon(false)
+            .enterKeyType(EnterKeyType.Done)
             .fontSize(14)
             .fontColor(this.p().fgMain)
             .placeholderColor(this.p().placeholder)
@@ -1617,6 +1633,9 @@ struct Index {
             .height('100%')
             .onChange((v: string) => {
               this.remotePwdInput = v;
+            })
+            .onSubmit(() => {
+              void this.submitRemotePwd();
             })
           SymbolGlyph(this.showRemotePwd ? $r('sys.symbol.eye_slash') : $r('sys.symbol.eye'))
             .fontSize(17)
@@ -1658,17 +1677,8 @@ struct Index {
             .backgroundColor(this.p().brand)
             .fontColor('#FFFFFF')
             .enabled(!this.remotePwdSubmitting)
-            .onClick(async () => {
-              this.remotePwdSubmitting = true;
-              try {
-                const ok = await vaultStore.submitRemoteMasterPassword(this.remotePwdInput);
-                if (ok) {
-                  this.remotePwdInput = '';
-                  this.showRemotePwd = false;
-                }
-              } finally {
-                this.remotePwdSubmitting = false;
-              }
+            .onClick(() => {
+              void this.submitRemotePwd();
             })
         }.width('100%')
       }
@@ -1683,6 +1693,22 @@ struct Index {
     .height('100%')
     .backgroundColor('#66000000')
     .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM])
+  }
+
+  private async submitRemotePwd(): Promise<void> {
+    if (this.remotePwdSubmitting) {
+      return;
+    }
+    this.remotePwdSubmitting = true;
+    try {
+      const ok = await vaultStore.submitRemoteMasterPassword(this.remotePwdInput);
+      if (ok) {
+        this.remotePwdInput = '';
+        this.showRemotePwd = false;
+      }
+    } finally {
+      this.remotePwdSubmitting = false;
+    }
   }
 
   @Builder
@@ -1706,6 +1732,7 @@ struct Index {
           TextInput({ placeholder: t('输入导出密码'), text: this.kdbxExportPwd })
             .type(this.showKdbxExportPwd ? InputType.Normal : InputType.Password)
             .showPasswordIcon(false)
+            .enterKeyType(EnterKeyType.Done)
             .fontSize(14)
             .fontColor(this.p().fgMain)
             .placeholderColor(this.p().placeholder)
@@ -1716,6 +1743,11 @@ struct Index {
             .height('100%')
             .onChange((v: string) => {
               this.kdbxExportPwd = v;
+            })
+            .onSubmit(() => {
+              if (!this.kdbxExporting) {
+                this.runExportKdbx(this.kdbxExportPwd);
+              }
             })
           SymbolGlyph(this.showKdbxExportPwd ? $r('sys.symbol.eye_slash') : $r('sys.symbol.eye'))
             .fontSize(17)

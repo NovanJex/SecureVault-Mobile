@@ -48,15 +48,35 @@ jobs:
       - uses: gradle/actions/setup-gradle@v6
         with:
           gradle-version: '8.9'
-      - name: Build Android APK
+      - name: Build Signed Android Release APK
         env:
           ANDROID_NDK_HOME: ${{ env.ANDROID_HOME }}/ndk/27.1.12297006
           RUSTFLAGS: "-C link-arg=-Wl,-soname,libsecurevault_core.so"
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
-          gradle -p apps/android assembleDebug --stacktrace
+          if [ -z "$ANDROID_KEYSTORE_BASE64" ] || [ -z "$ANDROID_KEYSTORE_PASSWORD" ] || [ -z "$ANDROID_KEY_ALIAS" ] || [ -z "$ANDROID_KEY_PASSWORD" ]; then
+            echo "::error::Missing Android Release signing secrets (ANDROID_KEYSTORE_BASE64 / ANDROID_KEYSTORE_PASSWORD / ANDROID_KEY_ALIAS / ANDROID_KEY_PASSWORD)."
+            exit 1
+          fi
+
+          KEYSTORE_FILE="${RUNNER_TEMP}/suoxia-release.jks"
+          trap 'rm -f "$KEYSTORE_FILE"' EXIT
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d '\n\r ' | base64 --decode > "$KEYSTORE_FILE"
+          export ANDROID_KEYSTORE_PATH="$KEYSTORE_FILE"
+
+          gradle -p apps/android assembleRelease --stacktrace
+          APK_PATH="apps/android/app/build/outputs/apk/release/app-release.apk"
+          if [ ! -f "$APK_PATH" ]; then
+            echo "::error::Signed release APK not found at $APK_PATH"
+            exit 1
+          fi
           VER="${GITHUB_REF_NAME#refs/tags/}"
+          VER="${VER//\//-}"
           mkdir -p apps/android/dist
-          cp apps/android/app/build/outputs/apk/debug/*.apk "apps/android/dist/SecureVault_${VER}_Android.apk"
+          cp "$APK_PATH" "apps/android/dist/SecureVault_${VER}_Android.apk"
       - uses: actions/upload-artifact@v7
         with:
           name: release-android-apk
@@ -73,7 +93,7 @@ jobs:
           targets: aarch64-apple-ios
       - name: Build Rust iOS Staticlib
         run: |
-          cargo build --release --manifest-path core/rust/Cargo.toml --target aarch64-apple-ios
+          IPHONEOS_DEPLOYMENT_TARGET=15.0 cargo build --release --manifest-path core/rust/Cargo.toml --target aarch64-apple-ios
           mkdir -p apps/ios/Libs
           cp core/rust/target/aarch64-apple-ios/release/libsecurevault_core.a apps/ios/Libs/libsecurevault_core.a
       - run: brew install xcodegen
@@ -98,6 +118,7 @@ jobs:
           cp -R apps/ios/build/Build/Products/Release-iphoneos/Suoxia.app apps/ios/dist/Payload/
           cd apps/ios/dist
           VER="${GITHUB_REF_NAME#refs/tags/}"
+          VER="${VER//\//-}"
           zip -qry "SecureVault_${VER}_iOS_Unsigned.ipa" Payload
       - uses: actions/upload-artifact@v7
         with:
@@ -146,6 +167,7 @@ jobs:
           ohpm install --all
           hvigorw assembleHap --mode module -p product=default -p buildMode=release --no-daemon
           VER="${GITHUB_REF_NAME#refs/tags/}"
+          VER="${VER//\//-}"
           mkdir -p dist
           cp entry/build/default/outputs/default/*.hap "dist/SecureVault_${VER}_HarmonyOS_Unsigned.hap"
       - uses: actions/upload-artifact@v7

@@ -80,7 +80,8 @@ object BiometricAndKeystoreManager {
         }.getOrNull()
     }
 
-    fun isHashedGesturePattern(stored: String): Boolean = stored.startsWith("gh1:")
+    fun isHashedGesturePattern(stored: String): Boolean =
+        stored.startsWith("gh1:") || stored.startsWith("gh2:")
 
     fun hashGesturePattern(rawPattern: String): String {
         if (rawPattern.isEmpty()) return ""
@@ -195,10 +196,19 @@ object BiometricAndKeystoreManager {
                 }
             }
         )
+        val bm = BiometricManager.from(activity)
+        val hasStrong = bm.canAuthenticate(BiometricManager.Authenticators.BIOMETRIC_STRONG) ==
+            BiometricManager.BIOMETRIC_SUCCESS
+        // Prefer BIOMETRIC_STRONG (fingerprint / 3D face); only allow BIOMETRIC_WEAK on devices without strong biometrics.
+        val allowedAuthenticators = if (hasStrong) {
+            BiometricManager.Authenticators.BIOMETRIC_STRONG
+        } else {
+            BiometricManager.Authenticators.BIOMETRIC_STRONG or BiometricManager.Authenticators.BIOMETRIC_WEAK
+        }
         val info = BiometricPrompt.PromptInfo.Builder()
             .setTitle(title)
             .setSubtitle(subtitle)
-            .setAllowedAuthenticators(BiometricManager.Authenticators.BIOMETRIC_STRONG or BiometricManager.Authenticators.BIOMETRIC_WEAK)
+            .setAllowedAuthenticators(allowedAuthenticators)
             .setNegativeButtonText(negativeButtonText)
             .build()
         prompt.authenticate(info)

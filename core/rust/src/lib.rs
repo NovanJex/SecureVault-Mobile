@@ -15,6 +15,7 @@ use pbkdf2::pbkdf2_hmac;
 use rand::{seq::SliceRandom, Rng, RngCore};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use zeroize::Zeroizing;
 use std::ffi::{CStr, CString};
 use std::fs::{self, File};
 use std::io::{Read, Write};
@@ -29,30 +30,35 @@ pub fn derive_master_key(password: &str, salt_b64: &str, kdf: Option<&str>) -> R
     let salt = BASE64
         .decode(salt_b64)
         .map_err(|e| format!("ERR_SALT_B64: {}", e))?;
+    if salt.len() < 16 {
+        return Err("ERR_SALT_SHORT: salt must be at least 16 bytes".into());
+    }
 
-    let mut key = [0u8; 32];
+    let mut key = Zeroizing::new([0u8; 32]);
 
     match kdf {
         Some("pbkdf2") => {
-            pbkdf2_hmac::<Sha256>(password.as_bytes(), &salt, 100_000, &mut key);
+            pbkdf2_hmac::<Sha256>(password.as_bytes(), &salt, 100_000, &mut *key);
         }
         _ => {
             let params = Params::new(65_536, 4, 4, Some(Params::DEFAULT_OUTPUT_LEN))
                 .map_err(|e| format!("ERR_KDF: {}", e))?;
             let argon2 = Argon2::new(Argon2id, Version::V0x13, params);
             argon2
-                .hash_password_into(password.as_bytes(), &salt, &mut key)
+                .hash_password_into(password.as_bytes(), &salt, &mut *key)
                 .map_err(|e| format!("ERR_KDF: {}", e))?;
         }
     }
 
-    Ok(BASE64.encode(key))
+    Ok(BASE64.encode(*key))
 }
 
 pub fn encrypt_vault(plaintext: &str, key_b64: &str) -> Result<String, String> {
-    let key_bytes = BASE64
-        .decode(key_b64)
-        .map_err(|e| format!("ERR_KEY_DECODE: {}", e))?;
+    let key_bytes = Zeroizing::new(
+        BASE64
+            .decode(key_b64)
+            .map_err(|e| format!("ERR_KEY_DECODE: {}", e))?,
+    );
 
     if key_bytes.len() != 32 {
         return Err("ERR_KEY_SIZE: must be 32 bytes (256-bit)".into());
@@ -77,9 +83,11 @@ pub fn encrypt_vault(plaintext: &str, key_b64: &str) -> Result<String, String> {
 }
 
 pub fn decrypt_vault(ciphertext_b64: &str, key_b64: &str) -> Result<String, String> {
-    let key_bytes = BASE64
-        .decode(key_b64)
-        .map_err(|e| format!("ERR_KEY_DECODE: {}", e))?;
+    let key_bytes = Zeroizing::new(
+        BASE64
+            .decode(key_b64)
+            .map_err(|e| format!("ERR_KEY_DECODE: {}", e))?,
+    );
     let packed_bytes = BASE64
         .decode(ciphertext_b64)
         .map_err(|e| format!("ERR_CIPHERTEXT_B64: {}", e))?;
@@ -97,11 +105,15 @@ pub fn decrypt_vault(ciphertext_b64: &str, key_b64: &str) -> Result<String, Stri
     let nonce = Nonce::from_slice(&packed_bytes[..12]);
     let encrypted_data = &packed_bytes[12..];
 
-    let decrypted_bytes = cipher
-        .decrypt(nonce, encrypted_data)
-        .map_err(|e| format!("ERR_DECRYPT: {}", e))?;
+    let decrypted_bytes = Zeroizing::new(
+        cipher
+            .decrypt(nonce, encrypted_data)
+            .map_err(|e| format!("ERR_DECRYPT: {}", e))?,
+    );
 
-    String::from_utf8(decrypted_bytes).map_err(|e| format!("ERR_UTF8: {}", e))
+    std::str::from_utf8(&decrypted_bytes)
+        .map(|s| s.to_string())
+        .map_err(|e| format!("ERR_UTF8: {}", e))
 }
 
 pub fn generate_random_salt_b64() -> String {
@@ -136,18 +148,31 @@ fn config_file_path(data_dir: &str) -> Result<PathBuf, String> {
     Ok(ensure_data_dir(data_dir)?.join("config.json"))
 }
 
-pub fn save_vault_file(data_dir: &str, ciphertext_b64: &str) -> Result<(), String> {
-    let file_path = vault_file_path(data_dir)?;
-    let tmp_path = file_path.with_extension("enc.tmp");
+fn atomic_write_bytes(file_path: &Path, bytes: &[u8]) -> Result<(), String> {
+    let mut tmp_name = file_path
+        .file_name()
+        .map(|n| n.to_os_string())
+        .unwrap_or_default();
+    tmp_name.push(".tmp");
+    let tmp_path = file_path.with_file_name(tmp_name);
 
     let mut file = File::create(&tmp_path).map_err(|e| format!("ERR_TMP_CREATE: {}", e))?;
-    file.write_all(ciphertext_b64.as_bytes())
+    file.write_all(bytes)
         .map_err(|e| format!("ERR_TMP_WRITE: {}", e))?;
     file.flush().map_err(|e| format!("ERR_FLUSH: {}", e))?;
+    file.sync_all().map_err(|e| format!("ERR_SYNC: {}", e))?;
     drop(file);
 
-    fs::rename(&tmp_path, &file_path).map_err(|e| format!("ERR_RENAME: {}", e))?;
+    fs::rename(&tmp_path, file_path).map_err(|e| format!("ERR_RENAME: {}", e))?;
     Ok(())
+}
+
+pub fn save_vault_file(data_dir: &str, ciphertext_b64: &str) -> Result<(), String> {
+    if ciphertext_b64.trim().is_empty() {
+        return Err("ERR_EMPTY_CIPHERTEXT: refusing to overwrite vault with empty payload".into());
+    }
+    let file_path = vault_file_path(data_dir)?;
+    atomic_write_bytes(&file_path, ciphertext_b64.as_bytes())
 }
 
 pub fn load_vault_file(data_dir: &str) -> Result<String, String> {
@@ -170,19 +195,27 @@ pub fn write_export_file(path: &str, content: &str) -> Result<(), String> {
 }
 
 pub fn read_export_file(path: &str) -> Result<String, String> {
+    let meta = fs::metadata(path).map_err(|e| format!("ERR_IMPORT_READ: {}", e))?;
+    if meta.len() > MAX_WEBDAV_DOWNLOAD_BYTES {
+        return Err("ERR_IMPORT_TOO_LARGE: 导入文件超过 64 MB 大小限制".into());
+    }
     let bytes = fs::read(path).map_err(|e| format!("ERR_IMPORT_READ: {}", e))?;
-    if let Ok(s) = String::from_utf8(bytes.clone()) {
-        return Ok(s);
-    }
-    let (cow, _, had_errors) = encoding_rs::GBK.decode(&bytes);
-    if !had_errors {
-        return Ok(cow.into_owned());
-    }
-    let (cow, _, had_errors) = encoding_rs::UTF_16LE.decode(&bytes);
-    if !had_errors {
-        return Ok(cow.into_owned());
-    }
-    Ok(String::from_utf8_lossy(&bytes).into_owned())
+    let decoded = if let Ok(s) = std::str::from_utf8(&bytes) {
+        s.to_string()
+    } else {
+        let (cow, _, had_errors) = encoding_rs::GBK.decode(&bytes);
+        if !had_errors {
+            cow.into_owned()
+        } else {
+            let (cow, _, had_errors) = encoding_rs::UTF_16LE.decode(&bytes);
+            if !had_errors {
+                cow.into_owned()
+            } else {
+                String::from_utf8_lossy(&bytes).into_owned()
+            }
+        }
+    };
+    Ok(decoded.strip_prefix('\u{FEFF}').unwrap_or(&decoded).to_string())
 }
 
 // ============================================================
@@ -345,7 +378,8 @@ fn parse_iso_dt(s: &str) -> Option<chrono::NaiveDateTime> {
     if s.is_empty() {
         return None;
     }
-    let core = if s.len() >= 19 { &s[..19] } else { s };
+    let core_owned: String = s.chars().take(19).collect();
+    let core = core_owned.as_str();
     chrono::NaiveDateTime::parse_from_str(core, "%Y-%m-%dT%H:%M:%S")
         .or_else(|_| chrono::NaiveDateTime::parse_from_str(core, "%Y-%m-%d %H:%M"))
         .or_else(|_| chrono::NaiveDateTime::parse_from_str(core, "%Y-%m-%dT%H:%M"))
@@ -573,13 +607,28 @@ pub fn export_kdbx(path: &str, items_json: &str, password: &str) -> Result<(), S
         db.root.add_child(group);
     }
 
-    if let Some(parent) = Path::new(path).parent() {
+    let dest_path = Path::new(path);
+    if let Some(parent) = dest_path.parent() {
         let _ = fs::create_dir_all(parent);
     }
+    let mut tmp_name = dest_path
+        .file_name()
+        .map(|n| n.to_os_string())
+        .unwrap_or_default();
+    tmp_name.push(".tmp");
+    let tmp_path = dest_path.with_file_name(tmp_name);
+
     let key = DatabaseKey::new().with_password(password);
-    let mut file = File::create(path).map_err(|e| format!("ERR_KDBX_CREATE: {}", e))?;
-    db.save(&mut file, key)
-        .map_err(|e| format!("ERR_KDBX_SAVE: {}", e))?;
+    let mut file = File::create(&tmp_path).map_err(|e| format!("ERR_KDBX_CREATE: {}", e))?;
+    if let Err(e) = db.save(&mut file, key) {
+        drop(file);
+        let _ = fs::remove_file(&tmp_path);
+        return Err(format!("ERR_KDBX_SAVE: {}", e));
+    }
+    file.flush().map_err(|e| format!("ERR_FLUSH: {}", e))?;
+    file.sync_all().map_err(|e| format!("ERR_SYNC: {}", e))?;
+    drop(file);
+    fs::rename(&tmp_path, dest_path).map_err(|e| format!("ERR_RENAME: {}", e))?;
     Ok(())
 }
 
@@ -607,9 +656,13 @@ pub fn import_kdbx(path: &str, password: &str) -> Result<String, String> {
     fn walk(
         group: &Group,
         prefix: &str,
+        depth: usize,
         items: &mut Vec<serde_json::Value>,
         folder_set: &mut BTreeSet<String>,
     ) {
+        if depth >= 64 {
+            return;
+        }
         let is_root = prefix.is_empty() && group.name == "Root";
         let path = if is_root {
             String::new()
@@ -688,11 +741,11 @@ pub fn import_kdbx(path: &str, password: &str) -> Result<String, String> {
         }
 
         for sub in group.groups() {
-            walk(sub, &path, items, folder_set);
+            walk(sub, &path, depth + 1, items, folder_set);
         }
     }
 
-    walk(&db.root, "", &mut items, &mut folder_set);
+    walk(&db.root, "", 0, &mut items, &mut folder_set);
 
     Ok(serde_json::json!({
         "items": items,
@@ -719,18 +772,27 @@ pub struct WebDavDownload {
     pub stat: WebDavStat,
 }
 
+const MAX_WEBDAV_DOWNLOAD_BYTES: u64 = 64 * 1024 * 1024;
+
 fn validate_webdav_url(url: &str) -> Result<(), String> {
     let u = url.trim();
     if u.is_empty() {
         return Err("ERR_WEBDAV_URL: 请填写服务器地址".to_string());
     }
-    if u.starts_with("https://")
-        || u.starts_with("http://localhost")
-        || u.starts_with("http://127.0.0.1")
-    {
-        return Ok(());
+    let parsed = reqwest::Url::parse(u)
+        .map_err(|_| "ERR_WEBDAV_URL: 服务器地址格式无效".to_string())?;
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err("ERR_WEBDAV_URL: 请勿在地址中内嵌账号或密码".to_string());
     }
-    Err("ERR_WEBDAV_URL: 仅支持 https:// 服务器地址（本地测试除外）".to_string())
+    let host = parsed.host_str().unwrap_or("");
+    if host.is_empty() {
+        return Err("ERR_WEBDAV_URL: 服务器地址缺少主机名".to_string());
+    }
+    match parsed.scheme() {
+        "https" => Ok(()),
+        "http" if matches!(host, "localhost" | "127.0.0.1" | "::1" | "[::1]") => Ok(()),
+        _ => Err("ERR_WEBDAV_URL: 仅支持 https:// 服务器地址（本地测试除外）".to_string()),
+    }
 }
 
 /// 规范化 WebDAV 地址：若用户只填写了目录路径（未包含具体文件名），自动补全 `vault.enc`
@@ -763,6 +825,7 @@ fn webdav_client() -> Result<reqwest::blocking::Client, String> {
     reqwest::blocking::Client::builder()
         .connect_timeout(std::time::Duration::from_secs(15))
         .timeout(std::time::Duration::from_secs(45))
+        .redirect(reqwest::redirect::Policy::none())
         .build()
         .map_err(|e| format!("ERR_WEBDAV_CLIENT: {}", e))
 }
@@ -846,6 +909,7 @@ pub fn webdav_upload(
     }
     let content =
         fs::read_to_string(&vault_path).map_err(|e| format!("ERR_STORAGE_READ: {}", e))?;
+    let uploaded_len = content.len() as u64;
 
     let client = webdav_client()?;
     let mut resp = client
@@ -888,17 +952,24 @@ pub fn webdav_upload(
         return Err(map_webdav_status(code, "上传"));
     }
 
-    let stat_resp = client
+    match client
         .head(&target)
         .basic_auth(username, Some(password))
         .send()
-        .map_err(|e| format!("ERR_WEBDAV_NET: {}", e))?;
-    Ok(WebDavStat {
-        exists: true,
-        size: stat_resp.content_length().unwrap_or(0),
-        last_modified: last_modified_of(stat_resp.headers()),
-        etag: etag_of(stat_resp.headers()),
-    })
+    {
+        Ok(stat_resp) if stat_resp.status().is_success() => Ok(WebDavStat {
+            exists: true,
+            size: stat_resp.content_length().unwrap_or(uploaded_len),
+            last_modified: last_modified_of(stat_resp.headers()),
+            etag: etag_of(stat_resp.headers()),
+        }),
+        _ => Ok(WebDavStat {
+            exists: true,
+            size: uploaded_len,
+            last_modified: None,
+            etag: None,
+        }),
+    }
 }
 
 pub fn webdav_download(url: &str, username: &str, password: &str) -> Result<WebDavDownload, String> {
@@ -916,15 +987,28 @@ pub fn webdav_download(url: &str, username: &str, password: &str) -> Result<WebD
     if !(200..=299).contains(&code) {
         return Err(map_webdav_status(code, "下载"));
     }
+    if let Some(len) = resp.content_length() {
+        if len > MAX_WEBDAV_DOWNLOAD_BYTES {
+            return Err("ERR_WEBDAV_TOO_LARGE: 云端备份文件超过 64 MB 大小限制".to_string());
+        }
+    }
+    let last_modified = last_modified_of(resp.headers());
+    let etag = etag_of(resp.headers());
+    let mut buf = Vec::new();
+    resp.take(MAX_WEBDAV_DOWNLOAD_BYTES + 1)
+        .read_to_end(&mut buf)
+        .map_err(|e| format!("ERR_WEBDAV_READ: {}", e))?;
+    if buf.len() as u64 > MAX_WEBDAV_DOWNLOAD_BYTES {
+        return Err("ERR_WEBDAV_TOO_LARGE: 云端备份文件超过 64 MB 大小限制".to_string());
+    }
+    let size = buf.len() as u64;
+    let content = String::from_utf8(buf).map_err(|e| format!("ERR_WEBDAV_UTF8: {}", e))?;
     let stat = WebDavStat {
         exists: true,
-        size: resp.content_length().unwrap_or(0),
-        last_modified: last_modified_of(resp.headers()),
-        etag: etag_of(resp.headers()),
+        size,
+        last_modified,
+        etag,
     };
-    let content = resp
-        .text()
-        .map_err(|e| format!("ERR_WEBDAV_READ: {}", e))?;
     Ok(WebDavDownload { content, stat })
 }
 
@@ -958,7 +1042,8 @@ pub fn save_webdav_config(
     });
     let serialized =
         serde_json::to_string_pretty(&cfg).map_err(|e| format!("ERR_CONFIG_SERIALIZE: {}", e))?;
-    fs::write(&cfg_path, serialized).map_err(|e| format!("ERR_CONFIG_WRITE: {}", e))
+    atomic_write_bytes(&cfg_path, serialized.as_bytes())
+        .map_err(|e| format!("ERR_CONFIG_WRITE: {}", e))
 }
 
 pub fn clear_webdav_config(data_dir: &str) -> Result<(), String> {
@@ -969,7 +1054,8 @@ pub fn clear_webdav_config(data_dir: &str) -> Result<(), String> {
     }
     let serialized =
         serde_json::to_string_pretty(&cfg).map_err(|e| format!("ERR_CONFIG_SERIALIZE: {}", e))?;
-    fs::write(&cfg_path, serialized).map_err(|e| format!("ERR_CONFIG_WRITE: {}", e))
+    atomic_write_bytes(&cfg_path, serialized.as_bytes())
+        .map_err(|e| format!("ERR_CONFIG_WRITE: {}", e))
 }
 
 // ============================================================
@@ -1261,26 +1347,31 @@ pub unsafe extern "C" fn sv_invoke(
     cmd_ptr: *const c_char,
     args_json_ptr: *const c_char,
 ) -> *mut c_char {
-    let cmd = if cmd_ptr.is_null() {
-        ""
-    } else {
-        CStr::from_ptr(cmd_ptr).to_str().unwrap_or("")
-    };
-    let args_str = if args_json_ptr.is_null() {
-        "{}"
-    } else {
-        CStr::from_ptr(args_json_ptr).to_str().unwrap_or("{}")
-    };
-
-    let parsed_args: serde_json::Value =
-        serde_json::from_str(args_str).unwrap_or_else(|_| serde_json::json!({}));
-
-    let response = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        dispatch_command(cmd, &parsed_args)
-    })) {
-        Ok(Ok(data)) => serde_json::json!({ "ok": true, "data": data }),
-        Ok(Err(err)) => serde_json::json!({ "ok": false, "error": err }),
-        Err(_) => serde_json::json!({ "ok": false, "error": "ERR_INTERNAL_PANIC" }),
+    let response = match (|| -> Result<serde_json::Value, String> {
+        if cmd_ptr.is_null() {
+            return Err("ERR_CMD_NULL".into());
+        }
+        let cmd = CStr::from_ptr(cmd_ptr)
+            .to_str()
+            .map_err(|_| "ERR_CMD_UTF8".to_string())?;
+        let args_str = if args_json_ptr.is_null() {
+            "{}"
+        } else {
+            CStr::from_ptr(args_json_ptr)
+                .to_str()
+                .map_err(|_| "ERR_ARGS_UTF8".to_string())?
+        };
+        let parsed_args: serde_json::Value = serde_json::from_str(args_str)
+            .map_err(|e| format!("ERR_ARGS_JSON: {}", e))?;
+        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            dispatch_command(cmd, &parsed_args)
+        })) {
+            Ok(res) => res,
+            Err(_) => Err("ERR_INTERNAL_PANIC".into()),
+        }
+    })() {
+        Ok(data) => serde_json::json!({ "ok": true, "data": data }),
+        Err(err) => serde_json::json!({ "ok": false, "error": err }),
     };
 
     let out_str = response.to_string();
@@ -1289,16 +1380,7 @@ pub unsafe extern "C" fn sv_invoke(
         .into_raw()
 }
 
-/// Allocates a C-string buffer of `len + 1` bytes (zero-terminated) for Dart FFI callers.
-#[no_mangle]
-pub unsafe extern "C" fn sv_alloc_cstring(len: usize) -> *mut u8 {
-    let mut buf = vec![0u8; len + 1];
-    let ptr = buf.as_mut_ptr();
-    std::mem::forget(buf);
-    ptr
-}
-
-/// Frees a C string allocated by `sv_invoke` or `sv_alloc_cstring`.
+/// Frees a C string allocated by `sv_invoke`.
 #[no_mangle]
 pub unsafe extern "C" fn sv_free_string(ptr: *mut c_char) {
     if !ptr.is_null() {
@@ -1443,5 +1525,74 @@ mod tests {
         assert_eq!(parts.len(), 10);
         let unique: std::collections::HashSet<&str> = parts.iter().copied().collect();
         assert_eq!(unique.len(), 10);
+    }
+
+    #[test]
+    fn test_security_validations() {
+        // PBKDF2 / Argon2 must reject empty or short salts (< 16 bytes)
+        assert!(derive_master_key("secret", "", Some("pbkdf2")).is_err());
+        assert!(derive_master_key("secret", &BASE64.encode([1u8; 8]), Some("pbkdf2")).is_err());
+
+        // WebDAV URL validation must block prefix-spoofed HTTP hosts and embedded credentials
+        assert!(validate_webdav_url("http://localhost.evil.com/dav/").is_err());
+        assert!(validate_webdav_url("http://127.0.0.1.nip.io/dav/").is_err());
+        assert!(validate_webdav_url("https://user:pass@dav.example.com/").is_err());
+        assert!(validate_webdav_url("http://localhost:8080/dav/").is_ok());
+        assert!(validate_webdav_url("http://127.0.0.1:8080/dav/").is_ok());
+
+        // sv_invoke must reject invalid JSON instead of silently substituting "{}"
+        let cmd = CString::new("save_vault_file").unwrap();
+        let bad_json = CString::new("{invalid json").unwrap();
+        unsafe {
+            let ptr = sv_invoke(cmd.as_ptr(), bad_json.as_ptr());
+            let resp: serde_json::Value =
+                serde_json::from_str(CStr::from_ptr(ptr).to_str().unwrap()).unwrap();
+            sv_free_string(ptr);
+            assert_eq!(resp["ok"], false);
+            assert!(resp["error"].as_str().unwrap().starts_with("ERR_ARGS_JSON"));
+        }
+
+        // save_vault_file must refuse empty payload
+        let tmp_dir = std::env::temp_dir().join("sv_test_empty_reject");
+        assert!(save_vault_file(tmp_dir.to_str().unwrap(), "").is_err());
+    }
+
+    #[test]
+    fn test_kdbx_roundtrip_and_utf8_edge_cases() {
+        // Non-ASCII timestamp crossing byte 19 must not panic
+        assert!(parse_iso_dt("2026年01月01日 12:00:00").is_none());
+        assert!(parse_iso_dt("2026-01-01T12:34:56Z").is_some());
+
+        // KDBX export + import roundtrip with non-ASCII history timestamp
+        let kdbx_path = std::env::temp_dir().join("sv_test_roundtrip.kdbx");
+        let payload = serde_json::json!({
+            "items": [{
+                "title": "GitHub",
+                "username": "alice",
+                "password": "P@ssword123!",
+                "url": "https://github.com",
+                "folder": "工作",
+                "passwordHistory": [{ "password": "old", "changedAt": "2026年01月01日 12:00:00" }]
+            }]
+        })
+        .to_string();
+        export_kdbx(kdbx_path.to_str().unwrap(), &payload, "kdbx-pass").unwrap();
+        let imported: serde_json::Value =
+            serde_json::from_str(&import_kdbx(kdbx_path.to_str().unwrap(), "kdbx-pass").unwrap())
+                .unwrap();
+        let _ = fs::remove_file(&kdbx_path);
+        assert_eq!(imported["items"][0]["title"], "GitHub");
+        assert_eq!(imported["items"][0]["password"], "P@ssword123!");
+
+        // UTF-16LE BOM stripping in read_export_file
+        let bom_path = std::env::temp_dir().join("sv_test_bom.txt");
+        let mut utf16 = vec![0xFFu8, 0xFEu8];
+        for ch in "hello".encode_utf16() {
+            utf16.extend_from_slice(&ch.to_le_bytes());
+        }
+        fs::write(&bom_path, &utf16).unwrap();
+        let text = read_export_file(bom_path.to_str().unwrap()).unwrap();
+        let _ = fs::remove_file(&bom_path);
+        assert_eq!(text, "hello");
     }
 }

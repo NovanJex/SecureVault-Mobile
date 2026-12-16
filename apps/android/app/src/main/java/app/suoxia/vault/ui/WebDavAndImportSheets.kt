@@ -9,6 +9,8 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ExpandLess
@@ -21,6 +23,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -522,7 +525,16 @@ fun RemoteSaltPasswordDialog(
                         color = p.fg.copy(alpha = 0.65f),
                         textAlign = TextAlign.Center
                     )
-                    SvInputField(p, pwd, { pwd = it }, t("输入主密码"), isPassword = true, containerColor = p.sub)
+                    SvInputField(
+                        p = p,
+                        value = pwd,
+                        onValueChange = { pwd = it },
+                        placeholder = t("输入主密码"),
+                        isPassword = true,
+                        containerColor = p.sub,
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                        keyboardActions = KeyboardActions(onDone = { if (!vm.isBusy) vm.submitRemoteSaltPassword(pwd) })
+                    )
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Surface(
                             shape = RoundedCornerShape(12.dp),
@@ -645,7 +657,16 @@ fun ImportFlowSheet(
                             Text(t("该文件受密码保护，请输入备份对应的解密密码。"), fontSize = 12.sp, color = p.fg.copy(alpha = 0.55f))
                         }
                     }
-                    SvInputField(p, decryptPwd, { decryptPwd = it }, t("输入备份文件密码"), label = t("文件解密密码 *"), isPassword = true)
+                    SvInputField(
+                        p = p,
+                        value = decryptPwd,
+                        onValueChange = { decryptPwd = it },
+                        placeholder = t("输入备份文件密码"),
+                        label = t("文件解密密码 *"),
+                        isPassword = true,
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                        keyboardActions = KeyboardActions(onDone = { if (!vm.isBusy) onDecryptSubmit(decryptPwd) })
+                    )
                     Surface(
                         shape = RoundedCornerShape(16.dp),
                         color = if (vm.isBusy) p.brand.copy(alpha = 0.55f) else p.brand,
@@ -767,7 +788,23 @@ fun ImportFlowSheet(
                                         },
                                         isPassword = true,
                                         containerColor = p.sub,
-                                        borderColorOverride = if (onboardingMismatch) SvRose.copy(alpha = 0.7f) else null
+                                        borderColorOverride = if (onboardingMismatch) SvRose.copy(alpha = 0.7f) else null,
+                                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                                        keyboardActions = KeyboardActions(onDone = {
+                                            if (canSubmit) {
+                                                if (strategy == ImportStrategy.OVERWRITE && vm.hasVault && active.isNotEmpty()) {
+                                                    showOverwriteConfirm = true
+                                                } else {
+                                                    vm.executeImport(
+                                                        preview = data,
+                                                        strategy = strategy,
+                                                        onboardingMasterPwd = if (needsOnboardingMasterPwd) onboardingPwd1 else null
+                                                    ) { ok ->
+                                                        if (ok) onDismiss()
+                                                    }
+                                                }
+                                            }
+                                        })
                                     )
                                 }
                             }
@@ -1092,7 +1129,18 @@ fun KdbxExportPasswordDialog(
                 ) {
                     Text(t("设置 KeePass 导出密码"), fontSize = 14.sp, fontWeight = FontWeight.Bold, color = p.fg, textAlign = TextAlign.Center)
                     Text(t("请为导出的 .kdbx 文件设置保护密码（至少 4 位）。"), fontSize = 12.sp, color = p.fg.copy(alpha = 0.65f), textAlign = TextAlign.Center)
-                    SvInputField(p, pwd, { pwd = it }, t("输入导出密码"), isPassword = true, containerColor = p.sub)
+                    SvInputField(
+                        p = p,
+                        value = pwd,
+                        onValueChange = { pwd = it },
+                        placeholder = t("输入导出密码"),
+                        isPassword = true,
+                        containerColor = p.sub,
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                        keyboardActions = KeyboardActions(onDone = {
+                            if (pwd.length >= 4) onConfirm(pwd) else onEmptyPassword()
+                        })
+                    )
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Surface(
                             shape = RoundedCornerShape(12.dp),

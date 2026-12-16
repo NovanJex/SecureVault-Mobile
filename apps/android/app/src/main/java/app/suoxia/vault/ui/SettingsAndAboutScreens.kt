@@ -11,6 +11,8 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Code
@@ -24,6 +26,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -668,7 +671,32 @@ fun VerifyPasswordSheet(
                 )
             }
         } else {
-            SvInputField(p = p, value = pwd, onValueChange = { pwd = it }, placeholder = t("输入当前主密码"), isPassword = true, height = 44.dp, containerColor = p.sub)
+            val submitVerify: () -> Unit = {
+                if (!vm.isBusy) {
+                    if (pwd.isEmpty()) {
+                        vm.showToast(t("请输入当前主密码"), true)
+                    } else {
+                        vm.verifyMasterPassword(pwd) { ok ->
+                            if (ok) {
+                                onVerified()
+                            } else {
+                                vm.showToast(t("主密码不正确"), true)
+                            }
+                        }
+                    }
+                }
+            }
+            SvInputField(
+                p = p,
+                value = pwd,
+                onValueChange = { pwd = it },
+                placeholder = t("输入当前主密码"),
+                isPassword = true,
+                height = 44.dp,
+                containerColor = p.sub,
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                keyboardActions = KeyboardActions(onDone = { submitVerify() })
+            )
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Surface(
                     shape = RoundedCornerShape(12.dp),
@@ -684,17 +712,7 @@ fun VerifyPasswordSheet(
                     shape = RoundedCornerShape(12.dp),
                     color = p.brand,
                     modifier = Modifier.weight(1f).height(44.dp).clickable(enabled = !vm.isBusy) {
-                        if (pwd.isEmpty()) {
-                            vm.showToast(t("请输入当前主密码"), true)
-                        } else {
-                            vm.verifyMasterPassword(pwd) { ok ->
-                                if (ok) {
-                                    onVerified()
-                                } else {
-                                    vm.showToast(t("主密码不正确"), true)
-                                }
-                            }
-                        }
+                        submitVerify()
                     }
                 ) {
                     Box(contentAlignment = Alignment.Center) {
@@ -797,7 +815,15 @@ fun ChangeMasterPwdSheet(
                     else -> null
                 },
                 isPassword = true,
-                borderColorOverride = if (confirmMismatch) SvRose else null
+                borderColorOverride = if (confirmMismatch) SvRose else null,
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                keyboardActions = KeyboardActions(onDone = {
+                    if (canSubmit) {
+                        vm.changeMasterPassword(oldPwd, newPwd, confirmPwd) {
+                            onDismiss()
+                        }
+                    }
+                })
             )
             Text(
                 t("修改后将使用新密码重新加密本地数据；同步到云端后，其他设备需使用新主密码解锁。"),

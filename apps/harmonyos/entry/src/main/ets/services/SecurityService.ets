@@ -347,7 +347,7 @@ export class SecurityService {
   }
 
   static isHashedGesturePattern(stored: string): boolean {
-    return stored.startsWith('gh1:');
+    return stored.startsWith('gh1:') || stored.startsWith('gh2:');
   }
 
   static hashGesturePattern(rawPattern: string): string {
@@ -596,7 +596,12 @@ export class SecurityService {
 
   static async ensureHuksKey(): Promise<boolean> {
     try {
-      const exists = await huks.isKeyItemExist(HUKS_KEY_ALIAS, { properties: [] });
+      let exists = false;
+      try {
+        exists = await huks.hasKeyItem(HUKS_KEY_ALIAS, { properties: [] });
+      } catch (_) {
+        exists = false;
+      }
       if (exists) {
         return true;
       }

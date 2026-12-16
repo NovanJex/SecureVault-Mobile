@@ -413,6 +413,7 @@ object AppI18n {
         "请至少填写账号、密码、网址或两步验证密钥中的一项" to "Please enter at least one of username, password, URL, or 2FA key",
         "请至少填写一项身份信息" to "Please enter at least one identity field",
         "处理中..." to "Processing...",
+        "解锁中..." to "Unlocking...",
         "请输入当前主密码" to "Please enter your current master password",
         "上次同步" to "Last sync",
         "回收站" to "Trash",

@@ -500,7 +500,7 @@ struct WebDavSheet: View {
             )
         ) {
             RemotePasswordPromptSheet(store: store)
-                .svSheetPresentation(.compact(270))
+                .svSheetPresentation(.fitContent())
                 .interactiveDismissDisabled(true)
         }
     }
@@ -545,7 +545,15 @@ struct RemotePasswordPromptSheet: View {
                 text: $pwd,
                 isDark: store.isDark,
                 isSecure: true,
-                showEyeToggle: true
+                showEyeToggle: true,
+                submitLabel: .done,
+                onSubmit: {
+                    guard !store.isBusy else { return }
+                    let input = pwd
+                    Task {
+                        _ = await store.unlockAndApplyRemoteVault(password: input)
+                    }
+                }
             )
 
             HStack(spacing: 10) {
@@ -587,6 +595,7 @@ struct RemotePasswordPromptSheet: View {
             .padding(.bottom, 16)
         }
         .padding(.horizontal, 20)
+        .svSheetMeasurePart()
         .background(AppTheme.pageBackground(store.isDark).ignoresSafeArea())
         .svToastOverlay(store: store)
     }
@@ -644,6 +653,7 @@ struct ImportFlowSheet: View {
                 title: step == .pick ? t("导入凭证") : (step == .decrypt ? t("解密备份文件") : t("导入预览")),
                 isDark: store.isDark
             )
+            .svSheetMeasurePart()
 
             switch step {
             case .pick:
@@ -750,6 +760,7 @@ struct ImportFlowSheet: View {
                     .padding(.horizontal, 8)
             }
             .padding(16)
+            .svSheetMeasurePart()
         }
     }
 
@@ -783,7 +794,29 @@ struct ImportFlowSheet: View {
                     text: $filePassword,
                     isDark: store.isDark,
                     isSecure: true,
-                    showEyeToggle: true
+                    showEyeToggle: true,
+                    submitLabel: .done,
+                    onSubmit: {
+                        guard !store.isBusy else { return }
+                        let pwd = filePassword
+                        guard !pwd.isEmpty else {
+                            store.showToast(t("请输入备份文件解密密码"), warn: true)
+                            return
+                        }
+                        guard let url = pickedFileURL else { return }
+                        let kind = selectedKind
+                        Task {
+                            do {
+                                let parsed = try await store.parseImportFile(url: url, kind: kind, password: pwd)
+                                parsedResult = parsed
+                                strategy = .skip
+                                step = .preview
+                                store.showToast(t("备份文件解密成功"))
+                            } catch {
+                                store.showToast(error.localizedDescription, warn: true)
+                            }
+                        }
+                    }
                 )
 
                 Button {
@@ -822,6 +855,7 @@ struct ImportFlowSheet: View {
                 .disabled(store.isBusy)
             }
             .padding(16)
+            .svSheetMeasurePart()
         }
     }
 
@@ -960,7 +994,28 @@ struct ImportFlowSheet: View {
                                 showEyeToggle: true,
                                 borderHighlight: pwdMismatch ? AppTheme.danger : nil,
                                 trailingLabelText: newMasterPwd2.isEmpty ? nil : (pwdMismatch ? t("两次输入不一致") : t("✓ 一致")),
-                                trailingLabelColor: pwdMismatch ? AppTheme.danger : AppTheme.emerald
+                                trailingLabelColor: pwdMismatch ? AppTheme.danger : AppTheme.emerald,
+                                submitLabel: .done,
+                                onSubmit: {
+                                    guard !store.isBusy && !isNoOpSkip else { return }
+                                    if !store.hasVault {
+                                        if filePassword.count < 8 {
+                                            if newMasterPwd1.count < 8 {
+                                                store.showToast(t("主密码至少 8 位"), warn: true)
+                                                return
+                                            }
+                                            if newMasterPwd1 != newMasterPwd2 {
+                                                store.showToast(t("两次密码输入不一致"), warn: true)
+                                                return
+                                            }
+                                        }
+                                        finishImport(parsed)
+                                    } else if strategy == .overwrite {
+                                        showOverwriteAlert = true
+                                    } else {
+                                        finishImport(parsed)
+                                    }
+                                }
                             )
                         }
                     }
@@ -1011,6 +1066,7 @@ struct ImportFlowSheet: View {
                     }
                 }
                 .padding(16)
+                .svSheetMeasurePart()
             }
 
             // Sticky Footer CTA
@@ -1056,6 +1112,7 @@ struct ImportFlowSheet: View {
                 .padding(.horizontal, 16)
                 .padding(.vertical, 12)
             }
+            .svSheetMeasurePart()
         }
     }
 

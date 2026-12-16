@@ -142,9 +142,14 @@ struct RootContainerView: View {
         .onReceive(NotificationCenter.default.publisher(for: KeychainAndBiometrics.authStateChangedNotification)) { _ in
             updatePrivacyOverlay(phase: scenePhase)
         }
+        .onReceive(NotificationCenter.default.publisher(for: .svSheetVisibilityChanged)) { note in
+            if let opened = note.object as? Bool {
+                store.updateSheetVisibility(opened: opened)
+            }
+        }
         .onChange(of: scenePhase) { newPhase in
-            updatePrivacyOverlay(phase: newPhase)
             store.handleScenePhaseChange(newPhase)
+            updatePrivacyOverlay(phase: newPhase)
         }
         .confirmationDialog(
             t("发现同步冲突"),
@@ -171,7 +176,7 @@ struct RootContainerView: View {
             )
         ) {
             RemotePasswordPromptSheet(store: store)
-                .svSheetPresentation(.compact(270))
+                .svSheetPresentation(.fitContent())
                 .interactiveDismissDisabled(true)
         }
     }

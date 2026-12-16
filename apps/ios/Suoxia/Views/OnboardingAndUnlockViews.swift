@@ -132,13 +132,13 @@ struct OnboardingView: View {
             switch sheet {
             case .createVault:
                 CreateVaultSheet(store: store)
-                    .svSheetPresentation(.large)
+                    .svSheetPresentation(.fitContent())
             case .webdavRestore:
                 WebDavSheet(store: store, isOnboardingRestore: true)
                     .svSheetPresentation(.large)
             case .importFlow:
                 ImportFlowSheet(store: store)
-                    .svSheetPresentation(.large)
+                    .svSheetPresentation(.fitContent())
             }
         }
     }
@@ -223,6 +223,7 @@ struct CreateVaultSheet: View {
                 title: t("创建新保险箱"),
                 isDark: store.isDark
             )
+            .svSheetMeasurePart()
 
             ScrollView(showsIndicators: false) {
                 VStack(alignment: .leading, spacing: 16) {
@@ -255,7 +256,24 @@ struct CreateVaultSheet: View {
                         showEyeToggle: true,
                         borderHighlight: matchStatus.mismatch ? AppTheme.danger.opacity(0.75) : nil,
                         trailingLabelText: matchStatus.text,
-                        trailingLabelColor: matchStatus.color
+                        trailingLabelColor: matchStatus.color,
+                        submitLabel: .done,
+                        onSubmit: {
+                            guard !store.isBusy else { return }
+                            if pwd1.count < 8 {
+                                store.showToast(t("主密码至少 8 位"), warn: true)
+                                return
+                            }
+                            if pwd1 != pwd2 {
+                                store.showToast(t("两次密码输入不一致"), warn: true)
+                                return
+                            }
+                            Task {
+                                if await store.createFreshVault(password: pwd1) {
+                                    dismiss()
+                                }
+                            }
+                        }
                     )
 
                     VStack(alignment: .leading, spacing: 6) {
@@ -305,6 +323,7 @@ struct CreateVaultSheet: View {
                     .disabled(store.isBusy)
                 }
                 .padding(16)
+                .svSheetMeasurePart()
             }
         }
         .background(AppTheme.pageBackground(store.isDark).ignoresSafeArea())
@@ -325,7 +344,6 @@ struct UnlockView: View {
     @State private var revealed = false
     @State private var unlockMode: UnlockMode = .password
     @State private var didInitMode = false
-    @State private var gestureFails = 0
     @State private var pulseOn = false
     @State private var scanOn = false
     @State private var shakeX: CGFloat = 0
@@ -335,7 +353,7 @@ struct UnlockView: View {
     }
 
     private var hasGesture: Bool {
-        store.gestureOn && !store.gesturePattern.isEmpty
+        store.gestureOn && !store.gesturePattern.isEmpty && !store.isGestureLockedOut
     }
 
     private var bioButtonLabel: String? {
@@ -539,17 +557,13 @@ struct UnlockView: View {
                                 GesturePadView { pattern in
                                     let patternMatched = store.verifyGesturePattern(pattern)
                                     if store.unlockWithGesture(pattern) {
-                                        gestureFails = 0
+                                        // Unlocked and fail count cleared inside store
                                     } else if patternMatched {
-                                        gestureFails = 0
+                                        store.resetGestureFailCount()
                                         unlockMode = .password
-                                    } else {
-                                        gestureFails += 1
-                                        if gestureFails >= 5 {
-                                            unlockMode = .password
-                                            gestureFails = 0
-                                            store.showToast(t("手势连续错误过多，请使用主密码解锁"), warn: true)
-                                        }
+                                    } else if store.recordGestureFailure() {
+                                        unlockMode = .password
+                                        store.showToast(t("手势连续错误过多，请使用主密码解锁"), warn: true)
                                     }
                                 }
 
@@ -648,7 +662,7 @@ struct UnlockView: View {
                                             if store.isBusy {
                                                 ProgressView().tint(.white)
                                             }
-                                            Text(store.isBusy ? t("处理中...") : t("解锁"))
+                                            Text(store.isBusy ? t("解锁中...") : t("解锁"))
                                                 .font(.system(size: 15, weight: .semibold))
                                         }
                                         .foregroundColor(showActiveBg ? .white : softBtnForeground)
@@ -794,8 +808,7 @@ struct GestureSetupSheet: View {
                 title: isEdit ? t("修改手势密码") : t("设置手势密码"),
                 isDark: store.isDark
             )
-
-            Spacer()
+            .svSheetMeasurePart()
 
             if !verifiedOld && useMasterPwd {
                 VStack(spacing: 16) {
@@ -808,7 +821,25 @@ struct GestureSetupSheet: View {
                         text: $pwdInput,
                         isDark: store.isDark,
                         isSecure: true,
-                        showEyeToggle: true
+                        showEyeToggle: true,
+                        submitLabel: .done,
+                        onSubmit: {
+                            guard !store.isBusy else { return }
+                            if pwdInput.isEmpty {
+                                store.showToast(t("请输入当前主密码"), warn: true)
+                                return
+                            }
+                            let input = pwdInput
+                            Task {
+                                if await store.verifyMasterPassword(input) {
+                                    pwdInput = ""
+                                    useMasterPwd = false
+                                    verifiedOld = true
+                                } else {
+                                    store.showToast(t("当前主密码不正确"), warn: true)
+                                }
+                            }
+                        }
                     )
 
                     Button {
@@ -850,6 +881,7 @@ struct GestureSetupSheet: View {
                     .foregroundColor(AppTheme.brand)
                 }
                 .padding(24)
+                .svSheetMeasurePart()
             } else {
                 VStack(spacing: 20) {
                     VStack(spacing: 6) {
@@ -905,9 +937,8 @@ struct GestureSetupSheet: View {
                     }
                 }
                 .padding(24)
+                .svSheetMeasurePart()
             }
-
-            Spacer()
         }
         .onAppear {
             isEdit = store.gestureOn && store.gesturePattern.count >= 4
@@ -981,7 +1012,24 @@ struct VerifyMasterPasswordSheet: View {
                     text: $pwd,
                     isDark: store.isDark,
                     isSecure: true,
-                    showEyeToggle: true
+                    showEyeToggle: true,
+                    submitLabel: .done,
+                    onSubmit: {
+                        guard !store.isBusy else { return }
+                        if pwd.isEmpty {
+                            store.showToast(t("请输入当前主密码"), warn: true)
+                            return
+                        }
+                        let input = pwd
+                        Task {
+                            if await store.verifyMasterPassword(input) {
+                                onVerified()
+                                dismiss()
+                            } else {
+                                store.showToast(t("当前主密码不正确"), warn: true)
+                            }
+                        }
+                    }
                 )
 
                 HStack(spacing: 10) {
@@ -1033,6 +1081,7 @@ struct VerifyMasterPasswordSheet: View {
             }
         }
         .padding(.horizontal, 20)
+        .svSheetMeasurePart()
         .onAppear {
             useGesture = allowGestureVerify && store.gestureOn && !store.gesturePattern.isEmpty
         }

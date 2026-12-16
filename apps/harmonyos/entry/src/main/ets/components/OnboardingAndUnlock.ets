@@ -328,6 +328,7 @@ export struct CreateVaultSheet {
               TextInput({ placeholder: t('再次输入以确认'), text: this.pwd2 })
                 .type(this.showPwd2 ? InputType.Normal : InputType.Password)
                 .showPasswordIcon(false)
+                .enterKeyType(EnterKeyType.Done)
                 .fontSize(14)
                 .fontColor(this.p().fgMain)
                 .placeholderColor(this.p().placeholder)
@@ -338,6 +339,9 @@ export struct CreateVaultSheet {
                 .height('100%')
                 .onChange((v: string) => {
                   this.pwd2 = v;
+                })
+                .onSubmit(() => {
+                  void this.submitCreate();
                 })
               SymbolGlyph(this.showPwd2 ? $r('sys.symbol.eye_slash') : $r('sys.symbol.eye'))
                 .fontSize(17)
@@ -391,26 +395,8 @@ export struct CreateVaultSheet {
             .backgroundColor(this.p().brand)
             .fontColor('#FFFFFF')
             .enabled(!this.submitting)
-            .onClick(async () => {
-              if (this.pwd1.length < 8) {
-                vaultStore.showToast(t('主密码至少 8 位'), true);
-                return;
-              }
-              if (this.pwd1 !== this.pwd2) {
-                vaultStore.showToast(t('两次密码输入不一致'), true);
-                return;
-              }
-              this.submitting = true;
-              try {
-                const ok = await vaultStore.createFreshVault(this.pwd1);
-                if (ok) {
-                  this.onClose();
-                }
-              } catch (e) {
-                vaultStore.showToast((e as Error).message || t('创建失败，请重试'), true);
-              } finally {
-                this.submitting = false;
-              }
+            .onClick(() => {
+              void this.submitCreate();
             })
         }
         .padding({ left: 16, right: 16, top: 16, bottom: 16 })
@@ -422,6 +408,31 @@ export struct CreateVaultSheet {
     }
     .width('100%')
     .backgroundColor(this.p().bgPage)
+  }
+
+  private async submitCreate(): Promise<void> {
+    if (this.submitting) {
+      return;
+    }
+    if (this.pwd1.length < 8) {
+      vaultStore.showToast(t('主密码至少 8 位'), true);
+      return;
+    }
+    if (this.pwd1 !== this.pwd2) {
+      vaultStore.showToast(t('两次密码输入不一致'), true);
+      return;
+    }
+    this.submitting = true;
+    try {
+      const ok = await vaultStore.createFreshVault(this.pwd1);
+      if (ok) {
+        this.onClose();
+      }
+    } catch (e) {
+      vaultStore.showToast((e as Error).message || t('创建失败，请重试'), true);
+    } finally {
+      this.submitting = false;
+    }
   }
 }
 
@@ -453,7 +464,7 @@ export struct UnlockView {
   }
 
   private hasGesture(): boolean {
-    return vaultStore.gestureOn && vaultStore.gesturePattern.length >= 4;
+    return vaultStore.gestureOn && vaultStore.gesturePattern.length >= 4 && !vaultStore.isGestureLockedOut();
   }
 
   private isBothBiometric(): boolean {
@@ -762,18 +773,14 @@ export struct UnlockView {
                       const patternMatched = vaultStore.verifyGesturePattern(pat);
                       const ok = await vaultStore.unlockWithGesture(pat);
                       if (ok) {
-                        this.gestureFails = 0;
+                        // Unlocked and fail count cleared inside vaultStore
                       } else if (patternMatched) {
                         // Pattern matched but HUKS key unwrap failed: switch directly to master password
-                        this.gestureFails = 0;
+                        vaultStore.resetGestureFailCount();
                         this.unlockMode = 'password';
-                      } else {
-                        this.gestureFails += 1;
-                        if (this.gestureFails >= 5) {
-                          this.gestureFails = 0;
-                          this.unlockMode = 'password';
-                          vaultStore.showToast(t('手势连续错误过多，请使用主密码解锁'), true);
-                        }
+                      } else if (vaultStore.recordGestureFailure()) {
+                        this.unlockMode = 'password';
+                        vaultStore.showToast(t('手势连续错误过多，请使用主密码解锁'), true);
                       }
                     },
                   })
@@ -864,7 +871,7 @@ export struct UnlockView {
                         .height(18)
                         .color('#FFFFFF')
                     }
-                    Text(this.unlocking ? t('处理中...') : t('解锁'))
+                    Text(this.unlocking ? t('解锁中...') : t('解锁'))
                       .fontSize(15)
                       .fontWeight(600)
                       .fontColor(!this.unlocking && this.unlockPwd.length > 0 ? '#FFFFFF' : (this.unlocking ? '#FFFFFF' : this.softBtnFg()))
@@ -1041,6 +1048,7 @@ export struct GestureSetupSheet {
             TextInput({ text: this.pwdInput, placeholder: t('输入当前主密码') })
               .type(this.showPwd ? InputType.Normal : InputType.Password)
               .showPasswordIcon(false)
+              .enterKeyType(EnterKeyType.Done)
               .layoutWeight(1)
               .height(42)
               .fontSize(14)
@@ -1050,6 +1058,9 @@ export struct GestureSetupSheet {
               .padding({ left: 0, right: 0 })
               .onChange((v: string) => {
                 this.pwdInput = v;
+              })
+              .onSubmit(() => {
+                void this.submitMasterPwdVerify();
               })
 
             SymbolGlyph(this.showPwd ? $r('sys.symbol.eye_slash') : $r('sys.symbol.eye'))
@@ -1077,24 +1088,8 @@ export struct GestureSetupSheet {
             .backgroundColor(this.p().brand)
             .fontColor('#FFFFFF')
             .enabled(!this.verifyingPwd)
-            .onClick(async () => {
-              if (this.pwdInput.length === 0) {
-                vaultStore.showToast(t('请输入当前主密码'), true);
-                return;
-              }
-              this.verifyingPwd = true;
-              try {
-                const ok = await vaultStore.verifyMasterPassword(this.pwdInput);
-                if (!ok) {
-                  vaultStore.showToast(t('主密码不正确'), true);
-                  return;
-                }
-                this.pwdInput = '';
-                this.useMasterPwd = false;
-                this.verifiedOld = true;
-              } finally {
-                this.verifyingPwd = false;
-              }
+            .onClick(() => {
+              void this.submitMasterPwdVerify();
             })
 
           Text(t('返回绘制原手势'))
@@ -1167,5 +1162,28 @@ export struct GestureSetupSheet {
     }
     .width('100%')
     .backgroundColor(this.p().bgPage)
+  }
+
+  private async submitMasterPwdVerify(): Promise<void> {
+    if (this.verifyingPwd) {
+      return;
+    }
+    if (this.pwdInput.length === 0) {
+      vaultStore.showToast(t('请输入当前主密码'), true);
+      return;
+    }
+    this.verifyingPwd = true;
+    try {
+      const ok = await vaultStore.verifyMasterPassword(this.pwdInput);
+      if (!ok) {
+        vaultStore.showToast(t('主密码不正确'), true);
+        return;
+      }
+      this.pwdInput = '';
+      this.useMasterPwd = false;
+      this.verifiedOld = true;
+    } finally {
+      this.verifyingPwd = false;
+    }
   }
 }
