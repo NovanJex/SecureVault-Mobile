@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="apps/harmonyos/AppScope/resources/base/media/app_icon.png" alt="锁匣 · SecureVault Mobile" width="120" height="120" />
+  <img src="screenshots/hero-zh.png" alt="锁匣 · SecureVault Mobile — 三端纯原生零知识密码管理器" width="100%" />
 </p>
 
 <h1 align="center">锁匣 · SecureVault Mobile</h1>

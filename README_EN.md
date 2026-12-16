@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="apps/harmonyos/AppScope/resources/base/media/app_icon.png" alt="SecureVault Mobile" width="120" height="120" />
+  <img src="screenshots/hero-en.png" alt="SecureVault Mobile — 100% Native Cross-Platform Zero-Knowledge Password Manager" width="100%" />
 </p>
 
 <h1 align="center">SecureVault Mobile (锁匣)</h1>
