@@ -271,26 +271,55 @@ struct MainTabView: View {
             .allowsHitTesting(false)
             .ignoresSafeArea(edges: .bottom)
 
-            HStack(spacing: 4) {
+            HStack(spacing: 0) {
                 floatingTabButton(.vault, icon: "lock", activeIcon: "lock.fill")
                 floatingTabButton(.totp, icon: "checkmark.shield", activeIcon: "checkmark.shield.fill")
                 floatingTabButton(.generator, icon: "key", activeIcon: "key.fill")
                 floatingTabButton(.settings, icon: "gearshape", activeIcon: "gearshape.fill")
             }
-            .padding(.horizontal, 6)
-            .padding(.vertical, 4)
-            .frame(height: 56)
-            .background(.ultraThinMaterial, in: Capsule())
+            .padding(.horizontal, 8)
+            .padding(.vertical, 3)
+            .frame(height: 54)
+            .background(
+                ZStack {
+                    Capsule().fill(.ultraThinMaterial)
+                    Capsule().fill(
+                        store.isDark
+                            ? Color(red: 30 / 255, green: 31 / 255, blue: 41 / 255).opacity(0.58)
+                            : Color.white.opacity(0.72)
+                    )
+                }
+            )
             .overlay(
                 Capsule()
                     .stroke(
-                        store.isDark ? Color.white.opacity(0.16) : Color.white.opacity(0.75),
-                        lineWidth: 0.7
+                        store.isDark
+                            ? Color.white.opacity(0.16)
+                            : Color(red: 232 / 255, green: 234 / 255, blue: 244 / 255),
+                        lineWidth: 0.8
                     )
             )
-            .shadow(color: Color.black.opacity(store.isDark ? 0.34 : 0.10), radius: 14, y: 4)
+            .shadow(
+                color: store.isDark
+                    ? Color.black.opacity(0.32)
+                    : Color(red: 17 / 255, green: 24 / 255, blue: 39 / 255).opacity(0.09),
+                radius: 16,
+                y: 4
+            )
             .padding(.horizontal, 20)
             .padding(.bottom, 6)
+        }
+    }
+
+    @ViewBuilder
+    private func floatingTabIcon(name: String, selected: Bool) -> some View {
+        let img = Image(systemName: name)
+            .font(.system(size: 19, weight: selected ? .semibold : .regular))
+            .foregroundColor(selected ? AppTheme.brand : .primary.opacity(0.48))
+        if #available(iOS 17.0, *) {
+            img.symbolEffect(.bounce.up, value: selected)
+        } else {
+            img
         }
     }
 
@@ -300,19 +329,14 @@ struct MainTabView: View {
             store.activeTab = tab
         } label: {
             VStack(spacing: 2) {
-                Image(systemName: selected ? activeIcon : icon)
-                    .font(.system(size: 17, weight: selected ? .semibold : .regular))
+                floatingTabIcon(name: selected ? activeIcon : icon, selected: selected)
                 Text(tab.label)
-                    .font(.system(size: 10, weight: selected ? .semibold : .regular))
+                    .font(.system(size: 10.5, weight: selected ? .medium : .regular))
+                    .foregroundColor(selected ? AppTheme.brand : .primary.opacity(0.55))
                     .lineLimit(1)
             }
-            .foregroundColor(selected ? AppTheme.brand : .primary.opacity(0.50))
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(
-                Capsule()
-                    .fill(selected ? AppTheme.brand.opacity(store.isDark ? 0.22 : 0.12) : Color.clear)
-            )
-            .contentShape(Capsule())
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
     }
