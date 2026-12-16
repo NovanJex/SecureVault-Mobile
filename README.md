@@ -33,10 +33,10 @@
 
 <table>
   <tr>
-    <td align="center"><img src="screenshots/mobile-vault.png" width="200" alt="保险箱" /><br /><sub><b>保险箱</b></sub></td>
-    <td align="center"><img src="screenshots/mobile-totp.png" width="200" alt="两步验证器" /><br /><sub><b>两步验证器</b></sub></td>
-    <td align="center"><img src="screenshots/mobile-generator.png" width="200" alt="密码生成器" /><br /><sub><b>密码生成器</b></sub></td>
-    <td align="center"><img src="screenshots/mobile-settings.png" width="200" alt="首选项" /><br /><sub><b>首选项</b></sub></td>
+    <td align="center"><img src="screenshots/promo-vault-zh.png" width="210" alt="离线保险箱" /><br /><sub><b>保险箱</b></sub></td>
+    <td align="center"><img src="screenshots/promo-totp-zh.png" width="210" alt="两步验证器" /><br /><sub><b>两步验证器</b></sub></td>
+    <td align="center"><img src="screenshots/promo-generator-zh.png" width="210" alt="密码生成器" /><br /><sub><b>密码生成器</b></sub></td>
+    <td align="center"><img src="screenshots/promo-settings-zh.png" width="210" alt="自主多端同步" /><br /><sub><b>首选项</b></sub></td>
   </tr>
 </table>
 

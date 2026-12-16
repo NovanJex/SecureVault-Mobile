@@ -33,10 +33,10 @@
 
 <table>
   <tr>
-    <td align="center"><img src="screenshots/mobile-vault.png" width="200" alt="Vault" /><br /><sub><b>Vault</b></sub></td>
-    <td align="center"><img src="screenshots/mobile-totp.png" width="200" alt="Authenticator" /><br /><sub><b>Authenticator</b></sub></td>
-    <td align="center"><img src="screenshots/mobile-generator.png" width="200" alt="Generator" /><br /><sub><b>Generator</b></sub></td>
-    <td align="center"><img src="screenshots/mobile-settings.png" width="200" alt="Preferences" /><br /><sub><b>Preferences</b></sub></td>
+    <td align="center"><img src="screenshots/promo-vault-en.png" width="210" alt="Offline Vault" /><br /><sub><b>Vault</b></sub></td>
+    <td align="center"><img src="screenshots/promo-totp-en.png" width="210" alt="Authenticator" /><br /><sub><b>Authenticator</b></sub></td>
+    <td align="center"><img src="screenshots/promo-generator-en.png" width="210" alt="Generator" /><br /><sub><b>Generator</b></sub></td>
+    <td align="center"><img src="screenshots/promo-settings-en.png" width="210" alt="Private Sync" /><br /><sub><b>Preferences</b></sub></td>
   </tr>
 </table>
 
