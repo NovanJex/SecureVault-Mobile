@@ -31,6 +31,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.fragment.app.FragmentActivity
 import app.suoxia.vault.R
 import app.suoxia.vault.i18n.AppI18n
@@ -43,6 +45,11 @@ import kotlinx.coroutines.launch
 private const val MOBILE_REPO_URL = "https://github.com/NovanJex/SecureVault-Mobile"
 private const val MOBILE_ISSUES_URL = "https://github.com/NovanJex/SecureVault-Mobile/issues"
 private const val FEEDBACK_EMAIL = "NovanJex@gmail.com"
+
+private fun resolveAppVersion(ctx: android.content.Context): String = runCatching {
+    val pkgInfo = ctx.packageManager.getPackageInfo(ctx.packageName, 0)
+    pkgInfo.versionName?.trim()?.takeIf { it.isNotEmpty() }
+}.getOrNull() ?: "1.0.0"
 
 @Composable
 fun SettingsTabScreen(
@@ -412,7 +419,15 @@ fun SettingsTabScreen(
                     }
                 }
                 SvHairlineDivider(p)
-                SettingsNavRow(p, t("关于锁匣"), trailingValue = "v1.0.0", onClick = { showAbout = true })
+                val appVersion = remember(activity) { resolveAppVersion(activity) }
+                SettingsNavRow(
+                    p,
+                    t("关于锁匣"),
+                    trailingValue = "v$appVersion",
+                    showNewBadge = vm.latestReleaseVersion.isNotEmpty(),
+                    isDark = vm.isDark,
+                    onClick = { showAbout = true }
+                )
             }
         }
     }
@@ -556,11 +571,31 @@ fun SettingsTabScreen(
 }
 
 @Composable
+private fun NewBadgePill(isDark: Boolean) {
+    Surface(
+        shape = RoundedCornerShape(6.dp),
+        color = if (isDark) Color(0x2EEF4444) else Color(0xFFFEE2E2)
+    ) {
+        Text(
+            "NEW",
+            fontSize = 8.sp,
+            lineHeight = 10.sp,
+            letterSpacing = 0.3.sp,
+            fontWeight = FontWeight.Bold,
+            color = if (isDark) Color(0xFFFCA5A5) else Color(0xFFDC2626),
+            modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+        )
+    }
+}
+
+@Composable
 private fun SettingsNavRow(
     p: SvPalette,
     title: String,
     subtitle: String? = null,
     trailingValue: String? = null,
+    showNewBadge: Boolean = false,
+    isDark: Boolean = false,
     onClick: () -> Unit
 ) {
     Row(
@@ -577,7 +612,10 @@ private fun SettingsNavRow(
                 Text(subtitle, fontSize = 12.sp, color = p.fg.copy(alpha = 0.55f), modifier = Modifier.padding(top = 2.dp))
             }
         }
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            if (showNewBadge) {
+                NewBadgePill(isDark = isDark)
+            }
             if (!trailingValue.isNullOrEmpty()) {
                 Text(trailingValue, fontSize = 12.sp, color = p.fg.copy(alpha = 0.6f))
             }
@@ -864,9 +902,11 @@ fun AboutSheet(
     onDismiss: () -> Unit
 ) {
     val ctx = LocalContext.current
+    val appVersion = remember(ctx) { resolveAppVersion(ctx) }
     val scope = rememberCoroutineScope()
     var subPage by remember { mutableStateOf<String?>(null) }
     var externalLinkTarget by remember { mutableStateOf<Pair<String, String>?>(null) }
+    var updateAvailableTarget by remember { mutableStateOf<Pair<String, String>?>(null) }
     var checkingUpdate by remember { mutableStateOf(false) }
     var updateTrailing by remember { mutableStateOf("") }
 
@@ -928,14 +968,14 @@ fun AboutSheet(
                     ReadingCard(
                         p,
                         if (zh) "三、自主云同步与文件导入导出" else "3. Self-Hosted Sync & Backups",
-                        if (zh) "本应用默认完全离线运行。仅当你主动配置并开启 WebDAV 同步时，应用才会连接你本人指定的网盘或 NAS 服务器，且仅传输已加密的备份文件，云盘服务商无法读取其中的任何内容。本地备份的导入与导出均在设备本地完成。"
-                        else "The app runs completely offline by default. When you configure WebDAV, it connects only to your chosen server and transfers encrypted vault files only."
+                        if (zh) "本应用默认完全离线运行。仅当你主动配置并开启 WebDAV 同步时，应用才会连接你本人指定的网盘或 NAS 服务器，且仅传输已加密的备份文件，云盘服务商无法读取其中的任何内容。本地备份的导入与导出均在设备本地完成。此外，应用启动时会低频访问公开版本接口以检查更新，仅读取最新版本号，不上传任何个人或设备信息。"
+                        else "The app runs completely offline by default. When you configure WebDAV, it connects only to your chosen server and transfers encrypted vault files only. In addition, the app periodically checks a public release endpoint on launch to detect updates, reading only the latest version number without sending any personal or device data."
                     )
                     ReadingCard(
                         p,
                         if (zh) "四、系统权限使用说明" else "4. System Permissions",
-                        if (zh) "1. 相机权限：仅在你主动点击扫描二维码添加两步验证密钥时申请，不会在后台调用或保存任何画面。\n2. 面容 / 指纹识别：仅在你开启「应用锁」时由系统完成本地身份验证，应用无法获取你的生物特征信息。\n3. 网络权限：仅用于你主动配置的 WebDAV 同步与手动检查版本更新。"
-                        else "1. Camera: Used only when scanning 2FA QR codes.\n2. Face / Fingerprint: Local system authentication when App Lock is enabled.\n3. Network: Used only for your configured WebDAV sync and manual update checks.",
+                        if (zh) "1. 相机权限：仅在你主动点击扫描二维码添加两步验证密钥时申请，不会在后台调用或保存任何画面。\n2. 面容 / 指纹识别：仅在你开启「应用锁」时由系统完成本地身份验证，应用无法获取你的生物特征信息。\n3. 网络权限：仅用于你主动配置的 WebDAV 同步与版本更新检查。"
+                        else "1. Camera: Used only when scanning 2FA QR codes.\n2. Face / Fingerprint: Local system authentication when App Lock is enabled.\n3. Network: Used only for your configured WebDAV sync and version update checks.",
                         footnote = if (zh) "本应用不会申请定位、通讯录、短信、通话记录或后台常驻等无关权限。" else "No location, contacts, or unrelated permissions are requested."
                     )
                     ReadingCard(
@@ -1134,52 +1174,33 @@ fun AboutSheet(
                         SettingsNavRow(
                             p,
                             t("检查更新"),
-                            trailingValue = if (checkingUpdate) t("检查中...") else updateTrailing.ifEmpty { "v1.0.0" },
+                            trailingValue = if (checkingUpdate) t("检查中...")
+                            else if (vm.latestReleaseVersion.isNotEmpty()) vm.latestReleaseVersion
+                            else updateTrailing.ifEmpty { "v$appVersion" },
+                            showNewBadge = !checkingUpdate && vm.latestReleaseVersion.isNotEmpty(),
+                            isDark = vm.isDark,
                             onClick = {
+                                if (!checkingUpdate && vm.latestReleaseVersion.isNotEmpty()) {
+                                    updateAvailableTarget = vm.latestReleaseVersion to vm.latestReleaseUrl.ifEmpty { "$MOBILE_REPO_URL/releases" }
+                                    return@SettingsNavRow
+                                }
                                 if (checkingUpdate) return@SettingsNavRow
                                 checkingUpdate = true
                                 scope.launch {
-                                    val outcome = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                                        runCatching {
-                                            val conn = java.net.URL("https://api.github.com/repos/NovanJex/SecureVault-Mobile/releases/latest")
-                                                .openConnection() as java.net.HttpURLConnection
-                                            conn.requestMethod = "GET"
-                                            conn.connectTimeout = 10_000
-                                            conn.readTimeout = 10_000
-                                            conn.setRequestProperty("Accept", "application/vnd.github+json")
-                                            conn.setRequestProperty("User-Agent", "SecureVault-Mobile/1.0.0")
-                                            try {
-                                                val code = conn.responseCode
-                                                if (code == 404) return@runCatching Triple("UP_TO_DATE", "v1.0.0", "$MOBILE_REPO_URL/releases")
-                                                if (code !in 200..299) return@runCatching Triple("ERROR", "", "$MOBILE_REPO_URL/releases")
-                                                val body = conn.inputStream.bufferedReader().use { it.readText() }
-                                                val obj = org.json.JSONObject(body)
-                                                val tag = obj.optString("tag_name", "").trim()
-                                                val url = obj.optString("html_url", "$MOBILE_REPO_URL/releases").trim()
-                                                val rParts = tag.removePrefix("v").removePrefix("V").substringBefore("-").split(".").map { it.toIntOrNull() ?: 0 }
-                                                val lParts = listOf(1, 0, 0)
-                                                var newer = false
-                                                for (idx in 0 until maxOf(rParts.size, lParts.size)) {
-                                                    val rv = rParts.getOrElse(idx) { 0 }
-                                                    val lv = lParts.getOrElse(idx) { 0 }
-                                                    if (rv != lv) { newer = rv > lv; break }
-                                                }
-                                                Triple(if (newer && tag.isNotEmpty()) "UPDATE" else "UP_TO_DATE", tag, url)
-                                            } finally {
-                                                conn.disconnect()
-                                            }
-                                        }.getOrElse { Triple("ERROR", "", "$MOBILE_REPO_URL/releases") }
-                                    }
+                                    val outcome = vm.checkForUpdates(force = true)
                                     checkingUpdate = false
-                                    when (outcome.first) {
+                                    when (outcome?.first) {
                                         "UPDATE" -> {
-                                            updateTrailing = t("发现新版本")
-                                            externalLinkTarget = "${t("新版本")} ${outcome.second}" to outcome.third
+                                            val latestDisplay = vm.latestReleaseVersion.ifEmpty {
+                                                if (outcome.second.startsWith("v", ignoreCase = true)) outcome.second else "v${outcome.second}"
+                                            }
+                                            updateAvailableTarget = latestDisplay to outcome.third
                                         }
                                         "UP_TO_DATE" -> {
                                             updateTrailing = t("已是最新")
-                                            vm.showToast(t("当前已是最新版本 v1.0.0"))
+                                            vm.showToast(tf("当前已是最新版本 v%s", appVersion))
                                         }
+                                        null -> Unit
                                         else -> vm.showToast(t("检查更新失败，请检查网络连接"), true)
                                     }
                                 }
@@ -1193,7 +1214,7 @@ fun AboutSheet(
                         horizontalArrangement = Arrangement.Center,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text(t("版本 v1.0.0"), fontSize = 11.sp, color = p.fg.copy(alpha = 0.55f))
+                        Text(tf("版本 v%s", appVersion), fontSize = 11.sp, color = p.fg.copy(alpha = 0.55f))
                         Text("  ·  ", fontSize = 11.sp, color = p.fg.copy(alpha = 0.55f))
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
@@ -1204,6 +1225,125 @@ fun AboutSheet(
                         ) {
                             Icon(Icons.Outlined.Code, null, tint = p.fg.copy(alpha = 0.65f), modifier = Modifier.size(14.dp))
                             Text(t("开源地址"), fontSize = 11.sp, color = p.fg.copy(alpha = 0.65f))
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    updateAvailableTarget?.let { (latestVersion, url) ->
+        Dialog(
+            onDismissRequest = { updateAvailableTarget = null },
+            properties = DialogProperties(usePlatformDefaultWidth = false)
+        ) {
+            Surface(
+                modifier = Modifier.widthIn(max = 300.dp).fillMaxWidth(0.82f),
+                shape = RoundedCornerShape(22.dp),
+                color = p.card,
+                border = BorderStroke(1.dp, p.border),
+                shadowElevation = 18.dp
+            ) {
+                Column(
+                    modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 24.dp, bottom = 20.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(50.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(Brush.linearGradient(listOf(SvIndigo, SvViolet))),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            painterResource(R.drawable.ic_brand_shield_lock),
+                            contentDescription = null,
+                            tint = Color.White,
+                            modifier = Modifier.size(26.dp)
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(14.dp))
+                    Text(
+                        text = t("发现新版本"),
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = p.fg,
+                        textAlign = TextAlign.Center
+                    )
+                    Spacer(modifier = Modifier.height(12.dp))
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = p.sub,
+                        border = BorderStroke(0.8.dp, p.border)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = "v$appVersion",
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = p.fg.copy(alpha = 0.55f)
+                            )
+                            Text(
+                                text = "→",
+                                fontSize = 12.sp,
+                                color = p.fg.copy(alpha = 0.35f)
+                            )
+                            Text(
+                                text = latestVersion,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = p.brand
+                            )
+                            NewBadgePill(isDark = vm.isDark)
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(20.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = if (vm.isDark) Color(0xFF252F3F) else Color(0xFFF1F5F9),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(42.dp)
+                                .clickable { updateAvailableTarget = null }
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Text(
+                                    text = t("暂不更新"),
+                                    fontSize = 13.5.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = if (vm.isDark) Color(0xFFCBD5E1) else Color(0xFF475569)
+                                )
+                            }
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = p.brand,
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(42.dp)
+                                .clickable {
+                                    updateAvailableTarget = null
+                                    runCatching {
+                                        ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                                    }
+                                }
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Text(
+                                    text = t("前往下载"),
+                                    fontSize = 13.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = Color.White
+                                )
+                            }
                         }
                     }
                 }

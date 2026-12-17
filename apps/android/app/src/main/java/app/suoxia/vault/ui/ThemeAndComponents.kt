@@ -659,6 +659,7 @@ fun SvConfirmDialog(
     title: String,
     message: String,
     confirmText: String,
+    dismissText: String = t("取消"),
     isDestructive: Boolean = true,
     onDismiss: () -> Unit,
     onConfirm: () -> Unit
@@ -707,7 +708,7 @@ fun SvConfirmDialog(
                             .clickable { onDismiss() }
                     ) {
                         Box(contentAlignment = Alignment.Center) {
-                            Text(t("取消"), fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = p.fg)
+                            Text(dismissText, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = p.fg)
                         }
                     }
                     Surface(

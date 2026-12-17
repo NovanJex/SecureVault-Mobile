@@ -3,7 +3,8 @@ import { ToastHud, ToastLevel } from '../components/ToastHud';
 import { fileIo } from '@kit.CoreFileKit';
 import { RustCoreBridge } from '../bridge/RustCoreBridge';
 import { t, tf } from '../i18n/AppI18n';
-import { SecurityService } from '../services/SecurityService';
+import { SecurityService, UpdateCheckResult } from '../services/SecurityService';
+import { MOBILE_RELEASES_API_URL, MOBILE_REPO_URL } from '../components/UiTheme';
 import {
   ALL_FOLDER_FILTER,
   AppScreen,
@@ -53,6 +54,9 @@ interface LocalMeta {
   webdavSnapshot?: WebDavSnapshot;
   cachedKeyB64: string;
   wrappedKeyB64?: string;
+  lastUpdateCheckAt?: number;
+  latestReleaseVersion?: string;
+  latestReleaseUrl?: string;
 }
 
 interface DecryptAttempt {
@@ -172,6 +176,10 @@ export class VaultStore {
   @Trace theme: ThemeMode = 'light';
   @Trace themePreference: ThemePreference = 'system';
   @Trace navStyle: 'classic' | 'floating' = 'classic';
+  @Trace latestReleaseVersion: string = '';
+  @Trace latestReleaseUrl: string = '';
+  private lastUpdateCheckAt: number = 0;
+  private updateCheckInFlight: boolean = false;
   private systemIsDark: boolean = false;
 
   // WebDAV reactive state
@@ -247,6 +255,16 @@ export class VaultStore {
     }
     this.applyResolvedTheme();
     this.navStyle = meta.navStyle === 'floating' ? 'floating' : 'classic';
+    this.lastUpdateCheckAt = typeof meta.lastUpdateCheckAt === 'number' ? meta.lastUpdateCheckAt : 0;
+    const cachedVer = typeof meta.latestReleaseVersion === 'string' ? meta.latestReleaseVersion.trim() : '';
+    const cachedUrl = typeof meta.latestReleaseUrl === 'string' ? meta.latestReleaseUrl.trim() : '';
+    if (cachedVer.length > 0 && SecurityService.isVersionNewer(cachedVer, SecurityService.getAppVersion())) {
+      this.latestReleaseVersion = cachedVer;
+      this.latestReleaseUrl = cachedUrl.length > 0 ? cachedUrl : `${MOBILE_REPO_URL}/releases`;
+    } else {
+      this.latestReleaseVersion = '';
+      this.latestReleaseUrl = '';
+    }
     this.webdavConfigured = meta.webdavConfigured;
     this.webdavAutoSync = meta.webdavAutoSync ?? true;
     this.webdavLastSync = meta.webdavLastSync ?? '';
@@ -345,6 +363,43 @@ export class VaultStore {
     }
   }
 
+  async checkForUpdates(force: boolean = false): Promise<UpdateCheckResult | null> {
+    if (this.updateCheckInFlight) {
+      return null;
+    }
+    const now = Date.now();
+    const cooldownMs = 24 * 60 * 60 * 1000;
+    if (!force && this.lastUpdateCheckAt > 0 && now - this.lastUpdateCheckAt < cooldownMs) {
+      return null;
+    }
+    this.updateCheckInFlight = true;
+    try {
+      const currentVersion = SecurityService.getAppVersion();
+      const res = await SecurityService.checkLatestRelease(
+        currentVersion,
+        MOBILE_RELEASES_API_URL,
+        `${MOBILE_REPO_URL}/releases`
+      );
+      if (res.status === 'update_available') {
+        const displayVer = res.latestVersion.startsWith('v') || res.latestVersion.startsWith('V')
+          ? res.latestVersion
+          : `v${res.latestVersion}`;
+        this.latestReleaseVersion = displayVer;
+        this.latestReleaseUrl = res.releaseUrl;
+        this.lastUpdateCheckAt = Date.now();
+        this.saveMeta();
+      } else if (res.status === 'up_to_date') {
+        this.latestReleaseVersion = '';
+        this.latestReleaseUrl = '';
+        this.lastUpdateCheckAt = Date.now();
+        this.saveMeta();
+      }
+      return res;
+    } finally {
+      this.updateCheckInFlight = false;
+    }
+  }
+
   saveMeta(): void {
     if (this.dataDir.length === 0) {
       return;
@@ -374,6 +429,9 @@ export class VaultStore {
       webdavSnapshot: this.webdavSnapshot,
       cachedKeyB64: '',
       wrappedKeyB64: this.wrappedKeyB64,
+      lastUpdateCheckAt: this.lastUpdateCheckAt,
+      latestReleaseVersion: this.latestReleaseVersion,
+      latestReleaseUrl: this.latestReleaseUrl,
     };
     const tmpPath = `${this.metaPath()}.tmp`;
     const file = fileIo.openSync(

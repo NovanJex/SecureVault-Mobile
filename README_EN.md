@@ -5,7 +5,7 @@
 <h1 align="center">SecureVault Mobile (锁匣)</h1>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-1.0.1-4F46E5.svg" alt="version" />
+  <img src="https://img.shields.io/badge/version-1.0.2-4F46E5.svg" alt="version" />
   <img src="https://img.shields.io/badge/HarmonyOS%20NEXT-ArkUI-0A59F7" alt="HarmonyOS NEXT" />
   <img src="https://img.shields.io/badge/Android-Jetpack%20Compose-3DDC84?logo=android&logoColor=white" alt="Android" />
   <img src="https://img.shields.io/badge/iOS-SwiftUI-000000?logo=apple" alt="iOS" />

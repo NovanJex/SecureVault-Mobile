@@ -93,7 +93,6 @@ export function getPalette(theme: ThemeMode): ThemePalette {
   return theme === 'dark' ? DARK_PALETTE : LIGHT_PALETTE;
 }
 
-export const APP_VERSION: string = '1.0.0';
 export const MOBILE_REPO_URL: string = 'https://github.com/NovanJex/SecureVault-Mobile';
 export const MOBILE_ISSUES_URL: string = 'https://github.com/NovanJex/SecureVault-Mobile/issues';
 export const MOBILE_RELEASES_API_URL: string = 'https://api.github.com/repos/NovanJex/SecureVault-Mobile/releases/latest';

@@ -228,6 +228,9 @@ struct MainTabView: View {
             }
             .ignoresSafeArea(.keyboard, edges: .bottom)
             .tint(AppTheme.brand)
+            .task {
+                _ = await store.checkForUpdates(force: false)
+            }
         } else {
             TabView(selection: $store.activeTab) {
                 VaultListView(store: store)
@@ -252,9 +255,13 @@ struct MainTabView: View {
                     .tabItem {
                         Label(HomeTab.settings.label, systemImage: store.activeTab == .settings ? "gearshape.fill" : "gearshape")
                     }
+                    .badge(store.latestReleaseVersion.isEmpty ? nil : "NEW")
                     .tag(HomeTab.settings)
             }
             .tint(AppTheme.brand)
+            .task {
+                _ = await store.checkForUpdates(force: false)
+            }
         }
     }
 
@@ -329,7 +336,15 @@ struct MainTabView: View {
             store.activeTab = tab
         } label: {
             VStack(spacing: 2) {
-                floatingTabIcon(name: selected ? activeIcon : icon, selected: selected)
+                ZStack(alignment: .topTrailing) {
+                    floatingTabIcon(name: selected ? activeIcon : icon, selected: selected)
+                    if tab == .settings && !store.latestReleaseVersion.isEmpty {
+                        Circle()
+                            .fill(Color(red: 239 / 255, green: 68 / 255, blue: 68 / 255))
+                            .frame(width: 6, height: 6)
+                            .offset(x: 3, y: -1)
+                    }
+                }
                 Text(tab.label)
                     .font(.system(size: 10.5, weight: selected ? .medium : .regular))
                     .foregroundColor(selected ? AppTheme.brand : .primary.opacity(0.55))

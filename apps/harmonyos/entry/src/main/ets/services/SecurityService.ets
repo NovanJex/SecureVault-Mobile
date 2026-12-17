@@ -5,7 +5,7 @@ import { cryptoFramework } from '@kit.CryptoArchitectureKit';
 import { http } from '@kit.NetworkKit';
 import { util } from '@kit.ArkTS';
 import { scanBarcode, scanCore } from '@kit.ScanKit';
-import { common, Want } from '@kit.AbilityKit';
+import { bundleManager, common, Want } from '@kit.AbilityKit';
 import { display, window } from '@kit.ArkUI';
 import { pasteboard } from '@kit.BasicServicesKit';
 import { fileIo, picker } from '@kit.CoreFileKit';
@@ -161,6 +161,29 @@ export class SecurityService {
     } catch (_) {
       return false;
     }
+  }
+
+  private static cachedAppVersion: string = '';
+
+  static isVersionNewer(remoteRaw: string, localRaw: string): boolean {
+    return compareSemver(remoteRaw, localRaw) > 0;
+  }
+
+  static getAppVersion(): string {
+    if (SecurityService.cachedAppVersion.length > 0) {
+      return SecurityService.cachedAppVersion;
+    }
+    try {
+      const info = bundleManager.getBundleInfoForSelfSync(bundleManager.BundleFlag.GET_BUNDLE_INFO_DEFAULT);
+      const ver = (info.versionName ?? '').trim();
+      if (ver.length > 0) {
+        SecurityService.cachedAppVersion = ver;
+        return ver;
+      }
+    } catch (_) {
+      // Fallback below if bundle info is unavailable
+    }
+    return '1.0.0';
   }
 
   static async checkLatestRelease(

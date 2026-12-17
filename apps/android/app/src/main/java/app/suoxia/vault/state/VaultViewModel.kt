@@ -61,7 +61,86 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
     var isDark by mutableStateOf(false)
     var themePref by mutableStateOf("system")
     var navStyle by mutableStateOf("classic")
+    var latestReleaseVersion by mutableStateOf("")
+    var latestReleaseUrl by mutableStateOf("")
+    private var lastUpdateCheckAt: Long = 0L
+    private var updateCheckInFlight: Boolean = false
     private var systemDark: Boolean = false
+
+    fun currentAppVersion(): String = runCatching {
+        appCtx.packageManager.getPackageInfo(appCtx.packageName, 0).versionName?.trim()?.takeIf { it.isNotEmpty() }
+    }.getOrNull() ?: "1.0.0"
+
+    private fun isRemoteVersionNewer(remoteRaw: String, localRaw: String): Boolean {
+        val rParts = remoteRaw.trim().removePrefix("v").removePrefix("V").substringBefore("-").split(".").map { it.toIntOrNull() ?: 0 }
+        val lParts = localRaw.trim().removePrefix("v").removePrefix("V").substringBefore("-").split(".").map { it.toIntOrNull() ?: 0 }
+        for (idx in 0 until maxOf(rParts.size, lParts.size)) {
+            val rv = rParts.getOrElse(idx) { 0 }
+            val lv = lParts.getOrElse(idx) { 0 }
+            if (rv != lv) return rv > lv
+        }
+        return false
+    }
+
+    suspend fun checkForUpdates(force: Boolean = false): Triple<String, String, String>? {
+        if (updateCheckInFlight) return null
+        val now = System.currentTimeMillis()
+        val cooldownMs = 24L * 60L * 60L * 1000L
+        if (!force && lastUpdateCheckAt > 0L && now - lastUpdateCheckAt < cooldownMs) {
+            return null
+        }
+        updateCheckInFlight = true
+        val appVersion = currentAppVersion()
+        val fallbackUrl = "https://github.com/NovanJex/SecureVault-Mobile/releases"
+        return try {
+            val outcome = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                runCatching {
+                    val conn = java.net.URL("https://api.github.com/repos/NovanJex/SecureVault-Mobile/releases/latest")
+                        .openConnection() as java.net.HttpURLConnection
+                    conn.requestMethod = "GET"
+                    conn.connectTimeout = 10_000
+                    conn.readTimeout = 10_000
+                    conn.setRequestProperty("Accept", "application/vnd.github+json")
+                    conn.setRequestProperty("User-Agent", "SecureVault-Mobile/$appVersion")
+                    try {
+                        val code = conn.responseCode
+                        if (code == 404) return@runCatching Triple("UP_TO_DATE", "v$appVersion", fallbackUrl)
+                        if (code !in 200..299) return@runCatching Triple("ERROR", "", fallbackUrl)
+                        val body = conn.inputStream.bufferedReader().use { it.readText() }
+                        val obj = org.json.JSONObject(body)
+                        val tag = obj.optString("tag_name", "").trim()
+                        val url = obj.optString("html_url", fallbackUrl).trim().ifEmpty { fallbackUrl }
+                        val newer = tag.isNotEmpty() && isRemoteVersionNewer(tag, appVersion)
+                        Triple(if (newer) "UPDATE" else "UP_TO_DATE", tag, url)
+                    } finally {
+                        conn.disconnect()
+                    }
+                }.getOrElse { Triple("ERROR", "", fallbackUrl) }
+            }
+            when (outcome.first) {
+                "UPDATE" -> {
+                    val displayVer = if (outcome.second.startsWith("v", ignoreCase = true)) {
+                        outcome.second
+                    } else {
+                        "v${outcome.second}"
+                    }
+                    latestReleaseVersion = displayVer
+                    latestReleaseUrl = outcome.third
+                    lastUpdateCheckAt = System.currentTimeMillis()
+                    saveMeta()
+                }
+                "UP_TO_DATE" -> {
+                    latestReleaseVersion = ""
+                    latestReleaseUrl = ""
+                    lastUpdateCheckAt = System.currentTimeMillis()
+                    saveMeta()
+                }
+            }
+            outcome
+        } finally {
+            updateCheckInFlight = false
+        }
+    }
 
     fun updateSystemDark(dark: Boolean) {
         systemDark = dark
@@ -161,6 +240,16 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
             }
             applyResolvedTheme()
             navStyle = if (meta.optString("navStyle", "classic") == "floating") "floating" else "classic"
+            lastUpdateCheckAt = meta.optLong("lastUpdateCheckAt", 0L)
+            val cachedVer = meta.optString("latestReleaseVersion", "").trim()
+            val cachedUrl = meta.optString("latestReleaseUrl", "").trim()
+            if (cachedVer.isNotEmpty() && isRemoteVersionNewer(cachedVer, currentAppVersion())) {
+                latestReleaseVersion = cachedVer
+                latestReleaseUrl = cachedUrl.ifEmpty { "https://github.com/NovanJex/SecureVault-Mobile/releases" }
+            } else {
+                latestReleaseVersion = ""
+                latestReleaseUrl = ""
+            }
             webdavAutoSync = meta.optBoolean("webdavAutoSync", true)
             webdavLastSync = meta.optString("webdavLastSync", "")
             localDirty = meta.optBoolean("localDirty", false)
@@ -256,6 +345,9 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
             put("isDark", isDark)
             put("themePref", themePref)
             put("navStyle", navStyle)
+            put("lastUpdateCheckAt", lastUpdateCheckAt)
+            put("latestReleaseVersion", latestReleaseVersion)
+            put("latestReleaseUrl", latestReleaseUrl)
             put("webdavConfigured", webdavConfigured)
             put("webdavAutoSync", webdavAutoSync)
             put("webdavLastSync", webdavLastSync)

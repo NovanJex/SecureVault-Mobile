@@ -1,19 +1,147 @@
+import { common } from '@kit.AbilityKit';
+import { ComponentContent } from '@kit.ArkUI';
 import { isZhLocale, t, tf } from '../i18n/AppI18n';
 import { ExternalLinkRequest } from '../models/VaultModels';
 import { SecurityService } from '../services/SecurityService';
 import { vaultStore } from '../state/VaultStore';
 import {
-  APP_VERSION,
   FEEDBACK_EMAIL,
   getPalette,
   MOBILE_ISSUES_URL,
-  MOBILE_RELEASES_API_URL,
   sheetScrollMaxHeight,
   MOBILE_REPO_URL,
   ThemePalette
 } from './UiTheme';
 
 export type AboutSubPage = 'main' | 'privacy' | 'security' | 'license' | 'contact';
+
+class UpdateDialogParams {
+  currentVersion: string;
+  latestVersion: string;
+  isDark: boolean;
+  palette: ThemePalette;
+  onDismiss: () => void;
+  onDownload: () => void;
+
+  constructor(
+    currentVersion: string,
+    latestVersion: string,
+    isDark: boolean,
+    palette: ThemePalette,
+    onDismiss: () => void,
+    onDownload: () => void
+  ) {
+    this.currentVersion = currentVersion;
+    this.latestVersion = latestVersion;
+    this.isDark = isDark;
+    this.palette = palette;
+    this.onDismiss = onDismiss;
+    this.onDownload = onDownload;
+  }
+}
+
+@Builder
+function updateDialogBuilder(params: UpdateDialogParams) {
+  Column() {
+    Stack() {
+      Image($r('app.media.brand_shield_lock_white'))
+        .width(26)
+        .height(26)
+        .objectFit(ImageFit.Contain)
+    }
+    .width(50)
+    .height(50)
+    .borderRadius(14)
+    .linearGradient({
+      angle: 135,
+      colors: [['#4F46E5', 0.0], ['#7C3AED', 1.0]],
+    })
+    .shadow({
+      radius: 12,
+      color: '#384F46E5',
+      offsetX: 0,
+      offsetY: 4,
+    })
+
+    Text(t('发现新版本'))
+      .fontSize(16)
+      .fontWeight(FontWeight.Bold)
+      .fontColor(params.palette.fgMain)
+      .margin({ top: 14 })
+
+    Row({ space: 8 }) {
+      Text(`v${params.currentVersion}`)
+        .fontSize(12.5)
+        .fontWeight(FontWeight.Medium)
+        .fontColor(params.palette.fgMain)
+        .opacity(0.55)
+      Text('→')
+        .fontSize(12)
+        .fontColor(params.palette.fgMain)
+        .opacity(0.35)
+      Text(params.latestVersion)
+        .fontSize(13)
+        .fontWeight(FontWeight.Bold)
+        .fontColor(params.palette.brand)
+      Text('NEW')
+        .fontSize(8)
+        .lineHeight(10)
+        .letterSpacing(0.3)
+        .fontWeight(FontWeight.Bold)
+        .fontColor(params.isDark ? '#FCA5A5' : '#DC2626')
+        .padding({ left: 5, right: 5, top: 1.5, bottom: 1.5 })
+        .borderRadius(6)
+        .backgroundColor(params.isDark ? '#2EEF4444' : '#FEE2E2')
+    }
+    .padding({ left: 14, right: 14, top: 8, bottom: 8 })
+    .borderRadius(12)
+    .backgroundColor(params.palette.bgSub)
+    .border({ width: 0.8, color: params.palette.border })
+    .alignItems(VerticalAlign.Center)
+    .margin({ top: 12, bottom: 20 })
+
+    Row({ space: 10 }) {
+      Button(t('暂不更新'))
+        .type(ButtonType.Normal)
+        .layoutWeight(1)
+        .height(42)
+        .borderRadius(12)
+        .fontSize(13.5)
+        .fontWeight(FontWeight.Medium)
+        .fontColor(params.isDark ? '#CBD5E1' : '#475569')
+        .backgroundColor(params.isDark ? '#252F3F' : '#F1F5F9')
+        .onClick(() => {
+          params.onDismiss();
+        })
+
+      Button(t('前往下载'))
+        .type(ButtonType.Normal)
+        .layoutWeight(1)
+        .height(42)
+        .borderRadius(12)
+        .fontSize(13.5)
+        .fontWeight(FontWeight.Medium)
+        .fontColor('#FFFFFF')
+        .backgroundColor(params.palette.brand)
+        .onClick(() => {
+          params.onDownload();
+        })
+    }
+    .width('100%')
+  }
+  .width('82%')
+  .constraintSize({ maxWidth: 300 })
+  .padding({ left: 20, right: 20, top: 24, bottom: 20 })
+  .borderRadius(22)
+  .backgroundColor(params.palette.bgCard)
+  .border({ width: 1, color: params.palette.border })
+  .shadow({
+    radius: 28,
+    color: params.isDark ? '#66000000' : '#240F172A',
+    offsetX: 0,
+    offsetY: 10,
+  })
+}
 
 @ComponentV2
 export struct AboutSheet {
@@ -24,27 +152,90 @@ export struct AboutSheet {
   @Local checkingUpdate: boolean = false;
   @Local updateTrailing: string = '';
   private scroller: Scroller = new Scroller();
+  private updateDialogNode: ComponentContent<UpdateDialogParams> | null = null;
+
+  aboutToDisappear(): void {
+    this.closeUpdateDialog();
+  }
+
+  private closeUpdateDialog(): void {
+    const node = this.updateDialogNode;
+    this.updateDialogNode = null;
+    if (node) {
+      this.getUIContext().getPromptAction().closeCustomDialog(node).catch(() => {});
+    }
+  }
+
+  private showUpdateDialog(currentVersion: string, latestDisplay: string, releaseUrl: string): void {
+    if (vaultStore.screen !== 'home') {
+      return;
+    }
+    this.closeUpdateDialog();
+    const uiCtx = this.getUIContext();
+    const params = new UpdateDialogParams(
+      currentVersion,
+      latestDisplay,
+      vaultStore.theme === 'dark',
+      this.p(),
+      () => {
+        this.closeUpdateDialog();
+      },
+      () => {
+        this.closeUpdateDialog();
+        const ctx = getContext(this) as common.UIAbilityContext;
+        SecurityService.openExternalUrl(ctx, releaseUrl);
+        vaultStore.showToast(t('已在浏览器打开'));
+      }
+    );
+    const node = new ComponentContent(uiCtx, wrapBuilder(updateDialogBuilder), params);
+    this.updateDialogNode = node;
+    uiCtx.getPromptAction().openCustomDialog(node, {
+      isModal: true,
+      autoCancel: true,
+      alignment: DialogAlignment.Center,
+      maskColor: '#66000000',
+      onWillDismiss: (action: DismissDialogAction) => {
+        this.updateDialogNode = null;
+        action.dismiss();
+      },
+      transition: TransitionEffect.OPACITY.animation({ duration: 180 })
+        .combine(TransitionEffect.scale({ x: 0.94, y: 0.94 })),
+    }).catch(() => {
+      if (this.updateDialogNode === node) {
+        this.updateDialogNode = null;
+      }
+    });
+  }
 
   private async runCheckUpdate(): Promise<void> {
+    const currentVersion = SecurityService.getAppVersion();
+    if (vaultStore.latestReleaseVersion.length > 0 && !this.checkingUpdate) {
+      this.showUpdateDialog(
+        currentVersion,
+        vaultStore.latestReleaseVersion,
+        vaultStore.latestReleaseUrl.length > 0 ? vaultStore.latestReleaseUrl : `${MOBILE_REPO_URL}/releases`
+      );
+      return;
+    }
     if (this.checkingUpdate) {
       return;
     }
     this.checkingUpdate = true;
     try {
-      const res = await SecurityService.checkLatestRelease(
-        APP_VERSION,
-        MOBILE_RELEASES_API_URL,
-        `${MOBILE_REPO_URL}/releases`
-      );
+      const res = await vaultStore.checkForUpdates(true);
+      if (!res) {
+        return;
+      }
       if (res.status === 'update_available') {
-        this.updateTrailing = t('发现新版本');
-        this.onOpenExternalLink({
-          title: tf('新版本 {v}', 'New Version {v}', { 'v': res.latestVersion }),
-          url: res.releaseUrl,
-        });
+        const latestDisplay = vaultStore.latestReleaseVersion.length > 0
+          ? vaultStore.latestReleaseVersion
+          : (res.latestVersion.startsWith('v') || res.latestVersion.startsWith('V') ? res.latestVersion : `v${res.latestVersion}`);
+        this.showUpdateDialog(currentVersion, latestDisplay, res.releaseUrl);
       } else if (res.status === 'up_to_date') {
         this.updateTrailing = t('已是最新');
-        vaultStore.showToast(t('当前已是最新版本 v1.0.0'));
+        vaultStore.showToast(
+          tf('当前已是最新版本 v{v}', 'You are on the latest version v{v}', { 'v': currentVersion })
+        );
       } else {
         vaultStore.showToast(t('检查更新失败，请检查网络连接'), true);
       }
@@ -246,13 +437,48 @@ export struct AboutSheet {
           this.navigateTo('contact');
         })
         Divider().strokeWidth(0.5).color(this.p().divider).margin({ left: 16 })
-        this.AboutRow(
-          t('检查更新'),
-          this.checkingUpdate ? t('检查中...') : (this.updateTrailing.length > 0 ? this.updateTrailing : `v${APP_VERSION}`),
-          () => {
-            this.runCheckUpdate();
+        Row() {
+          Text(t('检查更新'))
+            .fontSize(14)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.p().fgMain)
+            .layoutWeight(1)
+          Row({ space: 6 }) {
+            if (!this.checkingUpdate && vaultStore.latestReleaseVersion.length > 0) {
+              Text('NEW')
+                .fontSize(8)
+                .lineHeight(10)
+                .letterSpacing(0.3)
+                .fontWeight(FontWeight.Bold)
+                .fontColor(vaultStore.theme === 'dark' ? '#FCA5A5' : '#DC2626')
+                .padding({ left: 5, right: 5, top: 1.5, bottom: 1.5 })
+                .borderRadius(6)
+                .backgroundColor(vaultStore.theme === 'dark' ? '#2EEF4444' : '#FEE2E2')
+            }
+            Text(
+              this.checkingUpdate
+                ? t('检查中...')
+                : (vaultStore.latestReleaseVersion.length > 0
+                  ? vaultStore.latestReleaseVersion
+                  : (this.updateTrailing.length > 0 ? this.updateTrailing : `v${SecurityService.getAppVersion()}`))
+            )
+              .fontSize(12)
+              .fontColor(this.p().fgMain)
+              .opacity(0.55)
+            Text('›').fontSize(18).fontColor(this.p().fgMain).opacity(0.4)
           }
-        )
+          .alignItems(VerticalAlign.Center)
+        }
+        .width('100%')
+        .height(48)
+        .padding({ left: 16, right: 16 })
+        .stateStyles({
+          normal: { .backgroundColor(Color.Transparent) },
+          pressed: { .backgroundColor(this.p().bgSub) },
+        })
+        .onClick(() => {
+          this.runCheckUpdate();
+        })
       }
       .width('100%')
       .borderRadius(16)
@@ -262,7 +488,8 @@ export struct AboutSheet {
 
       // Footer
       Row({ space: 8 }) {
-        Text(t('版本 v1.0.0')).fontSize(11).fontColor(this.p().fgMain).opacity(0.55)
+        Text(tf('版本 v{v}', 'Version v{v}', { 'v': SecurityService.getAppVersion() }))
+          .fontSize(11).fontColor(this.p().fgMain).opacity(0.55)
         Text('·').fontSize(11).fontColor(this.p().fgMain).opacity(0.45)
         Text(t('开源地址'))
           .fontSize(11)
@@ -342,15 +569,15 @@ export struct AboutSheet {
       this.SectionCard(
         isZhLocale() ? '三、自主云同步与文件导入导出' : '3. Self-Hosted Sync & Import/Export',
         isZhLocale()
-          ? '本应用默认完全离线运行。仅当你主动配置并开启 WebDAV 同步时，应用才会连接你本人指定的网盘或 NAS 服务器，且仅传输已加密的备份文件，云盘服务商无法读取其中的任何内容。本地备份的导入与导出均在设备本地完成。'
-          : 'The app works completely offline by default. Only when you configure WebDAV sync does it connect to your chosen cloud or NAS, transferring only encrypted backup files. Local import and export run entirely on device.'
+          ? '本应用默认完全离线运行。仅当你主动配置并开启 WebDAV 同步时，应用才会连接你本人指定的网盘或 NAS 服务器，且仅传输已加密的备份文件，云盘服务商无法读取其中的任何内容。本地备份的导入与导出均在设备本地完成。此外，应用启动时会低频访问公开版本接口以检查更新，仅读取最新版本号，不上传任何个人或设备信息。'
+          : 'The app works completely offline by default. Only when you configure WebDAV sync does it connect to your chosen cloud or NAS, transferring only encrypted backup files. Local import and export run entirely on device. In addition, the app periodically checks a public release endpoint on launch to detect updates, reading only the latest version number without sending any personal or device data.'
       )
 
       this.SectionCard(
         isZhLocale() ? '四、系统权限使用说明' : '4. System Permissions',
         isZhLocale()
-          ? '1. 系统扫码服务：仅在你主动点击扫描二维码添加两步验证密钥时调起系统托管扫码界面，应用本身不申请相机权限，亦不会访问或保存任何画面。\n2. 面容 / 指纹识别：仅在你开启「应用锁」时由系统完成本地身份验证，应用无法获取你的生物特征信息。\n3. 网络权限：仅用于你主动配置的 WebDAV 同步与手动检查版本更新。\n\n本应用不会申请相机、定位、通讯录、短信、通话记录或后台常驻等无关权限。'
-          : '1. System QR Scanner: Invokes the OS-managed scanner only when you tap to scan a 2FA QR code; the app itself requests no camera permission and never accesses camera frames.\n2. Face / Fingerprint: Used only by the OS when App Lock is enabled; biometric data is never accessible to the app.\n3. Network: Used only for your configured WebDAV sync and manual update checks.\n\nNo camera, location, contacts, SMS, call log, or background tracking permissions are requested.'
+          ? '1. 系统扫码服务：仅在你主动点击扫描二维码添加两步验证密钥时调起系统托管扫码界面，应用本身不申请相机权限，亦不会访问或保存任何画面。\n2. 面容 / 指纹识别：仅在你开启「应用锁」时由系统完成本地身份验证，应用无法获取你的生物特征信息。\n3. 网络权限：仅用于你主动配置的 WebDAV 同步与版本更新检查。\n\n本应用不会申请相机、定位、通讯录、短信、通话记录或后台常驻等无关权限。'
+          : '1. System QR Scanner: Invokes the OS-managed scanner only when you tap to scan a 2FA QR code; the app itself requests no camera permission and never accesses camera frames.\n2. Face / Fingerprint: Used only by the OS when App Lock is enabled; biometric data is never accessible to the app.\n3. Network: Used only for your configured WebDAV sync and version update checks.\n\nNo camera, location, contacts, SMS, call log, or background tracking permissions are requested.'
       )
 
       this.SectionCard(

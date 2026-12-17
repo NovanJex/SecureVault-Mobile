@@ -437,6 +437,10 @@ fun HomeShell(
         }
     }
 
+    LaunchedEffect(Unit) {
+        vm.checkForUpdates(force = false)
+    }
+
     Box(modifier = Modifier.fillMaxSize()) {
         if (vm.navStyle == "floating") {
             Box(modifier = Modifier.fillMaxSize().background(p.bg)) {
@@ -492,6 +496,7 @@ fun HomeShell(
                                 p = p,
                                 tab = tab,
                                 selected = vm.activeTab == tab,
+                                showDot = tab == HomeTab.SETTINGS && vm.latestReleaseVersion.isNotEmpty(),
                                 onClick = { vm.activeTab = tab }
                             )
                         }
@@ -521,6 +526,7 @@ fun HomeShell(
                                 p = p,
                                 tab = tab,
                                 selected = vm.activeTab == tab,
+                                showDot = tab == HomeTab.SETTINGS && vm.latestReleaseVersion.isNotEmpty(),
                                 onClick = { vm.activeTab = tab }
                             )
                         }
@@ -633,6 +639,7 @@ private fun RowScope.SvNavTabItem(
     p: SvPalette,
     tab: HomeTab,
     selected: Boolean,
+    showDot: Boolean = false,
     onClick: () -> Unit
 ) {
     val icon = when (tab) {
@@ -653,12 +660,24 @@ private fun RowScope.SvNavTabItem(
                 onClick = onClick
             )
     ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = t(tab.label),
-            tint = if (selected) p.brand else p.fg.copy(alpha = 0.48f),
-            modifier = Modifier.size(20.dp)
-        )
+        Box {
+            Icon(
+                imageVector = icon,
+                contentDescription = t(tab.label),
+                tint = if (selected) p.brand else p.fg.copy(alpha = 0.48f),
+                modifier = Modifier.size(20.dp)
+            )
+            if (showDot) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .offset(x = 3.dp, y = (-1).dp)
+                        .size(6.dp)
+                        .clip(androidx.compose.foundation.shape.CircleShape)
+                        .background(Color(0xFFEF4444))
+                )
+            }
+        }
         Spacer(modifier = Modifier.height(2.dp))
         Text(
             text = t(tab.label),

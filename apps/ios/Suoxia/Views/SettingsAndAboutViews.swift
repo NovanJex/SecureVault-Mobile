@@ -2,6 +2,35 @@ import LocalAuthentication
 import SwiftUI
 import UniformTypeIdentifiers
 
+private func resolveAppVersion() -> String {
+    let raw = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String)?
+        .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    return raw.isEmpty ? "1.0.0" : raw
+}
+
+private struct SoftNewBadge: View {
+    let isDark: Bool
+
+    var body: some View {
+        Text("NEW")
+            .font(.system(size: 8, weight: .bold))
+            .tracking(0.3)
+            .foregroundColor(
+                isDark
+                    ? Color(red: 252 / 255, green: 165 / 255, blue: 165 / 255)
+                    : Color(red: 220 / 255, green: 38 / 255, blue: 38 / 255)
+            )
+            .padding(.horizontal, 5)
+            .padding(.vertical, 1.5)
+            .background(
+                isDark
+                    ? Color(red: 239 / 255, green: 68 / 255, blue: 68 / 255).opacity(0.18)
+                    : Color(red: 254 / 255, green: 226 / 255, blue: 226 / 255)
+            )
+            .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+    }
+}
+
 private enum ActivePrefSheet: Identifiable {
     case changePwd, gestureSetup, verifyBio(String), webdav, importFlow, kdbxExportPwd, about
 
@@ -382,7 +411,11 @@ struct PreferencesView: View {
 
                         InsetDivider(isDark: store.isDark)
 
-                        navRow(title: t("关于锁匣"), trailingText: "v1.0.0") {
+                        navRow(
+                            title: t("关于锁匣"),
+                            trailingText: "v\(resolveAppVersion())",
+                            showNewBadge: !store.latestReleaseVersion.isEmpty
+                        ) {
                             activeSheet = .about
                         }
                     }
@@ -530,14 +563,17 @@ struct PreferencesView: View {
         }
     }
 
-    private func navRow(title: String, trailingText: String? = nil, action: @escaping () -> Void) -> some View {
+    private func navRow(title: String, trailingText: String? = nil, showNewBadge: Bool = false, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             HStack {
                 Text(title)
                     .font(.system(size: 14, weight: .medium))
                     .foregroundColor(.primary)
                 Spacer()
-                HStack(spacing: 4) {
+                HStack(spacing: 6) {
+                    if showNewBadge {
+                        SoftNewBadge(isDark: store.isDark)
+                    }
                     if let trailingText {
                         Text(trailingText)
                             .font(.system(size: 12))
@@ -760,55 +796,36 @@ struct AboutSheet: View {
 
     @State private var page: AboutSubpage = .root
     @State private var externalLinkTarget: (title: String, url: String)? = nil
+    @State private var updateAvailableTarget: (version: String, url: String)? = nil
     @State private var checkingUpdate = false
     @State private var updateTrailing = ""
 
+    private var appVersion: String { resolveAppVersion() }
+
     private func runCheckUpdate() {
+        let currentVersion = appVersion
+        if !checkingUpdate && !store.latestReleaseVersion.isEmpty {
+            let targetUrl = store.latestReleaseUrl.isEmpty ? "\(repoUrl)/releases" : store.latestReleaseUrl
+            updateAvailableTarget = (version: store.latestReleaseVersion, url: targetUrl)
+            return
+        }
         guard !checkingUpdate else { return }
         checkingUpdate = true
         Task {
             defer { checkingUpdate = false }
-            guard let url = URL(string: "https://api.github.com/repos/NovanJex/SecureVault-Mobile/releases/latest") else {
-                store.showToast(t("检查更新失败，请检查网络连接"), warn: true)
-                return
-            }
-            var req = URLRequest(url: url, timeoutInterval: 10)
-            req.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
-            req.setValue("SecureVault-Mobile/1.0.0", forHTTPHeaderField: "User-Agent")
-            do {
-                let (data, response) = try await URLSession.shared.data(for: req)
-                let code = (response as? HTTPURLResponse)?.statusCode ?? 0
-                if code == 404 {
-                    updateTrailing = t("已是最新")
-                    store.showToast(t("当前已是最新版本 v1.0.0"))
-                    return
-                }
-                guard (200...299).contains(code),
-                      let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-                    store.showToast(t("检查更新失败，请检查网络连接"), warn: true)
-                    return
-                }
-                let tag = ((obj["tag_name"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-                let rawHtmlUrl = ((obj["html_url"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-                let htmlUrl = rawHtmlUrl.isEmpty ? "\(repoUrl)/releases" : rawHtmlUrl
-                let clean = tag.trimmingCharacters(in: CharacterSet(charactersIn: "vV")).split(separator: "-").first.map(String.init) ?? ""
-                let rParts = clean.split(separator: ".").map { Int($0) ?? 0 }
-                let lParts = [1, 0, 0]
-                var newer = false
-                for idx in 0..<max(rParts.count, lParts.count) {
-                    let rv = idx < rParts.count ? rParts[idx] : 0
-                    let lv = idx < lParts.count ? lParts[idx] : 0
-                    if rv != lv { newer = rv > lv; break }
-                }
-                if newer && !tag.isEmpty {
-                    updateTrailing = t("发现新版本")
-                    let title = AppI18n.isChinese ? "新版本 \(tag)" : "New Version \(tag)"
-                    externalLinkTarget = (title: title, url: htmlUrl)
-                } else {
-                    updateTrailing = t("已是最新")
-                    store.showToast(t("当前已是最新版本 v1.0.0"))
-                }
-            } catch {
+            guard let outcome = await store.checkForUpdates(force: true) else { return }
+            switch outcome.status {
+            case "UPDATE":
+                let latestDisplay = store.latestReleaseVersion.isEmpty ? outcome.version : store.latestReleaseVersion
+                updateAvailableTarget = (version: latestDisplay, url: outcome.url)
+            case "UP_TO_DATE":
+                updateTrailing = t("已是最新")
+                store.showToast(
+                    AppI18n.isChinese
+                        ? "当前已是最新版本 v\(currentVersion)"
+                        : "You're on the latest version v\(currentVersion)"
+                )
+            default:
                 store.showToast(t("检查更新失败，请检查网络连接"), warn: true)
             }
         }
@@ -855,6 +872,117 @@ struct AboutSheet: View {
         }
         .background(AppTheme.pageBackground(store.isDark).ignoresSafeArea())
         .svToastOverlay(store: store)
+        .overlay {
+            if let target = updateAvailableTarget {
+                ZStack {
+                    Color.black.opacity(0.38)
+                        .ignoresSafeArea()
+                        .onTapGesture {
+                            withAnimation(.easeOut(duration: 0.16)) {
+                                updateAvailableTarget = nil
+                            }
+                        }
+
+                    VStack(spacing: 0) {
+                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                            .fill(AppTheme.brandGradient)
+                            .frame(width: 50, height: 50)
+                            .shadow(color: AppTheme.brand.opacity(0.28), radius: 10, y: 4)
+                            .overlay(
+                                SuoxiaBrandShieldLockIcon(color: .white)
+                                    .frame(width: 26, height: 26)
+                            )
+
+                        Text(t("发现新版本"))
+                            .font(.system(size: 16, weight: .bold))
+                            .foregroundColor(.primary)
+                            .padding(.top, 14)
+
+                        HStack(spacing: 8) {
+                            Text("v\(appVersion)")
+                                .font(.system(size: 12.5, weight: .medium))
+                                .foregroundColor(.primary.opacity(0.55))
+                            Text("→")
+                                .font(.system(size: 12))
+                                .foregroundColor(.primary.opacity(0.35))
+                            Text(target.version)
+                                .font(.system(size: 13, weight: .bold))
+                                .foregroundColor(AppTheme.brand)
+                            SoftNewBadge(isDark: store.isDark)
+                        }
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 8)
+                        .background(AppTheme.subtleBackground(store.isDark))
+                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                .stroke(AppTheme.borderColor(store.isDark), lineWidth: 0.8)
+                        )
+                        .padding(.top, 12)
+                        .padding(.bottom, 20)
+
+                        HStack(spacing: 10) {
+                            Button {
+                                withAnimation(.easeOut(duration: 0.16)) {
+                                    updateAvailableTarget = nil
+                                }
+                            } label: {
+                                Text(t("暂不更新"))
+                                    .font(.system(size: 13.5, weight: .medium))
+                                    .foregroundColor(
+                                        store.isDark
+                                            ? Color(red: 203 / 255, green: 213 / 255, blue: 225 / 255)
+                                            : Color(red: 71 / 255, green: 85 / 255, blue: 105 / 255)
+                                    )
+                                    .frame(maxWidth: .infinity)
+                                    .frame(height: 42)
+                                    .background(
+                                        store.isDark
+                                            ? Color(red: 37 / 255, green: 47 / 255, blue: 63 / 255)
+                                            : Color(red: 241 / 255, green: 245 / 255, blue: 249 / 255)
+                                    )
+                                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                            }
+                            .buttonStyle(.plain)
+
+                            Button {
+                                let urlStr = target.url
+                                withAnimation(.easeOut(duration: 0.16)) {
+                                    updateAvailableTarget = nil
+                                }
+                                if let url = URL(string: urlStr) {
+                                    openURL(url)
+                                    store.showToast(t("已在浏览器打开"))
+                                }
+                            } label: {
+                                Text(t("前往下载"))
+                                    .font(.system(size: 13.5, weight: .semibold))
+                                    .foregroundColor(.white)
+                                    .frame(maxWidth: .infinity)
+                                    .frame(height: 42)
+                                    .background(AppTheme.brand)
+                                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(.horizontal, 20)
+                    .padding(.top, 24)
+                    .padding(.bottom, 20)
+                    .frame(maxWidth: 300)
+                    .background(AppTheme.cardBackground(store.isDark))
+                    .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 22, style: .continuous)
+                            .stroke(AppTheme.borderColor(store.isDark), lineWidth: 1)
+                    )
+                    .shadow(color: Color.black.opacity(store.isDark ? 0.45 : 0.16), radius: 24, y: 10)
+                    .padding(.horizontal, 28)
+                    .transition(.opacity.combined(with: .scale(scale: 0.94)))
+                }
+            }
+        }
+        .animation(.easeOut(duration: 0.18), value: updateAvailableTarget != nil)
         .alert(
             externalLinkTarget.map { AppI18n.isChinese ? "将在浏览器中打开\($0.title)" : "Open \($0.title) in Browser" } ?? "",
             isPresented: Binding(
@@ -925,7 +1053,12 @@ struct AboutSheet: View {
                 InsetDivider(isDark: store.isDark)
                 aboutRow(
                     t("检查更新"),
-                    trailing: checkingUpdate ? t("检查中...") : (updateTrailing.isEmpty ? "v1.0.0" : updateTrailing)
+                    trailing: checkingUpdate
+                        ? t("检查中...")
+                        : (!store.latestReleaseVersion.isEmpty
+                            ? store.latestReleaseVersion
+                            : (updateTrailing.isEmpty ? "v\(appVersion)" : updateTrailing)),
+                    showNewBadge: !checkingUpdate && !store.latestReleaseVersion.isEmpty
                 ) {
                     runCheckUpdate()
                 }
@@ -936,7 +1069,7 @@ struct AboutSheet: View {
 
             // Footer
             HStack(spacing: 8) {
-                Text(t("版本 v1.0.0"))
+                Text(AppI18n.isChinese ? "版本 v\(appVersion)" : "Version v\(appVersion)")
                 Text("·")
                 Button {
                     externalLinkTarget = (AppI18n.isChinese ? "开源仓库" : "GitHub Repository", repoUrl)
@@ -956,14 +1089,17 @@ struct AboutSheet: View {
         .padding(16)
     }
 
-    private func aboutRow(_ title: String, trailing: String? = nil, action: @escaping () -> Void) -> some View {
+    private func aboutRow(_ title: String, trailing: String? = nil, showNewBadge: Bool = false, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             HStack {
                 Text(title)
                     .font(.system(size: 14, weight: .medium))
                     .foregroundColor(.primary)
                 Spacer()
-                HStack(spacing: 4) {
+                HStack(spacing: 6) {
+                    if showNewBadge {
+                        SoftNewBadge(isDark: store.isDark)
+                    }
                     if let trailing {
                         Text(trailing)
                             .font(.system(size: 12))
@@ -1028,14 +1164,14 @@ struct AboutSheet: View {
             readingCard(
                 AppI18n.isChinese ? "三、自主云同步与文件导入导出" : "3. Self-Hosted Sync & Backups",
                 body: AppI18n.isChinese
-                    ? "本应用默认完全离线运行。仅当你主动配置并开启 WebDAV 同步时，应用才会连接你本人指定的网盘或 NAS 服务器，且仅传输已加密的备份文件，云盘服务商无法读取其中的任何内容。本地备份的导入与导出均在设备本地完成。"
-                    : "The app runs completely offline by default. When you configure WebDAV, it connects only to your chosen server and transfers encrypted vault files only."
+                    ? "本应用默认完全离线运行。仅当你主动配置并开启 WebDAV 同步时，应用才会连接你本人指定的网盘或 NAS 服务器，且仅传输已加密的备份文件，云盘服务商无法读取其中的任何内容。本地备份的导入与导出均在设备本地完成。此外，应用启动时会低频访问公开版本接口以检查更新，仅读取最新版本号，不上传任何个人或设备信息。"
+                    : "The app runs completely offline by default. When you configure WebDAV, it connects only to your chosen server and transfers encrypted vault files only. In addition, the app periodically checks a public release endpoint on launch to detect updates, reading only the latest version number without sending any personal or device data."
             )
             readingCard(
                 AppI18n.isChinese ? "四、系统权限使用说明" : "4. System Permissions",
                 body: AppI18n.isChinese
-                    ? "1. 相机权限：仅在你主动点击扫描二维码添加两步验证密钥时申请，不会在后台调用或保存任何画面。\n2. 面容 / 指纹识别：仅在你开启「应用锁」时由系统完成本地身份验证，应用无法获取你的生物特征信息。\n3. 网络权限：仅用于你主动配置的 WebDAV 同步与手动检查版本更新。"
-                    : "1. Camera: Used only when scanning 2FA QR codes.\n2. Face ID / Touch ID: Local system authentication when App Lock is enabled.\n3. Network: Used only for your configured WebDAV sync and manual update checks.",
+                    ? "1. 相机权限：仅在你主动点击扫描二维码添加两步验证密钥时申请，不会在后台调用或保存任何画面。\n2. 面容 / 指纹识别：仅在你开启「应用锁」时由系统完成本地身份验证，应用无法获取你的生物特征信息。\n3. 网络权限：仅用于你主动配置的 WebDAV 同步与版本更新检查。"
+                    : "1. Camera: Used only when scanning 2FA QR codes.\n2. Face ID / Touch ID: Local system authentication when App Lock is enabled.\n3. Network: Used only for your configured WebDAV sync and version update checks.",
                 footer: AppI18n.isChinese ? "本应用不会申请定位、通讯录、短信、通话记录或后台常驻等无关权限。" : "No location, contacts, or unrelated permissions are requested."
             )
             readingCard(

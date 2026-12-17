@@ -1,5 +1,5 @@
 import { common } from '@kit.AbilityKit';
-import { curves, promptAction } from '@kit.ArkUI';
+import { ComponentContent, curves } from '@kit.ArkUI';
 import { RustCoreBridge } from '../bridge/RustCoreBridge';
 import { AboutSheet, AboutSubPage } from '../components/AboutSheets';
 import {
@@ -79,6 +79,95 @@ const BIP_SEPS: LabelOption[] = [
   { key: ' ', label: '空格' },
 ];
 
+class ConfirmCardParams {
+  title: string;
+  message: string;
+  confirmLabel: string;
+  isDanger: boolean;
+  isDark: boolean;
+  palette: ThemePalette;
+  onDismiss: () => void;
+  onConfirm: () => void;
+
+  constructor(
+    title: string,
+    message: string,
+    confirmLabel: string,
+    isDanger: boolean,
+    isDark: boolean,
+    palette: ThemePalette,
+    onDismiss: () => void,
+    onConfirm: () => void
+  ) {
+    this.title = title;
+    this.message = message;
+    this.confirmLabel = confirmLabel;
+    this.isDanger = isDanger;
+    this.isDark = isDark;
+    this.palette = palette;
+    this.onDismiss = onDismiss;
+    this.onConfirm = onConfirm;
+  }
+}
+
+@Builder
+function confirmCardBuilder(params: ConfirmCardParams) {
+  Column({ space: 14 }) {
+    Text(params.title)
+      .fontSize(15)
+      .fontWeight(FontWeight.Bold)
+      .fontColor(params.palette.fgMain)
+      .textAlign(TextAlign.Center)
+    Text(params.message)
+      .fontSize(12.5)
+      .lineHeight(19)
+      .fontColor(params.palette.fgMain)
+      .opacity(0.68)
+      .textAlign(TextAlign.Center)
+      .wordBreak(WordBreak.BREAK_ALL)
+    Row({ space: 10 }) {
+      Button(t('取消'))
+        .type(ButtonType.Normal)
+        .layoutWeight(1)
+        .height(40)
+        .borderRadius(12)
+        .fontSize(13)
+        .fontWeight(FontWeight.Medium)
+        .fontColor(params.isDark ? '#CBD5E1' : '#475569')
+        .backgroundColor(params.isDark ? '#252F3F' : '#F1F5F9')
+        .onClick(() => {
+          params.onDismiss();
+        })
+      Button(params.confirmLabel)
+        .type(ButtonType.Normal)
+        .layoutWeight(1)
+        .height(40)
+        .borderRadius(12)
+        .fontSize(13)
+        .fontWeight(FontWeight.Medium)
+        .fontColor('#FFFFFF')
+        .backgroundColor(params.isDanger ? '#E11D48' : params.palette.brand)
+        .onClick(() => {
+          params.onConfirm();
+        })
+    }
+    .width('100%')
+    .margin({ top: 4 })
+  }
+  .width('82%')
+  .constraintSize({ maxWidth: 310 })
+  .padding({ left: 20, right: 20, top: 22, bottom: 18 })
+  .borderRadius(22)
+  .backgroundColor(params.palette.bgCard)
+  .border({ width: 1, color: params.palette.border })
+  .shadow({
+    radius: 26,
+    color: params.isDark ? '#66000000' : '#240F172A',
+    offsetX: 0,
+    offsetY: 10,
+  })
+}
+
 @Entry
 @ComponentV2
 struct Index {
@@ -150,6 +239,7 @@ struct Index {
   private totpCache: Map<string, LiveTotpDisplay> = new Map();
 
   private closeAllOverlays(): void {
+    this.closeActiveConfirmDialog();
     this.showEditSheet = false;
     this.editingItem = null;
     this.showAddTotpSheet = false;
@@ -211,6 +301,7 @@ struct Index {
       this.closeAllOverlays();
     });
     this.startTotpTimer();
+    void vaultStore.checkForUpdates(false);
   }
 
   onPageShow(): void {
@@ -223,6 +314,7 @@ struct Index {
   }
 
   aboutToDisappear(): void {
+    this.closeActiveConfirmDialog();
     vaultStore.setOnLockListener(null);
     this.stopTotpTimer();
   }
@@ -559,38 +651,79 @@ struct Index {
     return host.length > 0 ? `${host} · ${syncPart}` : syncPart;
   }
 
-  private requestConfirm(req: ConfirmDialogRequest): void {
-    const buttons: [promptAction.Button, promptAction.Button] = [
-      { text: t('取消'), color: '#64748B' },
-      { text: req.confirmLabel, color: req.isDanger ? '#E11D48' : '#4F46E5' },
-    ];
-    this.getUIContext().getPromptAction().showDialog({
-      title: req.title,
-      message: req.message,
-      buttons: buttons,
-    }).then((res: promptAction.ShowDialogSuccessResponse) => {
-      if (res.index === 1) {
-        req.onConfirm();
+  private activeConfirmNode: ComponentContent<ConfirmCardParams> | null = null;
+
+  private closeActiveConfirmDialog(): void {
+    const node = this.activeConfirmNode;
+    this.activeConfirmNode = null;
+    if (node) {
+      this.getUIContext().getPromptAction().closeCustomDialog(node).catch(() => {});
+    }
+  }
+
+  private openConfirmCard(
+    title: string,
+    message: string,
+    confirmLabel: string,
+    isDanger: boolean,
+    onConfirm: () => void
+  ): void {
+    if (vaultStore.screen !== 'home') {
+      return;
+    }
+    this.closeActiveConfirmDialog();
+    const uiCtx = this.getUIContext();
+    const params = new ConfirmCardParams(
+      title,
+      message,
+      confirmLabel,
+      isDanger,
+      vaultStore.theme === 'dark',
+      this.p(),
+      () => {
+        this.closeActiveConfirmDialog();
+      },
+      () => {
+        this.closeActiveConfirmDialog();
+        onConfirm();
       }
-    }).catch(() => {});
+    );
+    const node = new ComponentContent(uiCtx, wrapBuilder(confirmCardBuilder), params);
+    this.activeConfirmNode = node;
+    uiCtx.getPromptAction().openCustomDialog(node, {
+      isModal: true,
+      autoCancel: true,
+      alignment: DialogAlignment.Center,
+      maskColor: '#66000000',
+      onWillDismiss: (action: DismissDialogAction) => {
+        this.activeConfirmNode = null;
+        action.dismiss();
+      },
+      transition: TransitionEffect.OPACITY.animation({ duration: 180 })
+        .combine(TransitionEffect.scale({ x: 0.94, y: 0.94 })),
+    }).catch(() => {
+      if (this.activeConfirmNode === node) {
+        this.activeConfirmNode = null;
+      }
+    });
+  }
+
+  private requestConfirm(req: ConfirmDialogRequest): void {
+    this.openConfirmCard(req.title, req.message, req.confirmLabel, req.isDanger, req.onConfirm);
   }
 
   private requestExternalLink(req: ExternalLinkRequest): void {
-    const buttons: [promptAction.Button, promptAction.Button] = [
-      { text: t('取消'), color: '#64748B' },
-      { text: t('前往打开'), color: '#4F46E5' },
-    ];
-    this.getUIContext().getPromptAction().showDialog({
-      title: tf('将在浏览器中打开{title}', 'Open {title} in Browser', { 'title': req.title }),
-      message: req.url,
-      buttons: buttons,
-    }).then((res: promptAction.ShowDialogSuccessResponse) => {
-      if (res.index === 1) {
+    this.openConfirmCard(
+      tf('将在浏览器中打开{title}', 'Open {title} in Browser', { 'title': req.title }),
+      req.url,
+      t('前往打开'),
+      false,
+      () => {
         const ctx = getContext(this) as common.UIAbilityContext;
         SecurityService.openExternalUrl(ctx, req.url);
         vaultStore.showToast(t('已在浏览器打开'));
       }
-    }).catch(() => {});
+    );
   }
 
   @Local kdbxExporting: boolean = false;
@@ -2009,14 +2142,21 @@ struct Index {
   @Builder
   NavBtn(tab: HomeTab, iconOutline: Resource, iconFilled: Resource, label: string, _isFloating: boolean) {
     Column({ space: 2 }) {
-      SymbolGlyph(vaultStore.activeTab === tab ? iconFilled : iconOutline)
-        .fontSize(20)
-        .fontColor([vaultStore.activeTab === tab ? this.p().brand : this.p().fgMain])
-        .opacity(vaultStore.activeTab === tab ? 1 : 0.48)
-        .symbolEffect(
-          new BounceSymbolEffect(EffectScope.WHOLE, EffectDirection.UP),
-          this.tabBounceTrigger(tab)
-        )
+      Stack({ alignContent: Alignment.TopEnd }) {
+        SymbolGlyph(vaultStore.activeTab === tab ? iconFilled : iconOutline)
+          .fontSize(20)
+          .fontColor([vaultStore.activeTab === tab ? this.p().brand : this.p().fgMain])
+          .opacity(vaultStore.activeTab === tab ? 1 : 0.48)
+          .symbolEffect(
+            new BounceSymbolEffect(EffectScope.WHOLE, EffectDirection.UP),
+            this.tabBounceTrigger(tab)
+          )
+        if (tab === 'settings' && vaultStore.latestReleaseVersion.length > 0) {
+          Circle({ width: 6, height: 6 })
+            .fill('#EF4444')
+            .offset({ x: 3, y: -1 })
+        }
+      }
       Text(label)
         .fontSize(10.5)
         .fontWeight(vaultStore.activeTab === tab ? FontWeight.Medium : FontWeight.Normal)
@@ -3314,10 +3454,22 @@ struct Index {
 
             Row() {
               Text(t('关于锁匣')).fontSize(14).fontWeight(FontWeight.Medium).fontColor(this.p().fgMain).layoutWeight(1)
-              Row({ space: 4 }) {
-                Text('v1.0.0').fontSize(12).fontColor(this.p().fgMain).opacity(0.6)
+              Row({ space: 6 }) {
+                if (vaultStore.latestReleaseVersion.length > 0) {
+                  Text('NEW')
+                    .fontSize(8)
+                    .lineHeight(10)
+                    .letterSpacing(0.3)
+                    .fontWeight(FontWeight.Bold)
+                    .fontColor(vaultStore.theme === 'dark' ? '#FCA5A5' : '#DC2626')
+                    .padding({ left: 5, right: 5, top: 1.5, bottom: 1.5 })
+                    .borderRadius(6)
+                    .backgroundColor(vaultStore.theme === 'dark' ? '#2EEF4444' : '#FEE2E2')
+                }
+                Text(`v${SecurityService.getAppVersion()}`).fontSize(12).fontColor(this.p().fgMain).opacity(0.6)
                 Text('›').fontSize(18).fontColor(this.p().fgMain).opacity(0.4)
               }
+              .alignItems(VerticalAlign.Center)
             }
             .width('100%')
             .height(48)

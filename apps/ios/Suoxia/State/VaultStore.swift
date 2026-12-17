@@ -37,7 +37,87 @@ final class VaultStore: ObservableObject {
     @Published var themePref: String = "system"
     @Published var navStyle: String = "classic"
     @Published var isDetailPresented: Bool = false
+    @Published var latestReleaseVersion: String = ""
+    @Published var latestReleaseUrl: String = ""
+    private var lastUpdateCheckAt: Double = 0
+    private var updateCheckInFlight: Bool = false
     private var systemDark: Bool = false
+
+    func currentAppVersion() -> String {
+        let raw = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String)?
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return raw.isEmpty ? "1.0.0" : raw
+    }
+
+    private func isRemoteVersionNewer(_ remoteRaw: String, _ localRaw: String) -> Bool {
+        let cleanRemote = remoteRaw.trimmingCharacters(in: .whitespacesAndNewlines)
+            .trimmingCharacters(in: CharacterSet(charactersIn: "vV"))
+            .split(separator: "-").first.map(String.init) ?? ""
+        let cleanLocal = localRaw.trimmingCharacters(in: .whitespacesAndNewlines)
+            .trimmingCharacters(in: CharacterSet(charactersIn: "vV"))
+            .split(separator: "-").first.map(String.init) ?? ""
+        let rParts = cleanRemote.split(separator: ".").map { Int($0) ?? 0 }
+        let lParts = cleanLocal.split(separator: ".").map { Int($0) ?? 0 }
+        for idx in 0..<max(rParts.count, lParts.count) {
+            let rv = idx < rParts.count ? rParts[idx] : 0
+            let lv = idx < lParts.count ? lParts[idx] : 0
+            if rv != lv { return rv > lv }
+        }
+        return false
+    }
+
+    func checkForUpdates(force: Bool = false) async -> (status: String, version: String, url: String)? {
+        if updateCheckInFlight { return nil }
+        let now = Date().timeIntervalSince1970
+        let cooldownSec: Double = 24 * 60 * 60
+        if !force && lastUpdateCheckAt > 0 && now - lastUpdateCheckAt < cooldownSec {
+            return nil
+        }
+        updateCheckInFlight = true
+        defer { updateCheckInFlight = false }
+        let currentVersion = currentAppVersion()
+        let fallbackUrl = "https://github.com/NovanJex/SecureVault-Mobile/releases"
+        guard let url = URL(string: "https://api.github.com/repos/NovanJex/SecureVault-Mobile/releases/latest") else {
+            return ("ERROR", "", fallbackUrl)
+        }
+        var req = URLRequest(url: url, timeoutInterval: 10)
+        req.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+        req.setValue("SecureVault-Mobile/\(currentVersion)", forHTTPHeaderField: "User-Agent")
+        do {
+            let (data, response) = try await URLSession.shared.data(for: req)
+            let code = (response as? HTTPURLResponse)?.statusCode ?? 0
+            if code == 404 {
+                latestReleaseVersion = ""
+                latestReleaseUrl = ""
+                lastUpdateCheckAt = Date().timeIntervalSince1970
+                saveMeta()
+                return ("UP_TO_DATE", "v\(currentVersion)", fallbackUrl)
+            }
+            guard (200...299).contains(code),
+                  let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+                return ("ERROR", "", fallbackUrl)
+            }
+            let tag = ((obj["tag_name"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let rawHtmlUrl = ((obj["html_url"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let htmlUrl = rawHtmlUrl.isEmpty ? fallbackUrl : rawHtmlUrl
+            if !tag.isEmpty && isRemoteVersionNewer(tag, currentVersion) {
+                let displayVer = (tag.hasPrefix("v") || tag.hasPrefix("V")) ? tag : "v\(tag)"
+                latestReleaseVersion = displayVer
+                latestReleaseUrl = htmlUrl
+                lastUpdateCheckAt = Date().timeIntervalSince1970
+                saveMeta()
+                return ("UPDATE", displayVer, htmlUrl)
+            } else {
+                latestReleaseVersion = ""
+                latestReleaseUrl = ""
+                lastUpdateCheckAt = Date().timeIntervalSince1970
+                saveMeta()
+                return ("UP_TO_DATE", tag, htmlUrl)
+            }
+        } catch {
+            return ("ERROR", "", fallbackUrl)
+        }
+    }
 
     var preferredColorScheme: ColorScheme? {
         switch themePref {
@@ -209,6 +289,16 @@ final class VaultStore: ObservableObject {
         }
         applyResolvedTheme()
         navStyle = ((meta["navStyle"] as? String) == "floating") ? "floating" : "classic"
+        lastUpdateCheckAt = (meta["lastUpdateCheckAt"] as? Double) ?? (meta["lastUpdateCheckAt"] as? NSNumber)?.doubleValue ?? 0
+        let cachedVer = ((meta["latestReleaseVersion"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let cachedUrl = ((meta["latestReleaseUrl"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if !cachedVer.isEmpty && isRemoteVersionNewer(cachedVer, currentAppVersion()) {
+            latestReleaseVersion = cachedVer
+            latestReleaseUrl = cachedUrl.isEmpty ? "https://github.com/NovanJex/SecureVault-Mobile/releases" : cachedUrl
+        } else {
+            latestReleaseVersion = ""
+            latestReleaseUrl = ""
+        }
         webdavAutoSync = (meta["webdavAutoSync"] as? Bool) ?? true
         webdavLastSync = (meta["webdavLastSync"] as? String) ?? ""
         localDirty = (meta["localDirty"] as? Bool) ?? false
@@ -275,6 +365,9 @@ final class VaultStore: ObservableObject {
             "isDark": isDark,
             "themePref": themePref,
             "navStyle": navStyle,
+            "lastUpdateCheckAt": lastUpdateCheckAt,
+            "latestReleaseVersion": latestReleaseVersion,
+            "latestReleaseUrl": latestReleaseUrl,
             "webdavConfigured": webdavConfigured,
             "webdavAutoSync": webdavAutoSync,
             "webdavLastSync": webdavLastSync,

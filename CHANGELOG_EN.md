@@ -2,6 +2,19 @@
 
 All notable changes to **SecureVault Mobile** are documented in this file.
 
+## v1.0.2 - 2026-12-17
+
+### 🐛 Fixes
+- **Dynamic App Version Reading**: Fixed hardcoded `v1.0.0` display and false update prompts across HarmonyOS, Android, and iOS by reading the installed package version dynamically at runtime
+- **HarmonyOS Lock-Screen Dialog Cleanup**: Fixed update and confirmation dialogs lingering over the unlock screen after auto-lock; all modal dialogs now dismiss automatically on lock
+
+### ✨ Polish & Visual Updates
+- **Silent Update Checks & Subtle Badges**: Added 24-hour throttled background update checks with local caching across all three platforms, featuring a minimal tab red dot, soft-red `NEW` micro-badges, and a refined version comparison card dialog; updated bilingual privacy policies to disclose version checks transparently
+- **Unified Mobile Indigo-Violet App Icon**: Updated HarmonyOS, Android, and iOS launcher icons (and HarmonyOS splash icon) to the indigo-violet shield-lock gradient to match the in-app brand and distinguish mobile from desktop
+- **iOS Floating Navigation Bar**: Aligned the iOS floating navigation bar styling with HarmonyOS and Android
+
+---
+
 ## v1.0.1 - 2026-12-16
 
 ### 🔒 Security
