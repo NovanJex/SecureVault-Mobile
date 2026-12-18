@@ -108,6 +108,17 @@ SecureVault-Mobile/
 
 ---
 
+## 📝 Release History
+
+| Version | Date | Highlights |
+| --- | --- | --- |
+| `v1.0.3` | 2026-12-18 | HarmonyOS standard `layered-image` launcher icon fix & shield ratio calibration, unified light lavender-white app icons across all three platforms, and symmetric bilingual Release Notes & `SECURITY.md` layout |
+| `v1.0.2` | 2026-12-17 | Dynamic runtime version reading across all three platforms, 24h silent update checks with subtle `NEW` badges and comparison dialog, HarmonyOS lock-screen dialog cleanup, unified mobile brand icon, and iOS floating nav bar alignment |
+| `v1.0.1` | 2026-12-16 | Cross-platform security hardening: zero plaintext key persistence with Keystore/HUKS hardware wrapping, Rust memory zeroizing & atomic writes, HarmonyOS HUKS quick-unlock fix, signed Android Release APK & JNI UTF-8 fix, iOS full-screen & adaptive sheets, and keyboard submit across password dialogs |
+| `v1.0.0` | 2026-12-03 | Initial native three-platform release: Vault, 2FA Authenticator, Password Generator, App Lock & auto-lock, bidirectional WebDAV sync, JSON/KDBX/CSV import & export, Auto/Light/Dark themes, and GitHub update check |
+
+---
+
 ## 💬 Feedback & License
 
 - **Issues & Feedback**: [GitHub Issues](https://github.com/NovanJex/SecureVault-Mobile/issues) or `NovanJex@gmail.com` (never include passwords or sensitive screenshots)
