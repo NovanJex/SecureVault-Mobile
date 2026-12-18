@@ -1,6 +1,6 @@
 [package]
 name = "securevault_core"
-version = "1.0.2"
+version = "1.0.3"
 edition = "2021"
 description = "Cross-platform Rust cryptographic, KDBX, TOTP, and WebDAV core for SecureVault Mobile (Android, iOS, HarmonyOS NEXT)"
 

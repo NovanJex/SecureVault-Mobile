@@ -5,7 +5,7 @@
 <h1 align="center">锁匣 · SecureVault Mobile</h1>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-1.0.2-4F46E5.svg" alt="version" />
+  <img src="https://img.shields.io/badge/version-1.0.3-4F46E5.svg" alt="version" />
   <img src="https://img.shields.io/badge/HarmonyOS%20NEXT-ArkUI-0A59F7" alt="HarmonyOS NEXT" />
   <img src="https://img.shields.io/badge/Android-Jetpack%20Compose-3DDC84?logo=android&logoColor=white" alt="Android" />
   <img src="https://img.shields.io/badge/iOS-SwiftUI-000000?logo=apple" alt="iOS" />
@@ -114,7 +114,7 @@
 - **外观模式** — 支持 `自动（跟随系统） / 浅色 / 深色` 三态，实时响应系统深浅色切换
 - **多语言自适应** — 跟随系统语言自动切换中文 / 英文
 - **双导航栏样式** — 支持「经典」与「悬浮毛玻璃」两种底部导航栏风格
-- **透明合规与版本检查** — 内置隐私政策、安全说明、开源许可与反馈入口，支持手动检查 GitHub Releases 新版本
+- **透明合规与版本检查** — 内置隐私政策、安全说明、开源许可与反馈入口，支持启动静默检查与手动检查 GitHub Releases 新版本
 
 ---
 
@@ -157,16 +157,6 @@ SecureVault-Mobile/
 ```
 
 > 🛠️ 如需从源码自行编译或参与贡献，请参阅 [开发与贡献指南](CONTRIBUTING.md)。
-
----
-
-## 📝 版本历史
-
-| 版本 | 日期 | 说明 |
-| --- | --- | --- |
-| `v1.0.2` | 2026-12-17 | 三端版本号动态读取修复、启动静默检查更新与分级 `NEW` 提醒、精装版本对比更新卡片、鸿蒙锁屏弹窗自动清场、三端统一柔紫品牌启动图标、iOS 悬浮导航栏对齐 |
-| `v1.0.1` | 2026-12-16 | 三端安全加固与体验修订版：零明文密钥落盘与硬件密钥封装、Rust 内存清零与原子写盘、鸿蒙 HUKS 快捷解锁修复、Android 正式签名发布与 JNI UTF-8 修复、iOS 全屏与弹窗自适应高度、三端密码弹窗键盘确认提交 |
-| `v1.0.0` | 2026-12-03 | 首个三端原生正式版发布：完整保险箱、2FA 验证器、密码生成器、应用锁与前后台自动锁定、WebDAV 双向加密同步、JSON/KDBX/CSV 导入导出、自动/浅/深色主题与 GitHub 检查更新 |
 
 ---
 

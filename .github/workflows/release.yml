@@ -205,15 +205,6 @@ jobs:
               cat notes_zh.md >> notes.md
             fi
           fi
-          if [ -f CHANGELOG_EN.md ]; then
-            extract_section CHANGELOG_EN.md > notes_en.md || true
-            if [ -s notes_en.md ]; then
-              if [ -s notes.md ]; then
-                printf '\n---\n\n' >> notes.md
-              fi
-              cat notes_en.md >> notes.md
-            fi
-          fi
 
           cat >> notes.md <<'EOF'
 
@@ -222,9 +213,19 @@ jobs:
           > 🤖 Android 提示：下载 `.apk` 后直接安装即可。
           >
           > 🍎 iOS 提示：发布包为未签名 `.ipa`，请通过 AltStore / SideStore / TrollStore 等侧载工具自签安装。
-          >
-          > ---
-          >
+          EOF
+
+          printf '\n---\n\n' >> notes.md
+
+          if [ -f CHANGELOG_EN.md ]; then
+            extract_section CHANGELOG_EN.md > notes_en.md || true
+            if [ -s notes_en.md ]; then
+              cat notes_en.md >> notes.md
+            fi
+          fi
+
+          cat >> notes.md <<'EOF'
+
           > 📱 **HarmonyOS NEXT**: Unsigned `.hap` package. Sideload with a signing tool or deploy via DevEco Studio.
           >
           > 🤖 **Android**: Download and install the `.apk` directly.

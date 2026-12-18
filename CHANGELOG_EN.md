@@ -2,6 +2,17 @@
 
 All notable changes to **SecureVault Mobile** are documented in this file.
 
+## v1.0.3 - 2026-12-18
+
+### 🐛 Fixes
+- **HarmonyOS Launcher & Recents Icon Sizing**: Replaced the flat single-layer PNG with a standard HarmonyOS NEXT `layered-image` (background + foreground layers) and calibrated shield proportions so the app icon matches native app sizes on the home screen and task switcher
+
+### ✨ Visual & Documentation Polish
+- **Unified Light Lavender-White App Icons**: Refined HarmonyOS, Android, and iOS launcher icons (and HarmonyOS splash icon) to a lighter lavender-white background with an indigo-violet shield for a cleaner look on light home screens
+- **Bilingual Release Notes & Security Policy Layout**: Aligned GitHub Release Notes and `SECURITY.md` into clean, symmetric Chinese and English sections
+
+---
+
 ## v1.0.2 - 2026-12-17
 
 ### 🐛 Fixes

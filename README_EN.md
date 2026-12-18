@@ -5,7 +5,7 @@
 <h1 align="center">SecureVault Mobile (锁匣)</h1>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-1.0.2-4F46E5.svg" alt="version" />
+  <img src="https://img.shields.io/badge/version-1.0.3-4F46E5.svg" alt="version" />
   <img src="https://img.shields.io/badge/HarmonyOS%20NEXT-ArkUI-0A59F7" alt="HarmonyOS NEXT" />
   <img src="https://img.shields.io/badge/Android-Jetpack%20Compose-3DDC84?logo=android&logoColor=white" alt="Android" />
   <img src="https://img.shields.io/badge/iOS-SwiftUI-000000?logo=apple" alt="iOS" />
@@ -83,7 +83,7 @@ SecureVault Mobile is **100% format-compatible** with SecureVault Desktop (Windo
 - **🔑 App Lock & Auto-Lock**: Face, Fingerprint, and Pattern lock (with 3-step modify flow), plus background timeout & foreground idle quiet auto-lock.
 - **☁️ Zero-Knowledge WebDAV Sync**: Compatible with Nextcloud, Jianguoyun, NAS, Alist, etc.; silent offline retry for auto-sync, 3-way conflict resolution, and automatic re-encryption on remote master password adoption.
 - **📦 Multi-Format Import & Encrypted Export**: Encrypted JSON (with standalone 2FA), KeePass `.kdbx` (preserving templates & custom fields), and browser / Bitwarden `.csv` & `.json` (RFC 4180 multi-line & UTF-8 BOM support), with smart deduplication and automatic temp-file cleanup.
-- **🎨 Native Polish**: Follows OS locale (English / Chinese), `Auto (System) / Light / Dark` appearance, classic & floating navigation bar styles, and manual GitHub Releases update checking.
+- **🎨 Native Polish**: Follows OS locale (English / Chinese), `Auto (System) / Light / Dark` appearance, classic & floating navigation bar styles, and silent & manual GitHub Releases update checking.
 
 ---
 

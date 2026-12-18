@@ -74,7 +74,7 @@ cargo test
 1. **Build Rust static library (`libsecurevault_core.a`)**:
    ```bash
    # For physical devices (arm64); use aarch64-apple-ios-sim for Apple Silicon Simulator
-   cargo build --release --manifest-path core/rust/Cargo.toml --target aarch64-apple-ios
+   IPHONEOS_DEPLOYMENT_TARGET=15.0 cargo build --release --manifest-path core/rust/Cargo.toml --target aarch64-apple-ios
    mkdir -p apps/ios/Libs
    cp core/rust/target/aarch64-apple-ios/release/libsecurevault_core.a apps/ios/Libs/
    ```
