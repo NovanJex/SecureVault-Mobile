@@ -54,3 +54,8 @@ apps/harmonyos/entry/.cxx/
 apps/harmonyos/entry/oh_modules/
 apps/harmonyos/entry/oh-package-lock.json5
 apps/harmonyos/entry/libs/
+
+# VitePress docs site
+docs/node_modules/
+docs/.vitepress/cache/
+docs/.vitepress/dist/
