@@ -75,6 +75,7 @@ export default defineConfig({
 
   head: [
     ['meta', { name: 'google-site-verification', content: 'oPx82KEtfIKjN_Qig2tjmX1rewfpQSQECjsO_9ekY34' }],
+    ['meta', { name: 'msvalidate.01', content: '6738C01B7FE04F73F3CDB99DC5F00A0F' }],
     ['link', { rel: 'icon', type: 'image/svg+xml', href: `${BASE}logo.svg` }],
     ['meta', { name: 'theme-color', content: '#5b4cf0' }],
     ['meta', { property: 'og:type', content: 'website' }],
