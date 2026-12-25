@@ -8,6 +8,14 @@ on:
       - 'docs/**'
       - 'screenshots/**'
       - '.github/workflows/pages.yml'
+  release:
+    types:
+      - published
+  workflow_run:
+    workflows:
+      - 'Release Multi-Platform Build (Android / iOS / HarmonyOS)'
+    types:
+      - completed
   workflow_dispatch:
 
 permissions:
@@ -21,12 +29,15 @@ concurrency:
 
 jobs:
   build:
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
         uses: actions/checkout@v4
         with:
+          ref: main
           fetch-depth: 0
+          fetch-tags: true
 
       - name: Setup Node
         uses: actions/setup-node@v4

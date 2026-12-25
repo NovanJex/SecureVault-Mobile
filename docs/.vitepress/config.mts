@@ -1,5 +1,18 @@
+import { execSync } from 'node:child_process'
 import { defineConfig } from 'vitepress'
 
+function resolveLatestVersion(): string {
+  try {
+    const out = execSync('git tag -l "v*" --sort=-v:refname', { encoding: 'utf8' }).trim()
+    const latest = out.split(/\r?\n/).find((t) => /^v\d+\.\d+\.\d+/.test(t.trim()))
+    if (latest) return latest.trim()
+  } catch {
+    // Fallback when git metadata is unavailable
+  }
+  return 'v1.0.3'
+}
+
+const LATEST_VERSION = resolveLatestVersion()
 const BASE = '/SecureVault-Mobile/'
 const SITE_ORIGIN = 'https://novanjex.github.io'
 const SITE_URL = `${SITE_ORIGIN}${BASE}`
@@ -12,7 +25,7 @@ const softwareJsonLd = {
   alternateName: ['锁匣', 'SecureVault Mobile', 'SecureVault'],
   applicationCategory: 'SecurityApplication',
   operatingSystem: 'HarmonyOS NEXT, Android 8.0+, iOS 15.0+',
-  softwareVersion: '1.0.3',
+  softwareVersion: LATEST_VERSION.replace(/^v/, ''),
   isAccessibleForFree: true,
   offers: {
     '@type': 'Offer',
@@ -49,6 +62,12 @@ export default defineConfig({
   base: BASE,
   cleanUrls: true,
   lastUpdated: true,
+
+  vite: {
+    define: {
+      __MOBILE_VERSION__: JSON.stringify(LATEST_VERSION)
+    }
+  },
 
   sitemap: {
     hostname: SITE_URL

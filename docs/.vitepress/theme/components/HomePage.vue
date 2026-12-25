@@ -11,11 +11,13 @@ import genEn from '../../../../screenshots/promo-generator-en.png'
 import settingsZh from '../../../../screenshots/promo-settings-zh.png'
 import settingsEn from '../../../../screenshots/promo-settings-en.png'
 
+declare const __MOBILE_VERSION__: string
+
 const props = defineProps<{
   lang: 'zh' | 'en'
 }>()
 
-const MOBILE_VERSION = 'v1.0.3'
+const MOBILE_VERSION = __MOBILE_VERSION__
 const MOBILE_DL = `https://github.com/NovanJex/SecureVault-Mobile/releases/download/${MOBILE_VERSION}`
 const DESKTOP_SITE = 'https://novanjex.github.io/SecureVault/'
 

@@ -5,26 +5,26 @@ description: 直接下载锁匣手机版最新安装包（Android 正式签名 A
 
 # 下载与安装
 
-点击下方对应设备的卡片即可**直接下载 `v1.0.3` 最新正式版安装包**，所有安装包均由公开源码自动构建。
+点击下方对应设备的卡片即可**直接下载 <code>{{ $mobileVersion }}</code> 最新正式版安装包**，所有安装包均由公开源码自动构建。
 
 <div class="gd-cards">
   <div class="gd-card">
     <div class="gd-card-os">Android</div>
     <div class="gd-card-req">Android 8.0 及以上</div>
     <div class="gd-card-desc">正式签名安装包，兼容主流 64/32 位手机，下载后点击即可直接安装。</div>
-    <a class="gd-card-btn" href="https://github.com/NovanJex/SecureVault-Mobile/releases/download/v1.0.3/SecureVault_v1.0.3_Android.apk">下载 Android APK</a>
+    <a class="gd-card-btn" :href="`https://github.com/NovanJex/SecureVault-Mobile/releases/download/${$mobileVersion}/SecureVault_${$mobileVersion}_Android.apk`">下载 Android APK</a>
   </div>
   <div class="gd-card">
     <div class="gd-card-os">HarmonyOS NEXT</div>
     <div class="gd-card-req">HarmonyOS 5.0 及以上</div>
     <div class="gd-card-desc">纯血鸿蒙原生安装包，适配手机与平板，支持自签侧载或开发工具安装。</div>
-    <a class="gd-card-btn" href="https://github.com/NovanJex/SecureVault-Mobile/releases/download/v1.0.3/SecureVault_v1.0.3_HarmonyOS_Unsigned.hap">下载鸿蒙 HAP</a>
+    <a class="gd-card-btn" :href="`https://github.com/NovanJex/SecureVault-Mobile/releases/download/${$mobileVersion}/SecureVault_${$mobileVersion}_HarmonyOS_Unsigned.hap`">下载鸿蒙 HAP</a>
   </div>
   <div class="gd-card">
     <div class="gd-card-os">iOS</div>
     <div class="gd-card-req">iOS 15.0 及以上</div>
     <div class="gd-card-desc">适配 iPhone 与 iPad，支持 AltStore / SideStore 自签安装或 Xcode 运行。</div>
-    <a class="gd-card-btn" href="https://github.com/NovanJex/SecureVault-Mobile/releases/download/v1.0.3/SecureVault_v1.0.3_iOS_Unsigned.ipa">下载 iOS IPA</a>
+    <a class="gd-card-btn" :href="`https://github.com/NovanJex/SecureVault-Mobile/releases/download/${$mobileVersion}/SecureVault_${$mobileVersion}_iOS_Unsigned.ipa`">下载 iOS IPA</a>
   </div>
 </div>
 

@@ -5,26 +5,26 @@ description: Direct download links for SecureVault Mobile latest release (signed
 
 # Download & Install
 
-Pick your device below to **download the latest `v1.0.3` release directly**. All packages are built automatically from public source.
+Pick your device below to **download the latest <code>{{ $mobileVersion }}</code> release directly**. All packages are built automatically from public source.
 
 <div class="gd-cards">
   <div class="gd-card">
     <div class="gd-card-os">Android</div>
     <div class="gd-card-req">Android 8.0 or later</div>
     <div class="gd-card-desc">Signed release APK supporting 64-bit & 32-bit devices. Tap to install directly.</div>
-    <a class="gd-card-btn" href="https://github.com/NovanJex/SecureVault-Mobile/releases/download/v1.0.3/SecureVault_v1.0.3_Android.apk">Download Android APK</a>
+    <a class="gd-card-btn" :href="`https://github.com/NovanJex/SecureVault-Mobile/releases/download/${$mobileVersion}/SecureVault_${$mobileVersion}_Android.apk`">Download Android APK</a>
   </div>
   <div class="gd-card">
     <div class="gd-card-os">HarmonyOS NEXT</div>
     <div class="gd-card-req">HarmonyOS 5.0 or later</div>
     <div class="gd-card-desc">Native package for phones & tablets. Install via self-signing or DevEco Studio.</div>
-    <a class="gd-card-btn" href="https://github.com/NovanJex/SecureVault-Mobile/releases/download/v1.0.3/SecureVault_v1.0.3_HarmonyOS_Unsigned.hap">Download HAP</a>
+    <a class="gd-card-btn" :href="`https://github.com/NovanJex/SecureVault-Mobile/releases/download/${$mobileVersion}/SecureVault_${$mobileVersion}_HarmonyOS_Unsigned.hap`">Download HAP</a>
   </div>
   <div class="gd-card">
     <div class="gd-card-os">iOS</div>
     <div class="gd-card-req">iOS 15.0 or later</div>
     <div class="gd-card-desc">Built for iPhone & iPad. Sideload with AltStore / SideStore or build via Xcode.</div>
-    <a class="gd-card-btn" href="https://github.com/NovanJex/SecureVault-Mobile/releases/download/v1.0.3/SecureVault_v1.0.3_iOS_Unsigned.ipa">Download iOS IPA</a>
+    <a class="gd-card-btn" :href="`https://github.com/NovanJex/SecureVault-Mobile/releases/download/${$mobileVersion}/SecureVault_${$mobileVersion}_iOS_Unsigned.ipa`">Download iOS IPA</a>
   </div>
 </div>
 
