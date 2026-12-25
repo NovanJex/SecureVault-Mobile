@@ -10,6 +10,7 @@ import {
   MOBILE_ISSUES_URL,
   sheetScrollMaxHeight,
   MOBILE_REPO_URL,
+  MOBILE_WEBSITE_URL,
   ThemePalette
 } from './UiTheme';
 
@@ -490,6 +491,17 @@ export struct AboutSheet {
       Row({ space: 8 }) {
         Text(tf('版本 v{v}', 'Version v{v}', { 'v': SecurityService.getAppVersion() }))
           .fontSize(11).fontColor(this.p().fgMain).opacity(0.55)
+        Text('·').fontSize(11).fontColor(this.p().fgMain).opacity(0.45)
+        Text(t('官方网站'))
+          .fontSize(11)
+          .fontColor(this.p().fgMain)
+          .opacity(0.75)
+          .onClick(() => {
+            this.onOpenExternalLink({
+              title: t('官方网站'),
+              url: t(MOBILE_WEBSITE_URL),
+            });
+          })
         Text('·').fontSize(11).fontColor(this.p().fgMain).opacity(0.45)
         Text(t('开源地址'))
           .fontSize(11)

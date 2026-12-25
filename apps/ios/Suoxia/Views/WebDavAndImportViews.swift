@@ -7,6 +7,7 @@ struct WebDavSheet: View {
     @ObservedObject var store: VaultStore
     let isOnboardingRestore: Bool
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.openURL) private var openURL
 
     @State private var preset: WebDavPreset = .generic
     @State private var guideOpen = false
@@ -15,6 +16,7 @@ struct WebDavSheet: View {
     @State private var passInput = ""
     @State private var masterPwdInput = ""
     @State private var confirmDisconnect = false
+    @State private var externalLinkTarget: (title: String, url: String)? = nil
 
     private var normalizedPreview: String {
         SecureVaultCore.normalizeWebDavUrl(urlInput)
@@ -447,6 +449,47 @@ struct WebDavSheet: View {
                                 .disabled(isBusy)
                             }
                         }
+
+                        // 底部单行配套桌面端轻提示条
+                        HStack(spacing: 10) {
+                            Image(systemName: "laptopcomputer")
+                                .font(.system(size: 13, weight: .medium))
+                                .foregroundColor(AppTheme.brand)
+                            Text(t("电脑端同步 · Win / macOS / Linux / 鸿蒙"))
+                                .font(.system(size: 12))
+                                .foregroundColor(.primary.opacity(0.65))
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.85)
+                            Spacer(minLength: 4)
+                            Button {
+                                let url = AppI18n.isChinese
+                                    ? "https://novanjex.github.io/SecureVault/"
+                                    : "https://novanjex.github.io/SecureVault/en/"
+                                externalLinkTarget = (t("桌面端官网"), url)
+                            } label: {
+                                Text(t("获取桌面端"))
+                                    .font(.system(size: 12, weight: .semibold))
+                                    .foregroundColor(AppTheme.brand)
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 5)
+                                    .background(AppTheme.cardBackground(store.isDark))
+                                    .cornerRadius(8)
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 8)
+                                            .stroke(AppTheme.borderColor(store.isDark), lineWidth: 0.8)
+                                    )
+                            }
+                            .buttonStyle(.plain)
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 9)
+                        .background(AppTheme.subtleFill(store.isDark))
+                        .cornerRadius(12)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 12)
+                                .stroke(AppTheme.borderColor(store.isDark), lineWidth: 0.6)
+                        )
+                        .padding(.top, 4)
                     }
                 }
                 .padding(16)
@@ -475,23 +518,34 @@ struct WebDavSheet: View {
         } message: {
             Text(t("将清除本机保存的服务器地址与密码，不会删除你本机或云端已有的备份数据。"))
         }
-        .confirmationDialog(
-            t("发现同步冲突"),
+        .alert(
+            externalLinkTarget.map {
+                AppI18n.isChinese ? "将在浏览器中打开\($0.title)" : "Open \($0.title) in Browser"
+            } ?? "",
+            isPresented: Binding(
+                get: { externalLinkTarget != nil },
+                set: { if !$0 { externalLinkTarget = nil } }
+            )
+        ) {
+            Button(t("取消"), role: .cancel) { externalLinkTarget = nil }
+            Button(t("前往打开")) {
+                if let urlStr = externalLinkTarget?.url, let url = URL(string: urlStr) {
+                    openURL(url)
+                    store.showToast(t("已在浏览器打开"))
+                }
+                externalLinkTarget = nil
+            }
+        } message: {
+            Text(externalLinkTarget?.url ?? "")
+        }
+        .sheet(
             isPresented: Binding(
                 get: { store.isWebDavSheetOpen && store.showWebdavConflictSheet },
-                set: { if !$0 { store.showWebdavConflictSheet = false } }
-            ),
-            titleVisibility: .visible
+                set: { if !$0 { store.cancelPendingMerge() } }
+            )
         ) {
-            Button(t("用本机覆盖云端")) {
-                Task { await store.resolveConflictKeepLocal() }
-            }
-            Button(t("用云端覆盖本机")) {
-                Task { await store.resolveConflictUseRemote() }
-            }
-            Button(t("取消"), role: .cancel) {}
-        } message: {
-            Text(t("本机与云端的备份数据均有更新，请选择保留哪一份："))
+            WebDavConflictResolutionSheet(store: store)
+                .interactiveDismissDisabled(true)
         }
         .sheet(
             isPresented: Binding(
@@ -601,6 +655,228 @@ struct RemotePasswordPromptSheet: View {
     }
 }
 
+// MARK: - Per-Item Conflict Resolution Sheet
+
+struct WebDavConflictResolutionSheet: View {
+    @ObservedObject var store: VaultStore
+    @State private var choices: [String: String] = [:]
+
+    private func titleFor(_ c: MergeConflict) -> String {
+        let tLocal = (c.local?["title"] as? String) ?? ""
+        let tRemote = (c.remote?["title"] as? String) ?? ""
+        let title = !tLocal.isEmpty ? tLocal : tRemote
+        return title.isEmpty ? t("未命名条目") : title
+    }
+
+    private func badgeFor(_ kind: String) -> String {
+        kind == "both_modified" ? t("双端修改") : t("删除冲突")
+    }
+
+    private func displayFieldValue(_ dict: [String: Any]?, field: String) -> String {
+        guard let dict else { return t("（空）") }
+        let raw = dict[field]
+        if let s = raw as? String {
+            if s.isEmpty { return t("（空）") }
+            if field == "password" || field == "cardCvv" || field == "otpSecret" {
+                return "••••••••"
+            }
+            return s.count > 40 ? String(s.prefix(40)) + "…" : s
+        }
+        if let b = raw as? Bool {
+            return b ? "true" : "false"
+        }
+        return t("（空）")
+    }
+
+    var body: some View {
+        NavigationView {
+            VStack(spacing: 0) {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(t("被覆盖的密码会自动保存到历史密码中"))
+                        .font(.system(size: 12))
+                        .foregroundColor(.secondary)
+
+                    HStack(spacing: 8) {
+                        Button {
+                            for c in store.pendingMergeConflicts {
+                                choices[c.id] = "local"
+                            }
+                        } label: {
+                            Text(t("全部保留本机"))
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundColor(AppTheme.brand)
+                                .frame(maxWidth: .infinity)
+                                .frame(height: 34)
+                                .background(AppTheme.brand.opacity(0.1))
+                                .cornerRadius(10)
+                        }
+
+                        Button {
+                            for c in store.pendingMergeConflicts {
+                                choices[c.id] = "remote"
+                            }
+                        } label: {
+                            Text(t("全部使用云端"))
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundColor(.primary)
+                                .frame(maxWidth: .infinity)
+                                .frame(height: 34)
+                                .background(AppTheme.subtleBackground(store.isDark))
+                                .cornerRadius(10)
+                        }
+                    }
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 10)
+
+                ScrollView {
+                    LazyVStack(spacing: 12) {
+                        ForEach(store.pendingMergeConflicts) { c in
+                            let selected = choices[c.id] ?? "local"
+                            VStack(alignment: .leading, spacing: 8) {
+                                HStack {
+                                    Text(titleFor(c))
+                                        .font(.system(size: 15, weight: .semibold))
+                                        .lineLimit(1)
+                                    Spacer()
+                                    Text(badgeFor(c.kind))
+                                        .font(.system(size: 11, weight: .semibold))
+                                        .foregroundColor(c.kind == "both_modified" ? AppTheme.amber : AppTheme.danger)
+                                        .padding(.horizontal, 8)
+                                        .padding(.vertical, 3)
+                                        .background((c.kind == "both_modified" ? AppTheme.amber : AppTheme.danger).opacity(0.14))
+                                        .clipShape(Capsule())
+                                }
+
+                                if c.kind == "local_deleted_remote_modified" {
+                                    Text("\(t("本机")): \(t("本机已删除"))  ·  \(t("云端")): \(titleFor(c))")
+                                        .font(.system(size: 12))
+                                        .foregroundColor(.secondary)
+                                } else if c.kind == "remote_deleted_local_modified" {
+                                    Text("\(t("本机")): \(titleFor(c))  ·  \(t("云端")): \(t("云端已删除"))")
+                                        .font(.system(size: 12))
+                                        .foregroundColor(.secondary)
+                                }
+
+                                if !c.changedFields.isEmpty {
+                                    VStack(alignment: .leading, spacing: 4) {
+                                        ForEach(c.changedFields.prefix(4), id: \.self) { field in
+                                            HStack(alignment: .top, spacing: 6) {
+                                                Text(field)
+                                                    .font(.system(size: 11, weight: .medium))
+                                                    .foregroundColor(.secondary)
+                                                    .frame(width: 72, alignment: .leading)
+                                                VStack(alignment: .leading, spacing: 2) {
+                                                    Text("\(t("本机")): \(displayFieldValue(c.local, field: field))")
+                                                        .font(.system(size: 11))
+                                                        .lineLimit(1)
+                                                    Text("\(t("云端")): \(displayFieldValue(c.remote, field: field))")
+                                                        .font(.system(size: 11))
+                                                        .foregroundColor(.secondary)
+                                                        .lineLimit(1)
+                                                }
+                                            }
+                                        }
+                                    }
+                                    .padding(8)
+                                    .background(AppTheme.subtleBackground(store.isDark))
+                                    .cornerRadius(8)
+                                }
+
+                                HStack(spacing: 8) {
+                                    Button {
+                                        choices[c.id] = "local"
+                                    } label: {
+                                        Text(t("保留本机"))
+                                            .font(.system(size: 12, weight: .semibold))
+                                            .foregroundColor(selected == "local" ? .white : .primary)
+                                            .frame(maxWidth: .infinity)
+                                            .frame(height: 36)
+                                            .background(selected == "local" ? AppTheme.brand : AppTheme.subtleBackground(store.isDark))
+                                            .cornerRadius(10)
+                                    }
+
+                                    Button {
+                                        choices[c.id] = "remote"
+                                    } label: {
+                                        Text(t("使用云端"))
+                                            .font(.system(size: 12, weight: .semibold))
+                                            .foregroundColor(selected == "remote" ? .white : .primary)
+                                            .frame(maxWidth: .infinity)
+                                            .frame(height: 36)
+                                            .background(selected == "remote" ? AppTheme.brand : AppTheme.subtleBackground(store.isDark))
+                                            .cornerRadius(10)
+                                    }
+                                }
+                            }
+                            .padding(12)
+                            .background(AppTheme.cardBackground(store.isDark))
+                            .cornerRadius(14)
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 14)
+                                    .stroke(AppTheme.borderColor(store.isDark), lineWidth: 0.8)
+                            )
+                        }
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 8)
+                }
+
+                HStack(spacing: 10) {
+                    Button {
+                        store.cancelPendingMerge()
+                    } label: {
+                        Text(t("取消"))
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundColor(.primary)
+                            .frame(maxWidth: .infinity)
+                            .frame(height: 44)
+                            .background(AppTheme.subtleBackground(store.isDark))
+                            .cornerRadius(12)
+                    }
+                    .disabled(store.webdavSyncing)
+
+                    Button {
+                        var finalChoices: [String: String] = [:]
+                        for c in store.pendingMergeConflicts {
+                            finalChoices[c.id] = choices[c.id] ?? "local"
+                        }
+                        Task {
+                            await store.applyPendingMergeResolutions(choices: finalChoices)
+                        }
+                    } label: {
+                        HStack(spacing: 6) {
+                            if store.webdavSyncing {
+                                ProgressView().tint(.white)
+                            }
+                            Text(t("确认合并并同步"))
+                                .font(.system(size: 14, weight: .semibold))
+                        }
+                        .foregroundColor(.white)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 44)
+                        .background(AppTheme.brand)
+                        .cornerRadius(12)
+                    }
+                    .disabled(store.webdavSyncing)
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 12)
+            }
+            .background(AppTheme.pageBackground(store.isDark).ignoresSafeArea())
+            .navigationTitle(t("发现同步冲突"))
+            .navigationBarTitleDisplayMode(.inline)
+        }
+        .onAppear {
+            var initMap: [String: String] = [:]
+            for c in store.pendingMergeConflicts {
+                initMap[c.id] = "local"
+            }
+            choices = initMap
+        }
+    }
+}
+
 // MARK: - 3-Step Import Flow Sheet
 
 private enum ImportFlowStep {
@@ -614,6 +890,7 @@ struct ImportFlowSheet: View {
     @State private var step: ImportFlowStep = .pick
     @State private var selectedKind: ImportSourceKind = .suoxiaJson
     @State private var pickedFileURL: URL? = nil
+    @State private var keyfileURL: URL? = nil
     @State private var filePassword = ""
     @State private var parsedResult: ParsedImportResult? = nil
     @State private var strategy: ImportStrategy = .skip
@@ -623,6 +900,7 @@ struct ImportFlowSheet: View {
     @State private var newMasterPwd2 = ""
 
     @State private var showFileImporter = false
+    @State private var showKeyfileImporter = false
     @State private var showOverwriteAlert = false
 
     private var allowedTypes: [UTType] {
@@ -679,6 +957,7 @@ struct ImportFlowSheet: View {
             case .success(let urls):
                 guard let url = urls.first else { return }
                 pickedFileURL = url
+                keyfileURL = nil
                 filePassword = ""
                 if store.checkIfFileNeedsPassword(url: url, kind: selectedKind) {
                     step = .decrypt
@@ -695,6 +974,15 @@ struct ImportFlowSheet: View {
                         }
                     }
                 }
+            }
+        }
+        .fileImporter(
+            isPresented: $showKeyfileImporter,
+            allowedContentTypes: [.data, .item],
+            allowsMultipleSelection: false
+        ) { result in
+            if case .success(let urls) = result, let kf = urls.first {
+                keyfileURL = kf
             }
         }
         .alert(t("确认覆盖当前保险箱？"), isPresented: $showOverwriteAlert) {
@@ -789,7 +1077,7 @@ struct ImportFlowSheet: View {
                 .overlay(RoundedRectangle(cornerRadius: 16).stroke(AppTheme.borderColor(store.isDark), lineWidth: 0.8))
 
                 FormTextFieldBox(
-                    label: t("文件解密密码 *"),
+                    label: selectedKind == .kdbx ? t("数据库密码（若仅用密钥文件可留空）") : t("文件解密密码 *"),
                     placeholder: t("输入备份文件密码"),
                     text: $filePassword,
                     isDark: store.isDark,
@@ -797,47 +1085,61 @@ struct ImportFlowSheet: View {
                     showEyeToggle: true,
                     submitLabel: .done,
                     onSubmit: {
-                        guard !store.isBusy else { return }
-                        let pwd = filePassword
-                        guard !pwd.isEmpty else {
-                            store.showToast(t("请输入备份文件解密密码"), warn: true)
-                            return
-                        }
-                        guard let url = pickedFileURL else { return }
-                        let kind = selectedKind
-                        Task {
-                            do {
-                                let parsed = try await store.parseImportFile(url: url, kind: kind, password: pwd)
-                                parsedResult = parsed
-                                strategy = .skip
-                                step = .preview
-                                store.showToast(t("备份文件解密成功"))
-                            } catch {
-                                store.showToast(error.localizedDescription, warn: true)
-                            }
-                        }
+                        submitDecryptImport()
                     }
                 )
 
-                Button {
-                    let pwd = filePassword
-                    guard !pwd.isEmpty else {
-                        store.showToast(t("请输入备份文件解密密码"), warn: true)
-                        return
-                    }
-                    guard let url = pickedFileURL else { return }
-                    let kind = selectedKind
-                    Task {
-                        do {
-                            let parsed = try await store.parseImportFile(url: url, kind: kind, password: pwd)
-                            parsedResult = parsed
-                            strategy = .skip
-                            step = .preview
-                            store.showToast(t("备份文件解密成功"))
-                        } catch {
-                            store.showToast(error.localizedDescription, warn: true)
+                if selectedKind == .kdbx {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(t("密钥文件（可选）"))
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundColor(.primary.opacity(0.75))
+                            .padding(.horizontal, 4)
+
+                        Button {
+                            showKeyfileImporter = true
+                        } label: {
+                            HStack(spacing: 10) {
+                                Image(systemName: "key.fill")
+                                    .font(.system(size: 13))
+                                    .foregroundColor(AppTheme.brand)
+                                    .frame(width: 28, height: 28)
+                                    .background(AppTheme.brand.opacity(0.12))
+                                    .cornerRadius(8)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(keyfileURL?.lastPathComponent ?? t("选择密钥文件 (.keyx / .key)"))
+                                        .font(.system(size: 13, weight: .medium))
+                                        .foregroundColor(keyfileURL == nil ? AppTheme.brand : .primary)
+                                        .lineLimit(1)
+                                    Text(keyfileURL == nil ? t("未配置密钥文件可直接留空") : t("已附加密钥文件"))
+                                        .font(.system(size: 11))
+                                        .foregroundColor(keyfileURL == nil ? .primary.opacity(0.5) : AppTheme.emerald)
+                                }
+                                Spacer()
+                                if keyfileURL != nil {
+                                    Button(t("清除")) {
+                                        keyfileURL = nil
+                                    }
+                                    .font(.system(size: 12, weight: .medium))
+                                    .foregroundColor(.primary.opacity(0.55))
+                                } else {
+                                    Image(systemName: "chevron.right")
+                                        .font(.system(size: 11, weight: .semibold))
+                                        .foregroundColor(.primary.opacity(0.35))
+                                }
+                            }
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 12)
+                            .background(AppTheme.cardBackground(store.isDark))
+                            .cornerRadius(14)
+                            .overlay(RoundedRectangle(cornerRadius: 14).stroke(AppTheme.borderColor(store.isDark), lineWidth: 0.8))
                         }
+                        .buttonStyle(.plain)
                     }
+                }
+
+                Button {
+                    submitDecryptImport()
                 } label: {
                     HStack(spacing: 8) {
                         if store.isBusy {
@@ -856,6 +1158,29 @@ struct ImportFlowSheet: View {
             }
             .padding(16)
             .svSheetMeasurePart()
+        }
+    }
+
+    private func submitDecryptImport() {
+        guard !store.isBusy else { return }
+        let pwd = filePassword
+        if pwd.isEmpty && !(selectedKind == .kdbx && keyfileURL != nil) {
+            store.showToast(t("请输入备份文件解密密码"), warn: true)
+            return
+        }
+        guard let url = pickedFileURL else { return }
+        let kind = selectedKind
+        let kf = selectedKind == .kdbx ? keyfileURL : nil
+        Task {
+            do {
+                let parsed = try await store.parseImportFile(url: url, kind: kind, password: pwd, keyfileURL: kf)
+                parsedResult = parsed
+                strategy = .skip
+                step = .preview
+                store.showToast(t("备份文件解密成功"))
+            } catch {
+                store.showToast(error.localizedDescription, warn: true)
+            }
         }
     }
 

@@ -926,3 +926,204 @@ fun GeneratorTabScreen(
         )
     }
 }
+
+@Composable
+fun TotpAddOptionsSheet(
+    p: SvPalette,
+    onScan: () -> Unit,
+    onManual: () -> Unit,
+    onImportFile: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    SvActionSheet(p = p, onDismiss = onDismiss) {
+        Text(
+            t("添加 2FA 验证器"),
+            fontSize = 15.sp,
+            fontWeight = FontWeight.Bold,
+            color = p.fg,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.fillMaxWidth()
+        )
+        SvGroupedCard(p = p) {
+            Column(
+                modifier = Modifier.fillMaxWidth().clickable { onScan() }.padding(horizontal = 16.dp, vertical = 14.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                Text(t("扫码添加"), fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = p.fg)
+                Text(t("支持单条二维码与 Google 批量迁移码"), fontSize = 11.sp, color = p.fg.copy(alpha = 0.55f))
+            }
+            SvHairlineDivider(p)
+            Column(
+                modifier = Modifier.fillMaxWidth().clickable { onManual() }.padding(horizontal = 16.dp, vertical = 14.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                Text(t("手动输入密钥"), fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = p.fg)
+                Text("Base32 / otpauth:// / steam://", fontSize = 11.sp, color = p.fg.copy(alpha = 0.55f))
+            }
+            SvHairlineDivider(p)
+            Column(
+                modifier = Modifier.fillMaxWidth().clickable { onImportFile() }.padding(horizontal = 16.dp, vertical = 14.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                Text(t("从文件批量导入"), fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = p.brand)
+                Text(t("Aegis / 2FAS / Ente Auth (.json / .2fas / .txt)"), fontSize = 11.sp, color = p.fg.copy(alpha = 0.55f))
+            }
+        }
+        Text(
+            t("取消"),
+            fontSize = 13.sp,
+            color = p.fg.copy(alpha = 0.6f),
+            textAlign = TextAlign.Center,
+            modifier = Modifier.fillMaxWidth().clickable { onDismiss() }.padding(vertical = 8.dp)
+        )
+    }
+}
+
+@Composable
+fun BatchTotpImportSheet(
+    p: SvPalette,
+    vm: VaultViewModel,
+    batch: RustCore.BatchTotpImportResult,
+    onDismiss: () -> Unit
+) {
+    val existingKeys = remember(vm.standaloneTotps) { vm.existingTotpDedupKeys() }
+    val dupFlags = remember(batch, existingKeys) {
+        batch.tokens.map { vm.totpDedupKey(it.secret) in existingKeys }
+    }
+    val dupCount = dupFlags.count { it }
+    val newCount = batch.tokens.size - dupCount
+    val sourceLabel = when (batch.source) {
+        "google_migration" -> t("Google Authenticator 迁移码")
+        "aegis" -> t("Aegis 导出文件")
+        "2fas" -> t("2FAS 导出文件")
+        "json" -> t("JSON 令牌文件")
+        else -> t("2FA 文本列表")
+    }
+
+    SvPageSheet(
+        p = p,
+        title = t("批量导入 2FA 令牌"),
+        onDismiss = onDismiss,
+        leftLabel = t("取消"),
+        onLeftClick = onDismiss
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = p.card,
+                border = BorderStroke(1.dp, p.border),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(p.brandSoft)
+                                .padding(horizontal = 8.dp, vertical = 3.dp)
+                        ) {
+                            Text(sourceLabel, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = p.brand)
+                        }
+                        Text(tf("共 %d 项", batch.tokens.size), fontSize = 11.sp, color = p.fg.copy(alpha = 0.55f))
+                    }
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Column(
+                            modifier = Modifier.weight(1f).clip(RoundedCornerShape(12.dp)).background(p.sub).padding(vertical = 8.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            Text(newCount.toString(), fontSize = 18.sp, fontWeight = FontWeight.Bold, color = SvEmerald)
+                            Text(t("将新增导入"), fontSize = 11.sp, color = p.fg.copy(alpha = 0.55f))
+                        }
+                        Column(
+                            modifier = Modifier.weight(1f).clip(RoundedCornerShape(12.dp)).background(p.sub).padding(vertical = 8.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            Text(dupCount.toString(), fontSize = 18.sp, fontWeight = FontWeight.Bold, color = p.fg.copy(alpha = 0.55f))
+                            Text(t("重复已跳过"), fontSize = 11.sp, color = p.fg.copy(alpha = 0.55f))
+                        }
+                    }
+                    if (batch.skippedHotp > 0) {
+                        Text(
+                            tf("已自动跳过 %d 个不支持的计数器型（HOTP）令牌。", batch.skippedHotp),
+                            fontSize = 11.sp,
+                            color = SvAmber
+                        )
+                    }
+                }
+            }
+
+            SvGroupedCard(p = p) {
+                batch.tokens.forEachIndexed { idx, tk ->
+                    if (idx > 0) SvHairlineDivider(p)
+                    val isDup = dupFlags[idx]
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                tk.issuer.ifBlank { t("两步验证") },
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = p.fg.copy(alpha = if (isDup) 0.45f else 1f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            if (tk.account.isNotBlank()) {
+                                Text(
+                                    tk.account,
+                                    fontSize = 11.sp,
+                                    color = p.fg.copy(alpha = if (isDup) 0.35f else 0.55f),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(if (isDup) p.sub else SvEmerald.copy(alpha = 0.12f))
+                                .padding(horizontal = 8.dp, vertical = 3.dp)
+                        ) {
+                            Text(
+                                if (isDup) t("已存在") else t("新增"),
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = if (isDup) p.fg.copy(alpha = 0.45f) else SvEmerald
+                            )
+                        }
+                    }
+                }
+            }
+
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = if (newCount > 0) p.brand else p.fg.copy(alpha = 0.25f),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(46.dp)
+                    .clickable(enabled = newCount > 0) {
+                        vm.addStandaloneTotpsBatch(batch.tokens)
+                        onDismiss()
+                    }
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Text(
+                        if (newCount > 0) tf("确认导入 %d 个令牌", newCount) else t("所有令牌均已存在"),
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Color.White
+                    )
+                }
+            }
+        }
+    }
+}

@@ -3,8 +3,10 @@ import { RustCoreBridge } from '../bridge/RustCoreBridge';
 import { t, tf } from '../i18n/AppI18n';
 import {
   ALL_FOLDER_FILTER,
+  BatchTotpImportResult,
   ConfirmDialogRequest,
   DEFAULT_FOLDER,
+  formatDisplayUpdatedAt,
   ItemType,
   LiveTotpDisplay,
   normalizeFolderName,
@@ -484,7 +486,7 @@ export struct DetailView {
                   .padding({ left: 6, right: 6, top: 1.5, bottom: 1.5 })
                   .borderRadius(5)
                   .backgroundColor(this.p().brandSoft)
-                Text(`${t(normalizeFolderName(this.cur().folder))} · ${this.cur().updatedAt}`)
+                Text(`${t(normalizeFolderName(this.cur().folder))} · ${formatDisplayUpdatedAt(this.cur().updatedAt)}`)
                   .fontSize(11)
                   .fontColor(this.p().fgMain)
                   .opacity(0.55)
@@ -2547,6 +2549,7 @@ export struct TrashSheet {
 export struct AddTotpSheet {
   @Param editTotp: StandaloneTotp | null = null;
   @Param onClose: () => void = () => {};
+  @Param onBatchDetected: (batch: BatchTotpImportResult) => void = () => {};
   @Local mtIssuer: string = '';
   @Local mtAccount: string = '';
   @Local mtSecret: string = '';
@@ -2570,6 +2573,12 @@ export struct AddTotpSheet {
       return;
     }
     try {
+      if (raw.trim().toLowerCase().startsWith('otpauth-migration://')) {
+        const batch = RustCoreBridge.parseBatchTotpImport(raw.trim());
+        this.onClose();
+        this.onBatchDetected(batch);
+        return;
+      }
       const parsed = RustCoreBridge.parseOtpauthUri(raw);
       const ok = vaultStore.addStandaloneTotp(parsed.issuer, parsed.account, parsed.secret);
       if (ok) {

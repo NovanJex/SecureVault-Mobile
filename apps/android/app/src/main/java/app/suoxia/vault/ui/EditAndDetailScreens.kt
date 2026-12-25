@@ -200,7 +200,7 @@ fun DetailPage(
                                     }
                                     val folderLbl = if (isDefaultFolder(item.folder)) t("默认") else item.folder
                                     Text(
-                                        "$folderLbl · ${item.updatedAt.ifEmpty { "-" }}",
+                                        "$folderLbl · ${formatDisplayUpdatedAt(item.updatedAt)}",
                                         fontSize = 12.sp,
                                         color = p.fg.copy(alpha = 0.55f),
                                         maxLines = 1,

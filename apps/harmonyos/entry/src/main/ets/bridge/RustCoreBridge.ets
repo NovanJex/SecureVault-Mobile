@@ -1,6 +1,10 @@
 import { taskpool } from '@kit.ArkTS';
 import suoxiaNapi from 'libsuoxia_napi.so';
 import {
+  ApplyMergeResult,
+  BatchTotpImportResult,
+  MergeConflict,
+  MergeResult,
   ParsedOtpUri,
   TotpCodeResult,
   WebDavDownload,
@@ -99,6 +103,62 @@ export class RustCoreBridge {
     });
   }
 
+  static saveVaultBaseFile(dataDir: string, ciphertextB64: string): void {
+    RustCoreBridge.invoke<null>('save_vault_base_file', {
+      'dataDir': dataDir,
+      'ciphertextB64': ciphertextB64,
+    });
+  }
+
+  static loadVaultBaseFile(dataDir: string): string {
+    return RustCoreBridge.invoke<string>('load_vault_base_file', {
+      'dataDir': dataDir,
+    });
+  }
+
+  static clearVaultBaseFile(dataDir: string): void {
+    RustCoreBridge.invoke<null>('clear_vault_base_file', {
+      'dataDir': dataDir,
+    });
+  }
+
+  static async mergeVaultsAsync(
+    localJson: string,
+    remoteJson: string,
+    baseJson?: string,
+    nowIso?: string
+  ): Promise<MergeResult> {
+    const args: Record<string, Object | string | number | boolean> = {
+      'localJson': localJson,
+      'remoteJson': remoteJson,
+    };
+    if (baseJson && baseJson.length > 0) {
+      args['baseJson'] = baseJson;
+    }
+    if (nowIso && nowIso.length > 0) {
+      args['nowIso'] = nowIso;
+    }
+    return RustCoreBridge.invokeAsync<MergeResult>('merge_vaults', args);
+  }
+
+  static async applyMergeResolutionsAsync(
+    mergedJson: string,
+    conflicts: MergeConflict[],
+    choices: Record<string, string>,
+    nowIso?: string
+  ): Promise<string> {
+    const args: Record<string, Object | string | number | boolean> = {
+      'mergedJson': mergedJson,
+      'conflicts': conflicts as Object,
+      'choices': choices as Object,
+    };
+    if (nowIso && nowIso.length > 0) {
+      args['nowIso'] = nowIso;
+    }
+    const res = await RustCoreBridge.invokeAsync<ApplyMergeResult>('apply_merge_resolutions', args);
+    return res.finalJson;
+  }
+
   static computeSha256(content: string): string {
     return RustCoreBridge.invoke<string>('compute_sha256', {
       'content': content,
@@ -127,6 +187,12 @@ export class RustCoreBridge {
   static parseOtpauthUri(uri: string): ParsedOtpUri {
     return RustCoreBridge.invoke<ParsedOtpUri>('parse_otpauth_uri', {
       'uri': uri,
+    });
+  }
+
+  static parseBatchTotpImport(content: string): BatchTotpImportResult {
+    return RustCoreBridge.invoke<BatchTotpImportResult>('parse_batch_totp_import', {
+      'content': content,
     });
   }
 
@@ -172,18 +238,26 @@ export class RustCoreBridge {
     });
   }
 
-  static importKdbx(path: string, password: string): string {
-    return RustCoreBridge.invoke<string>('import_kdbx', {
+  static importKdbx(path: string, password: string, keyfilePath?: string): string {
+    const args: Record<string, Object | string | number | boolean> = {
       'path': path,
       'password': password,
-    });
+    };
+    if (keyfilePath && keyfilePath.trim().length > 0) {
+      args['keyfilePath'] = keyfilePath;
+    }
+    return RustCoreBridge.invoke<string>('import_kdbx', args);
   }
 
-  static async importKdbxAsync(path: string, password: string): Promise<string> {
-    return RustCoreBridge.invokeAsync<string>('import_kdbx', {
+  static async importKdbxAsync(path: string, password: string, keyfilePath?: string): Promise<string> {
+    const args: Record<string, Object | string | number | boolean> = {
       'path': path,
       'password': password,
-    });
+    };
+    if (keyfilePath && keyfilePath.trim().length > 0) {
+      args['keyfilePath'] = keyfilePath;
+    }
+    return RustCoreBridge.invokeAsync<string>('import_kdbx', args);
   }
 
   static webdavTest(url: string, username: string, password: string): string {

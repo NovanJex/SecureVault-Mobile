@@ -331,8 +331,8 @@ enum ImportSourceKind: String, CaseIterable, Identifiable {
     var subtitle: String {
         switch self {
         case .suoxiaJson: return t("从电脑端或另一台手机导出的加密备份")
-        case .kdbx: return t("支持文件夹分组与 2FA 动态密钥")
-        case .browserCsvJson: return t("自动识别 Chrome、Edge、Safari、Firefox、Bitwarden 等")
+        case .kdbx: return t("支持密码 / 密钥文件、文件夹与 2FA 动态密钥")
+        case .browserCsvJson: return t("自动识别 Chrome、Edge、Safari、Firefox、1Password、LastPass、Bitwarden 等")
         }
     }
 
@@ -447,10 +447,28 @@ enum VaultHelpers {
     }
 
     static func currentUpdatedAtString() -> String {
-        let fmt = DateFormatter()
-        fmt.locale = Locale(identifier: "en_US_POSIX")
-        fmt.dateFormat = "yyyy-MM-dd HH:mm"
+        let fmt = ISO8601DateFormatter()
+        fmt.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        fmt.timeZone = TimeZone(secondsFromGMT: 0)
         return fmt.string(from: Date())
+    }
+
+    static func displayUpdatedAt(_ raw: String) -> String {
+        let s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !s.isEmpty else { return "-" }
+        if s.contains("T") {
+            let isoFrac = ISO8601DateFormatter()
+            isoFrac.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+            let isoPlain = ISO8601DateFormatter()
+            isoPlain.formatOptions = [.withInternetDateTime]
+            if let d = isoFrac.date(from: s) ?? isoPlain.date(from: s) {
+                let out = DateFormatter()
+                out.locale = Locale(identifier: "en_US_POSIX")
+                out.dateFormat = "yyyy-MM-dd HH:mm"
+                return out.string(from: d)
+            }
+        }
+        return s
     }
 
     static func todayDateString() -> String {

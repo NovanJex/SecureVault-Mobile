@@ -36,6 +36,43 @@ struct WebDavSavedConfig: Sendable {
     let passwordEnc: String
 }
 
+struct MergeStats: Equatable, Sendable {
+    let autoAddedFromRemote: Int
+    let autoUpdatedFromRemote: Int
+    let autoDeletedFromRemote: Int
+    let localOnlyKept: Int
+    let conflictCount: Int
+}
+
+struct MergeConflict: Identifiable {
+    let id: String
+    let kind: String
+    let local: [String: Any]?
+    let remote: [String: Any]?
+    let changedFields: [String]
+    let rawDict: [String: Any]
+}
+
+struct MergeResult {
+    let mergedJson: String
+    let conflicts: [MergeConflict]
+    let stats: MergeStats
+}
+
+struct BatchTotpToken: Identifiable, Sendable {
+    let id = UUID().uuidString
+    let issuer: String
+    let account: String
+    let secret: String
+}
+
+struct BatchTotpImportResult: Sendable {
+    let source: String
+    let tokens: [BatchTotpToken]
+    let skippedHotp: Int
+    let skippedInvalid: Int
+}
+
 final class SecureVaultCore {
     static func invoke(_ cmd: String, args: [String: Any] = [:]) throws -> Any? {
         let jsonData = try JSONSerialization.data(withJSONObject: args)
@@ -90,6 +127,84 @@ final class SecureVaultCore {
         (try invoke("load_vault_file", args: ["dataDir": dataDir]) as? String) ?? ""
     }
 
+    static func saveVaultBaseFile(dataDir: String, ciphertextB64: String) throws {
+        _ = try invoke("save_vault_base_file", args: ["dataDir": dataDir, "ciphertextB64": ciphertextB64])
+    }
+
+    static func loadVaultBaseFile(dataDir: String) throws -> String {
+        (try invoke("load_vault_base_file", args: ["dataDir": dataDir]) as? String) ?? ""
+    }
+
+    static func clearVaultBaseFile(dataDir: String) throws {
+        _ = try invoke("clear_vault_base_file", args: ["dataDir": dataDir])
+    }
+
+    static func mergeVaults(
+        localJson: String,
+        remoteJson: String,
+        baseJson: String?,
+        nowIso: String? = nil
+    ) throws -> MergeResult {
+        var args: [String: Any] = [
+            "localJson": localJson,
+            "remoteJson": remoteJson
+        ]
+        if let baseJson, !baseJson.isEmpty {
+            args["baseJson"] = baseJson
+        }
+        if let nowIso, !nowIso.isEmpty {
+            args["nowIso"] = nowIso
+        }
+        guard let dict = try invoke("merge_vaults", args: args) as? [String: Any] else {
+            throw RustCoreError.message("ERR_MERGE_VAULTS")
+        }
+        let mergedJson = (dict["mergedJson"] as? String) ?? ""
+        let rawConflicts = (dict["conflicts"] as? [[String: Any]]) ?? []
+        let conflicts: [MergeConflict] = rawConflicts.map { c in
+            MergeConflict(
+                id: (c["id"] as? String) ?? "",
+                kind: (c["kind"] as? String) ?? "both_modified",
+                local: c["local"] as? [String: Any],
+                remote: c["remote"] as? [String: Any],
+                changedFields: (c["changedFields"] as? [String]) ?? [],
+                rawDict: c
+            )
+        }
+        let statsDict = (dict["stats"] as? [String: Any]) ?? [:]
+        let intVal: (String) -> Int = { k in
+            (statsDict[k] as? Int) ?? (statsDict[k] as? NSNumber)?.intValue ?? 0
+        }
+        let stats = MergeStats(
+            autoAddedFromRemote: intVal("autoAddedFromRemote"),
+            autoUpdatedFromRemote: intVal("autoUpdatedFromRemote"),
+            autoDeletedFromRemote: intVal("autoDeletedFromRemote"),
+            localOnlyKept: intVal("localOnlyKept"),
+            conflictCount: intVal("conflictCount")
+        )
+        return MergeResult(mergedJson: mergedJson, conflicts: conflicts, stats: stats)
+    }
+
+    static func applyMergeResolutions(
+        mergedJson: String,
+        conflicts: [MergeConflict],
+        choices: [String: String],
+        nowIso: String? = nil
+    ) throws -> String {
+        var args: [String: Any] = [
+            "mergedJson": mergedJson,
+            "conflicts": conflicts.map { $0.rawDict },
+            "choices": choices
+        ]
+        if let nowIso, !nowIso.isEmpty {
+            args["nowIso"] = nowIso
+        }
+        guard let dict = try invoke("apply_merge_resolutions", args: args) as? [String: Any],
+              let finalJson = dict["finalJson"] as? String else {
+            throw RustCoreError.message("ERR_APPLY_MERGE_RESOLUTIONS")
+        }
+        return finalJson
+    }
+
     // MARK: - File Import / Export & KDBX
 
     static func writeExportFile(path: String, content: String) throws {
@@ -104,8 +219,12 @@ final class SecureVaultCore {
         _ = try invoke("export_kdbx", args: ["path": path, "itemsJson": itemsJson, "password": password])
     }
 
-    static func importKdbx(path: String, password: String) throws -> String {
-        (try invoke("import_kdbx", args: ["path": path, "password": password]) as? String) ?? ""
+    static func importKdbx(path: String, password: String, keyfilePath: String? = nil) throws -> String {
+        var args: [String: Any] = ["path": path, "password": password]
+        if let kf = keyfilePath, !kf.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            args["keyfilePath"] = kf
+        }
+        return (try invoke("import_kdbx", args: args) as? String) ?? ""
     }
 
     // MARK: - TOTP & Generators
@@ -134,6 +253,29 @@ final class SecureVaultCore {
             (dict["issuer"] as? String) ?? "",
             (dict["account"] as? String) ?? "",
             (dict["secret"] as? String) ?? ""
+        )
+    }
+
+    static func parseBatchTotpImport(content: String) throws -> BatchTotpImportResult {
+        guard let dict = try invoke("parse_batch_totp_import", args: ["content": content]) as? [String: Any] else {
+            throw RustCoreError.message("ERR_TOTP_PARSE")
+        }
+        let source = (dict["source"] as? String) ?? "uri_list"
+        let rawTokens = (dict["tokens"] as? [[String: Any]]) ?? []
+        let tokens = rawTokens.map { t in
+            BatchTotpToken(
+                issuer: (t["issuer"] as? String) ?? "",
+                account: (t["account"] as? String) ?? "",
+                secret: (t["secret"] as? String) ?? ""
+            )
+        }
+        let skippedHotp = (dict["skippedHotp"] as? Int) ?? (dict["skippedHotp"] as? NSNumber)?.intValue ?? 0
+        let skippedInvalid = (dict["skippedInvalid"] as? Int) ?? (dict["skippedInvalid"] as? NSNumber)?.intValue ?? 0
+        return BatchTotpImportResult(
+            source: source,
+            tokens: tokens,
+            skippedHotp: skippedHotp,
+            skippedInvalid: skippedInvalid
         )
     }
 

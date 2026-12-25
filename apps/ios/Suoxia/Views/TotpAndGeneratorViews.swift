@@ -1,13 +1,18 @@
 import SwiftUI
+import UniformTypeIdentifiers
 
 private enum ActiveTotpSheet: Identifiable {
     case add
     case edit(StandaloneTotp)
+    case scan
+    case batchImport(BatchTotpImportResult)
 
     var id: String {
         switch self {
         case .add: return "add"
         case .edit(let tk): return "edit_\(tk.id)"
+        case .scan: return "scan"
+        case .batchImport(let res): return "batch_\(res.source)_\(res.tokens.count)"
         }
     }
 }
@@ -16,6 +21,9 @@ struct TotpListView: View {
     @ObservedObject var store: VaultStore
     @State private var activeTotpSheet: ActiveTotpSheet? = nil
     @State private var deleteTarget: StandaloneTotp? = nil
+    @State private var showAddOptions = false
+    @State private var showTotpFileImporter = false
+    @State private var pendingBatchAfterScan: BatchTotpImportResult? = nil
 
     private var filteredTokens: [StandaloneTotp] {
         let q = store.totpSearch.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -40,7 +48,7 @@ struct TotpListView: View {
                     }
                     Spacer()
                     Button {
-                        activeTotpSheet = .add
+                        showAddOptions = true
                     } label: {
                         Circle()
                             .fill(AppTheme.brand.opacity(0.12))
@@ -142,13 +150,71 @@ struct TotpListView: View {
             }
         }
         .background(AppTheme.pageBackground(store.isDark).ignoresSafeArea())
-        .sheet(item: $activeTotpSheet) { sheet in
+        .confirmationDialog(t("添加 2FA 验证器"), isPresented: $showAddOptions, titleVisibility: .visible) {
+            Button(t("扫码添加")) {
+                activeTotpSheet = .scan
+            }
+            Button(t("手动输入密钥")) {
+                activeTotpSheet = .add
+            }
+            Button(t("从文件批量导入")) {
+                showTotpFileImporter = true
+            }
+            Button(t("取消"), role: .cancel) {}
+        }
+        .fileImporter(
+            isPresented: $showTotpFileImporter,
+            allowedContentTypes: [.plainText, .json, .data, .item],
+            allowsMultipleSelection: false
+        ) { result in
+            switch result {
+            case .failure(let err):
+                store.showToast(err.localizedDescription, warn: true)
+            case .success(let urls):
+                guard let url = urls.first else { return }
+                let accessed = url.startAccessingSecurityScopedResource()
+                defer { if accessed { url.stopAccessingSecurityScopedResource() } }
+                do {
+                    let content = try SecureVaultCore.readExportFile(path: url.path)
+                    let batch = try SecureVaultCore.parseBatchTotpImport(content: content)
+                    activeTotpSheet = .batchImport(batch)
+                } catch {
+                    store.showToast(error.localizedDescription, warn: true)
+                }
+            }
+        }
+        .sheet(item: $activeTotpSheet, onDismiss: {
+            if let pending = pendingBatchAfterScan {
+                pendingBatchAfterScan = nil
+                activeTotpSheet = .batchImport(pending)
+            }
+        }) { sheet in
             switch sheet {
             case .add:
-                AddTotpSheet(store: store)
-                    .svSheetPresentation(.fitContent())
+                AddTotpSheet(store: store) { batch in
+                    pendingBatchAfterScan = batch
+                }
+                .svSheetPresentation(.fitContent())
             case .edit(let tk):
                 AddTotpSheet(store: store, editToken: tk)
+                    .svSheetPresentation(.fitContent())
+            case .scan:
+                QrScannerModal(isDark: store.isDark) { uri in
+                    let trimmed = uri.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if trimmed.lowercased().hasPrefix("otpauth-migration://") {
+                        do {
+                            pendingBatchAfterScan = try SecureVaultCore.parseBatchTotpImport(content: trimmed)
+                        } catch {
+                            store.showToast(error.localizedDescription, warn: true)
+                        }
+                    } else if let parsed = try? SecureVaultCore.parseOtpauthUri(trimmed) {
+                        store.addStandaloneTotp(issuer: parsed.issuer, account: parsed.account, secret: parsed.secret, fromScan: true)
+                    } else {
+                        store.showToast(t("无法识别该二维码，请扫描有效的两步验证二维码"), warn: true)
+                    }
+                }
+            case .batchImport(let batch):
+                BatchTotpImportSheet(store: store, batch: batch)
                     .svSheetPresentation(.fitContent())
             }
         }
@@ -261,6 +327,7 @@ private struct TotpTokenRowCard: View {
 struct AddTotpSheet: View {
     @ObservedObject var store: VaultStore
     let editToken: StandaloneTotp?
+    var onBatchDetected: ((BatchTotpImportResult) -> Void)? = nil
     @Environment(\.dismiss) private var dismiss
 
     @State private var issuer: String
@@ -269,9 +336,10 @@ struct AddTotpSheet: View {
     @State private var showScanner = false
     @State private var shouldDismissAfterScan = false
 
-    init(store: VaultStore, editToken: StandaloneTotp? = nil) {
+    init(store: VaultStore, editToken: StandaloneTotp? = nil, onBatchDetected: ((BatchTotpImportResult) -> Void)? = nil) {
         self.store = store
         self.editToken = editToken
+        self.onBatchDetected = onBatchDetected
         _issuer = State(initialValue: editToken?.issuer ?? "")
         _account = State(initialValue: editToken?.account ?? "")
         _secret = State(initialValue: editToken?.secret ?? "")
@@ -393,7 +461,16 @@ struct AddTotpSheet: View {
             }
         }) {
             QrScannerModal(isDark: store.isDark) { uri in
-                if let parsed = try? SecureVaultCore.parseOtpauthUri(uri) {
+                let trimmed = uri.trimmingCharacters(in: .whitespacesAndNewlines)
+                if trimmed.lowercased().hasPrefix("otpauth-migration://") {
+                    do {
+                        let batch = try SecureVaultCore.parseBatchTotpImport(content: trimmed)
+                        onBatchDetected?(batch)
+                        shouldDismissAfterScan = true
+                    } catch {
+                        store.showToast(error.localizedDescription, warn: true)
+                    }
+                } else if let parsed = try? SecureVaultCore.parseOtpauthUri(trimmed) {
                     if store.addStandaloneTotp(issuer: parsed.issuer, account: parsed.account, secret: parsed.secret, fromScan: true) {
                         shouldDismissAfterScan = true
                     }
@@ -402,6 +479,145 @@ struct AddTotpSheet: View {
                 }
             }
         }
+    }
+}
+
+private struct BatchTotpImportSheet: View {
+    @ObservedObject var store: VaultStore
+    let batch: BatchTotpImportResult
+    @Environment(\.dismiss) private var dismiss
+
+    private var sourceLabel: String {
+        switch batch.source {
+        case "google_migration": return t("Google Authenticator 迁移码")
+        case "aegis": return t("Aegis 导出文件")
+        case "2fas": return t("2FAS 导出文件")
+        case "json": return t("JSON 令牌文件")
+        default: return t("2FA 文本列表")
+        }
+    }
+
+    var body: some View {
+        let existingKeys = store.existingTotpDedupKeys()
+        let dupFlags = batch.tokens.map { existingKeys.contains(VaultStore.totpDedupKey($0.secret)) }
+        let dupCount = dupFlags.filter { $0 }.count
+        let newCount = batch.tokens.count - dupCount
+
+        VStack(spacing: 0) {
+            SheetTopHeader(onLeft: { dismiss() }, title: t("批量导入 2FA 令牌"), isDark: store.isDark)
+                .svSheetMeasurePart()
+
+            ScrollView(showsIndicators: false) {
+                VStack(alignment: .leading, spacing: 14) {
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack {
+                            Text(sourceLabel)
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundColor(AppTheme.brand)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 3)
+                                .background(AppTheme.brand.opacity(0.12))
+                                .cornerRadius(6)
+                            Spacer()
+                            Text(AppI18n.isChinese ? "共 \(batch.tokens.count) 项" : "\(batch.tokens.count) total")
+                                .font(.system(size: 11))
+                                .foregroundColor(.primary.opacity(0.55))
+                        }
+                        HStack(spacing: 10) {
+                            VStack(spacing: 2) {
+                                Text("\(newCount)")
+                                    .font(.system(size: 18, weight: .bold))
+                                    .foregroundColor(AppTheme.emerald)
+                                Text(t("将新增导入"))
+                                    .font(.system(size: 11))
+                                    .foregroundColor(.primary.opacity(0.55))
+                            }
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 8)
+                            .background(AppTheme.subtleBackground(store.isDark))
+                            .cornerRadius(12)
+
+                            VStack(spacing: 2) {
+                                Text("\(dupCount)")
+                                    .font(.system(size: 18, weight: .bold))
+                                    .foregroundColor(.primary.opacity(0.55))
+                                Text(t("重复已跳过"))
+                                    .font(.system(size: 11))
+                                    .foregroundColor(.primary.opacity(0.55))
+                            }
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 8)
+                            .background(AppTheme.subtleBackground(store.isDark))
+                            .cornerRadius(12)
+                        }
+                        if batch.skippedHotp > 0 {
+                            Text(AppI18n.isChinese
+                                 ? "已自动跳过 \(batch.skippedHotp) 个不支持的计数器型（HOTP）令牌。"
+                                 : "Skipped \(batch.skippedHotp) unsupported counter-based (HOTP) tokens.")
+                                .font(.system(size: 11))
+                                .foregroundColor(AppTheme.amber)
+                        }
+                    }
+                    .padding(14)
+                    .background(AppTheme.cardBackground(store.isDark))
+                    .cornerRadius(16)
+                    .overlay(RoundedRectangle(cornerRadius: 16).stroke(AppTheme.borderColor(store.isDark), lineWidth: 0.8))
+
+                    VStack(spacing: 0) {
+                        ForEach(Array(batch.tokens.enumerated()), id: \.element.id) { idx, tk in
+                            if idx > 0 { InsetDivider(isDark: store.isDark) }
+                            let isDup = dupFlags[idx]
+                            HStack(spacing: 10) {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(tk.issuer.isEmpty ? t("两步验证") : tk.issuer)
+                                        .font(.system(size: 13, weight: .semibold))
+                                        .foregroundColor(.primary.opacity(isDup ? 0.45 : 1))
+                                        .lineLimit(1)
+                                    if !tk.account.isEmpty {
+                                        Text(tk.account)
+                                            .font(.system(size: 11))
+                                            .foregroundColor(.primary.opacity(isDup ? 0.35 : 0.55))
+                                            .lineLimit(1)
+                                    }
+                                }
+                                Spacer()
+                                Text(isDup ? t("已存在") : t("新增"))
+                                    .font(.system(size: 11, weight: .medium))
+                                    .foregroundColor(isDup ? .primary.opacity(0.45) : AppTheme.emerald)
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 3)
+                                    .background(isDup ? AppTheme.subtleBackground(store.isDark) : AppTheme.emerald.opacity(0.12))
+                                    .cornerRadius(8)
+                            }
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 10)
+                        }
+                    }
+                    .background(AppTheme.cardBackground(store.isDark))
+                    .cornerRadius(16)
+                    .overlay(RoundedRectangle(cornerRadius: 16).stroke(AppTheme.borderColor(store.isDark), lineWidth: 0.8))
+
+                    Button {
+                        store.addStandaloneTotpsBatch(batch.tokens)
+                        dismiss()
+                    } label: {
+                        Text(newCount > 0
+                             ? (AppI18n.isChinese ? "确认导入 \(newCount) 个令牌" : "Import \(newCount) Tokens")
+                             : t("所有令牌均已存在"))
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundColor(.white)
+                            .frame(maxWidth: .infinity)
+                            .frame(height: 46)
+                            .background(newCount > 0 ? AppTheme.brand : Color.gray.opacity(0.4))
+                            .cornerRadius(16)
+                    }
+                    .disabled(newCount == 0)
+                }
+                .padding(16)
+                .svSheetMeasurePart()
+            }
+        }
+        .background(AppTheme.pageBackground(store.isDark).ignoresSafeArea())
     }
 }
 

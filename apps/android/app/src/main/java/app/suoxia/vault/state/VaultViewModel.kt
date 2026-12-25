@@ -9,6 +9,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import app.suoxia.vault.bridge.MergeConflict
+import app.suoxia.vault.bridge.MergeStats
 import app.suoxia.vault.bridge.RustCore
 import app.suoxia.vault.bridge.WebDavStat
 import app.suoxia.vault.i18n.t
@@ -175,6 +177,7 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
     var webdavLastSync by mutableStateOf("")
     var webdavSyncing by mutableStateOf(false)
     var showWebdavConflictSheet by mutableStateOf(false)
+    var pendingMergeConflicts by mutableStateOf<List<MergeConflict>>(emptyList())
     var showRemoteSaltPwdDialog by mutableStateOf(false)
 
     var toastMsg by mutableStateOf<String?>(null)
@@ -185,6 +188,7 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
     private var masterKeyB64 = ""
     private var wrappedKeyB64 = ""
     private var rawRootJson: JSONObject = JSONObject()
+    private var tombstones: MutableMap<String, String> = mutableMapOf()
     private var folderRecords: MutableList<FolderRecord> = mutableListOf()
     private var localDirty: Boolean = false
     private var webdavSnapshot: WebDavSnapshot? = null
@@ -202,6 +206,7 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
     private var pendingRemoteContent: String? = null
     private var pendingRemoteStat: WebDavStat? = null
     private var pendingConflictMode: Boolean = false
+    private var pendingMergedJson: String = ""
 
     init {
         loadInitialState()
@@ -447,7 +452,10 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
         folderRecords.clear()
         standaloneTotps = emptyList()
         rawRootJson = JSONObject()
+        tombstones.clear()
         showWebdavConflictSheet = false
+        pendingMergeConflicts = emptyList()
+        pendingMergedJson = ""
         dismissRemoteSaltDialog()
         pendingConflictMode = false
         genRandomHistory = emptyList()
@@ -801,6 +809,18 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
         val root = JSONObject(plain)
         rawRootJson = root
 
+        tombstones.clear()
+        root.optJSONObject("tombstones")?.let { tombObj ->
+            val keys = tombObj.keys()
+            while (keys.hasNext()) {
+                val k = keys.next()
+                val v = tombObj.optString(k, "")
+                if (k.isNotEmpty() && v.isNotEmpty()) {
+                    tombstones[k] = v
+                }
+            }
+        }
+
         // Parse folders (both string and {id, name, icon})
         val fArr = root.optJSONArray("folders") ?: JSONArray()
         val parsedRecords = mutableListOf<FolderRecord>()
@@ -882,6 +902,7 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
                 }.getOrNull()
                 if (parsedMs != null && nowMs - parsedMs >= thirtyDaysMs) {
                     purged++
+                    tombstones[it.id] = nowUpdatedAt()
                     false
                 } else {
                     true
@@ -1026,9 +1047,12 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
                 put("secret", t.secret)
             })
         }
+        val tombObj = JSONObject()
+        tombstones.forEach { (k, v) -> tombObj.put(k, v) }
         root.put("items", iArr)
         root.put("folders", buildFoldersJsonArray())
         root.put("standaloneTotps", tArr)
+        root.put("tombstones", tombObj)
         rawRootJson = root
         return root.toString()
     }
@@ -1090,10 +1114,11 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
 
     fun toggleFavorite(id: String) {
         var nowFav = false
+        val now = nowUpdatedAt()
         items = items.map {
             if (it.id == id) {
                 nowFav = !it.isFavorite
-                it.copy(isFavorite = nowFav)
+                it.copy(isFavorite = nowFav, updatedAt = now)
             } else it
         }
         persistVault()
@@ -1102,24 +1127,29 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
 
     fun moveToTrash(id: String) {
         val today = todayDateString()
-        items = items.map { if (it.id == id) it.copy(deletedAt = today) else it }
+        val now = nowUpdatedAt()
+        items = items.map { if (it.id == id) it.copy(deletedAt = today, updatedAt = now) else it }
         persistVault()
         showToast(t("已移入回收站"))
     }
 
     fun restoreFromTrash(id: String) {
-        items = items.map { if (it.id == id) it.copy(deletedAt = null) else it }
+        val now = nowUpdatedAt()
+        items = items.map { if (it.id == id) it.copy(deletedAt = null, updatedAt = now) else it }
         persistVault()
         showToast(t("已恢复"))
     }
 
     fun purgeItem(id: String) {
         items = items.filterNot { it.id == id }
+        tombstones[id] = nowUpdatedAt()
         persistVault()
         showToast(t("已彻底删除"))
     }
 
     fun emptyTrash() {
+        val nowIso = nowUpdatedAt()
+        items.filter { it.deletedAt != null }.forEach { tombstones[it.id] = nowIso }
         items = items.filter { it.deletedAt == null }
         persistVault()
         showToast(t("已清空回收站"))
@@ -1172,6 +1202,105 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
         if (activeFolder == name) activeFolder = ALL_FOLDERS
         persistVault()
         showToast(if (movedCount > 0) t("已删除文件夹，原凭证已移入默认文件夹") else t("已删除文件夹"))
+    }
+
+    fun totpDedupKey(secret: String): String {
+        val s = secret.trim()
+        val lower = s.lowercase(Locale.ROOT)
+        if (lower.startsWith("steam://")) {
+            return "steam:" + s.substring(8).uppercase(Locale.ROOT).replace(" ", "").replace("-", "")
+        }
+        if (lower.startsWith("otpauth://")) {
+            val qIdx = s.indexOf('?')
+            if (qIdx >= 0) {
+                for (pair in s.substring(qIdx + 1).split('&')) {
+                    val kv = pair.split('=', limit = 2)
+                    if (kv.size == 2 && kv[0].equals("secret", ignoreCase = true)) {
+                        return android.net.Uri.decode(kv[1]).uppercase(Locale.ROOT)
+                            .replace(" ", "").replace("-", "").trimEnd('=')
+                    }
+                }
+            }
+        }
+        return s.uppercase(Locale.ROOT).replace(" ", "").replace("-", "").trimEnd('=')
+    }
+
+    fun existingTotpDedupKeys(): Set<String> =
+        standaloneTotps.mapNotNull { tk -> totpDedupKey(tk.secret).takeIf { it.isNotEmpty() } }.toSet()
+
+    fun addStandaloneTotpsBatch(tokens: List<RustCore.ParsedOtpUri>): Pair<Int, Int> {
+        val existing = existingTotpDedupKeys().toMutableSet()
+        val toAdd = mutableListOf<StandaloneTotp>()
+        var skipped = 0
+        val now = System.currentTimeMillis()
+        tokens.forEachIndexed { idx, tk ->
+            val key = totpDedupKey(tk.secret)
+            if (key.isEmpty() || !existing.add(key)) {
+                skipped++
+            } else {
+                toAdd.add(
+                    StandaloneTotp(
+                        id = "totp_batch_${now}_$idx",
+                        issuer = tk.issuer.trim().ifEmpty { t("两步验证") },
+                        account = tk.account.trim(),
+                        secret = tk.secret
+                    )
+                )
+            }
+        }
+        if (toAdd.isNotEmpty()) {
+            standaloneTotps = standaloneTotps + toAdd
+            persistVault()
+            val msg = if (skipped > 0) {
+                tf("已导入 %d 个令牌（跳过 %d 个重复）", toAdd.size, skipped)
+            } else {
+                tf("已批量导入 %d 个 2FA 令牌", toAdd.size)
+            }
+            showToast(msg)
+        } else {
+            showToast(t("所有令牌均已存在，无需重复导入"), true)
+        }
+        return toAdd.size to skipped
+    }
+
+    fun stageKeyfileUri(
+        uri: Uri,
+        resolver: ContentResolver,
+        onReady: (path: String, name: String) -> Unit
+    ) {
+        viewModelScope.launch {
+            val res = withContext(Dispatchers.IO) {
+                runCatching {
+                    val fileName = resolveDisplayName(uri, resolver).ifBlank { "keyfile.keyx" }
+                    val cacheFile = File(getApplication<Application>().cacheDir, "keyfile_${System.currentTimeMillis()}.tmp")
+                    resolver.openInputStream(uri)?.use { input ->
+                        cacheFile.outputStream().use { out -> input.copyTo(out) }
+                    } ?: throw IllegalStateException("ERR_OPEN_KEYFILE")
+                    cacheFile.absolutePath to fileName
+                }
+            }
+            res.onSuccess { (path, name) -> onReady(path, name) }
+                .onFailure { showToast(t("无法读取所选密钥文件"), true) }
+        }
+    }
+
+    fun parseTotpImportUri(
+        uri: Uri,
+        resolver: ContentResolver,
+        onReady: (RustCore.BatchTotpImportResult) -> Unit
+    ) {
+        viewModelScope.launch {
+            val res = withContext(Dispatchers.IO) {
+                runCatching {
+                    val bytes = resolver.openInputStream(uri)?.use { it.readBytes() }
+                        ?: throw IllegalStateException(t("无法读取所选文件"))
+                    val content = String(bytes, Charsets.UTF_8)
+                    RustCore.parseBatchTotpImport(content)
+                }
+            }
+            res.onSuccess { onReady(it) }
+                .onFailure { err -> showToast(err.message ?: t("文件解析失败"), true) }
+        }
     }
 
     fun addStandaloneTotp(issuer: String, account: String, secret: String): Boolean {
@@ -1423,9 +1552,19 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private fun saveCurrentVaultAsBase() {
+        runCatching {
+            val raw = RustCore.loadVaultFile(dataDir)
+            if (raw.isNotBlank()) {
+                RustCore.saveVaultBaseFile(dataDir, raw)
+            }
+        }
+    }
+
     fun disconnectWebDav() {
         debounceSyncJob?.cancel()
         runCatching { RustCore.clearWebdavConfig(dataDir) }
+        runCatching { RustCore.clearVaultBaseFile(dataDir) }
         webdavConfigured = false
         webdavUrl = ""
         webdavUser = ""
@@ -1434,6 +1573,8 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
         webdavSnapshot = null
         localDirty = false
         showWebdavConflictSheet = false
+        pendingMergeConflicts = emptyList()
+        pendingMergedJson = ""
         pendingConflictMode = false
         dismissRemoteSaltDialog()
         saveMeta()
@@ -1478,10 +1619,10 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
             webdavSyncing = false
             outcome.onSuccess { (tag, stat) ->
                 if (tag == "UPLOADED") {
+                    saveCurrentVaultAsBase()
                     updateSnapshotAndSyncTime(stat)
                 } else {
-                    pendingConflictMode = true
-                    showWebdavConflictSheet = true
+                    performSmartMergeWithRemote(creds, manual = false)
                 }
             }.onFailure { err ->
                 if (isWebDavAuthError(err)) {
@@ -1531,12 +1672,12 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
             res.onSuccess { (action, stat, content) ->
                 when (action) {
                     "UPLOADED" -> {
+                        saveCurrentVaultAsBase()
                         updateSnapshotAndSyncTime(stat)
                         if (manual) showToast(t("已同步至云端"))
                     }
                     "CONFLICT" -> {
-                        pendingConflictMode = true
-                        showWebdavConflictSheet = true
+                        performSmartMergeWithRemote(creds, manual = manual)
                     }
                     "DOWNLOADED" -> {
                         if (content != null) {
@@ -1559,6 +1700,153 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private fun formatAutoMergeToast(stats: MergeStats): String {
+        val isEn = t("保留本机") != "保留本机"
+        val parts = mutableListOf<String>()
+        if (stats.autoAddedFromRemote > 0) {
+            parts.add(if (isEn) "+${stats.autoAddedFromRemote} added" else "新增 ${stats.autoAddedFromRemote}")
+        }
+        if (stats.autoUpdatedFromRemote > 0) {
+            parts.add(if (isEn) "${stats.autoUpdatedFromRemote} updated" else "更新 ${stats.autoUpdatedFromRemote}")
+        }
+        if (stats.autoDeletedFromRemote > 0) {
+            parts.add(if (isEn) "${stats.autoDeletedFromRemote} deleted" else "删除 ${stats.autoDeletedFromRemote}")
+        }
+        if (parts.isEmpty()) return t("已自动无损合并云端变更")
+        return if (isEn) "Auto-merged: ${parts.joinToString(", ")}" else "已自动合并：${parts.joinToString("、")}"
+    }
+
+    private fun performSmartMergeWithRemote(creds: Triple<String, String, String>, manual: Boolean) {
+        if (webdavSyncing) return
+        webdavSyncing = true
+        val localJson = buildPayloadJsonString()
+        val key = masterKeyB64
+        val salt = saltB64
+        viewModelScope.launch {
+            val dlRes = withContext(Dispatchers.IO) {
+                runCatching { RustCore.webdavDownload(creds.first, creds.second, creds.third) }
+            }
+            dlRes.onFailure { err ->
+                webdavSyncing = false
+                if (manual || isWebDavAuthError(err)) {
+                    showToast(formatWebDavError(err, true), true)
+                }
+                return@launch
+            }
+            val dl = dlRes.getOrNull() ?: run {
+                webdavSyncing = false
+                return@launch
+            }
+            val (remoteSalt, remoteCipher) = parseVaultFileContent(dl.content)
+            val sameSalt = remoteSalt.isEmpty() || remoteSalt == salt
+            val remoteJson = if (sameSalt && key.isNotEmpty()) {
+                runCatching { RustCore.decryptVault(remoteCipher, key) }.getOrNull()
+            } else null
+
+            if (remoteJson == null) {
+                webdavSyncing = false
+                pendingRemoteContent = dl.content
+                pendingRemoteStat = dl.stat
+                showRemoteSaltPwdDialog = true
+                return@launch
+            }
+
+            val mergeRes = withContext(Dispatchers.IO) {
+                runCatching {
+                    val baseRaw = runCatching { RustCore.loadVaultBaseFile(dataDir) }.getOrDefault("")
+                    val baseJson = if (baseRaw.isNotBlank()) {
+                        val (bSalt, bCipher) = parseVaultFileContent(baseRaw)
+                        if (bSalt.isEmpty() || bSalt == salt) {
+                            runCatching { RustCore.decryptVault(bCipher, key) }.getOrNull()
+                        } else null
+                    } else null
+                    RustCore.mergeVaults(localJson, remoteJson, baseJson)
+                }
+            }
+
+            mergeRes.onFailure { err ->
+                webdavSyncing = false
+                if (manual) showToast(err.message ?: t("同步失败"), true)
+            }.onSuccess { merged ->
+                if (merged.conflicts.isEmpty()) {
+                    applyDecryptedPayload(merged.mergedJson)
+                    persistVaultInternal(markDirty = false)
+                    val upRes = withContext(Dispatchers.IO) {
+                        runCatching { RustCore.webdavUpload(dataDir, creds.first, creds.second, creds.third) }
+                    }
+                    webdavSyncing = false
+                    upRes.onSuccess { newStat ->
+                        saveCurrentVaultAsBase()
+                        updateSnapshotAndSyncTime(newStat)
+                        showToast(formatAutoMergeToast(merged.stats))
+                    }.onFailure { err ->
+                        localDirty = true
+                        saveMeta()
+                        if (manual || isWebDavAuthError(err)) {
+                            showToast(formatWebDavError(err, false), true)
+                        }
+                    }
+                } else {
+                    webdavSyncing = false
+                    pendingMergedJson = merged.mergedJson
+                    pendingMergeConflicts = merged.conflicts
+                    pendingConflictMode = true
+                    showWebdavConflictSheet = true
+                }
+            }
+        }
+    }
+
+    fun applyPendingMergeResolutions(choices: Map<String, String>) {
+        val conflicts = pendingMergeConflicts
+        val mergedJson = pendingMergedJson
+        if (conflicts.isEmpty() || mergedJson.isEmpty()) {
+            showWebdavConflictSheet = false
+            return
+        }
+        val creds = resolveWebDavCredentials() ?: run {
+            showToast(t("请先保存服务器配置"), true)
+            return
+        }
+        showWebdavConflictSheet = false
+        webdavSyncing = true
+        viewModelScope.launch {
+            val applyRes = withContext(Dispatchers.IO) {
+                runCatching { RustCore.applyMergeResolutions(mergedJson, conflicts, choices) }
+            }
+            applyRes.onFailure { err ->
+                webdavSyncing = false
+                showToast(err.message ?: t("同步失败"), true)
+            }.onSuccess { finalJson ->
+                applyDecryptedPayload(finalJson)
+                persistVaultInternal(markDirty = false)
+                val upRes = withContext(Dispatchers.IO) {
+                    runCatching { RustCore.webdavUpload(dataDir, creds.first, creds.second, creds.third) }
+                }
+                webdavSyncing = false
+                pendingMergeConflicts = emptyList()
+                pendingMergedJson = ""
+                pendingConflictMode = false
+                upRes.onSuccess { newStat ->
+                    saveCurrentVaultAsBase()
+                    updateSnapshotAndSyncTime(newStat)
+                    showToast(t("已合并并同步至云端"))
+                }.onFailure { err ->
+                    localDirty = true
+                    saveMeta()
+                    showToast(formatWebDavError(err, false), true)
+                }
+            }
+        }
+    }
+
+    fun cancelPendingMerge() {
+        showWebdavConflictSheet = false
+        pendingMergeConflicts = emptyList()
+        pendingMergedJson = ""
+        pendingConflictMode = false
+    }
+
     fun resolveConflictUseLocal() {
         showWebdavConflictSheet = false
         val creds = resolveWebDavCredentials() ?: return
@@ -1569,6 +1857,7 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
             }
             webdavSyncing = false
             res.onSuccess { stat ->
+                saveCurrentVaultAsBase()
                 updateSnapshotAndSyncTime(stat)
                 showToast(t("已用本机数据覆盖云端"))
             }.onFailure { err ->
@@ -1606,6 +1895,7 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
                 val plain = RustCore.decryptVault(cipher, masterKeyB64)
                 applyDecryptedPayload(plain)
                 RustCore.saveVaultFile(dataDir, "$remoteSalt:$cipher")
+                runCatching { RustCore.saveVaultBaseFile(dataDir, "$remoteSalt:$cipher") }
                 updateSnapshotAndSyncTime(stat)
                 if (isConflictOverride) showToast(t("已下载云端版本并更新本机"))
                 else if (manual) showToast(t("已从云端更新"))
@@ -1649,6 +1939,7 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 applyDecryptedPayload(plain)
                 RustCore.saveVaultFile(dataDir, content.trim())
+                runCatching { RustCore.saveVaultBaseFile(dataDir, content.trim()) }
                 updateSnapshotAndSyncTime(stat)
                 pendingRemoteContent = null
                 pendingRemoteStat = null
@@ -1695,6 +1986,7 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
                     val normalized = normalizeWebDavUrlPreview(u)
                     RustCore.saveWebdavConfig(dataDir, normalized, usr, passEnc)
                     RustCore.saveVaultFile(dataDir, "$remoteSalt:$cipher")
+                    runCatching { RustCore.saveVaultBaseFile(dataDir, "$remoteSalt:$cipher") }
                     Triple(remoteSalt, derivedKey, plain to dl.stat)
                 }
             }
@@ -1894,17 +2186,19 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
         fileName: String,
         sourceType: ImportSourceType,
         password: String,
+        keyfilePath: String? = null,
         onPreviewReady: (ImportPreviewData) -> Unit
     ) {
-        if (password.isEmpty()) {
+        val isKdbx = sourceType == ImportSourceType.KDBX || fileName.lowercase(Locale.ROOT).endsWith(".kdbx")
+        if (password.isEmpty() && !(isKdbx && !keyfilePath.isNullOrBlank())) {
             showToast(t("请输入备份文件解密密码"), true)
             return
         }
         viewModelScope.launch {
             val res = withContext(Dispatchers.Default) {
                 runCatching {
-                    if (sourceType == ImportSourceType.KDBX || fileName.lowercase(Locale.ROOT).endsWith(".kdbx")) {
-                        val jsonStr = RustCore.importKdbx(cachedPath, password)
+                    if (isKdbx) {
+                        val jsonStr = RustCore.importKdbx(cachedPath, password, keyfilePath)
                         val obj = JSONObject(jsonStr)
                         val iArr = obj.optJSONArray("items") ?: JSONArray()
                         val parsedItems = mutableListOf<VaultItem>()
@@ -2127,16 +2421,19 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
             )
         }
 
-        // CSV parsing (Chrome / Edge / Safari / Firefox)
+        // CSV parsing (Chrome / Edge / Safari / Firefox / 1Password / LastPass / Bitwarden)
         val rows = parseCsvRows(trimmed)
         if (rows.size >= 2) {
             val headers = rows.first().map { it.trim().lowercase(Locale.ROOT) }
-            val titleIdx = headers.indexOfFirst { it in listOf("name", "title", "website", "service", "名称", "标题") }
+            val titleIdx = headers.indexOfFirst { it in listOf("name", "title", "service", "名称", "标题") }
             val urlIdx = headers.indexOfFirst { it in listOf("url", "website", "origin", "login_uri", "uri", "网址") }
             val userIdx = headers.indexOfFirst { it in listOf("username", "login_username", "user", "email", "账号", "用户名") }
             val passIdx = headers.indexOfFirst { it in listOf("password", "login_password", "pass", "密码") }
             val noteIdx = headers.indexOfFirst { it in listOf("note", "notes", "extra", "备注") }
-            val folderIdx = headers.indexOfFirst { it in listOf("folder", "grouping", "group", "分组", "文件夹") }
+            val folderIdx = headers.indexOfFirst { it in listOf("folder", "grouping", "group", "vault", "分组", "文件夹") }
+            val otpIdx = headers.indexOfFirst { it in listOf("otpauth", "totp", "login_totp", "otp", "one-time password", "two_factor") }
+            val favIdx = headers.indexOfFirst { it in listOf("fav", "favorite", "isfavorite", "收藏") }
+            val typeIdx = headers.indexOfFirst { it in listOf("type", "类型") }
 
             for (rIdx in 1 until rows.size) {
                 val row = rows[rIdx]
@@ -2147,17 +2444,29 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
                 val note = row.getOrNull(noteIdx)?.trim().orEmpty()
                 val folder = normalizeFolderName(row.getOrNull(folderIdx)?.trim().orEmpty())
                 if (folder != DEFAULT_FOLDER) folderSet.add(folder)
-                if (title.isEmpty() && url.isEmpty() && user.isEmpty() && pass.isEmpty()) continue
+                if (title.isEmpty() && url.isEmpty() && user.isEmpty() && pass.isEmpty() && note.isEmpty()) continue
+                val rawOtp = row.getOrNull(otpIdx)?.trim().orEmpty()
+                val otpSecret = if (rawOtp.isNotEmpty() && (rawOtp.lowercase(Locale.ROOT).startsWith("otpauth://") || rawOtp.lowercase(Locale.ROOT).startsWith("steam://"))) {
+                    runCatching { RustCore.parseOtpauthUri(rawOtp).secret }.getOrDefault(rawOtp)
+                } else rawOtp
+                val favRaw = row.getOrNull(favIdx)?.trim()?.lowercase(Locale.ROOT).orEmpty()
+                val isFav = favRaw == "1" || favRaw == "true" || favRaw == "yes"
+                val typeRaw = row.getOrNull(typeIdx)?.trim()?.lowercase(Locale.ROOT).orEmpty()
+                val resolvedType = if (typeRaw.contains("note") || (url.isEmpty() && user.isEmpty() && pass.isEmpty() && note.isNotEmpty())) {
+                    ItemType.NOTE
+                } else ItemType.LOGIN
                 parsedItems.add(
                     VaultItem(
                         id = "imp_${System.currentTimeMillis()}_$rIdx",
-                        type = ItemType.LOGIN,
+                        type = resolvedType,
                         title = title.ifEmpty { url.ifEmpty { user } },
                         folder = folder,
                         username = user,
                         password = pass,
                         url = url,
                         notes = note,
+                        otpSecret = otpSecret,
+                        isFavorite = isFav,
                         updatedAt = nowUpdatedAt(),
                         strength = computePasswordStrength(pass)
                     )

@@ -1,5 +1,7 @@
 package app.suoxia.vault.ui
 
+import android.content.Intent
+import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -15,12 +17,14 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.outlined.Computer
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -421,6 +425,9 @@ fun WebDavSheet(
                     }
                 }
 
+                val ctx = LocalContext.current
+                var externalLinkTarget by remember { mutableStateOf<Pair<String, String>?>(null) }
+
                 if (vm.webdavConfigured) {
                     Box(modifier = Modifier.fillMaxWidth().padding(top = 4.dp), contentAlignment = Alignment.CenterEnd) {
                         Text(
@@ -431,6 +438,69 @@ fun WebDavSheet(
                             modifier = Modifier.clickable(enabled = !busy) { showDisconnectConfirm = true }.padding(4.dp)
                         )
                     }
+                }
+
+                // 底部单行配套桌面端轻提示条
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 6.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(p.subtle)
+                        .border(1.dp, p.border, RoundedCornerShape(12.dp))
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        Icons.Outlined.Computer,
+                        contentDescription = null,
+                        tint = p.brand,
+                        modifier = Modifier.size(15.dp)
+                    )
+                    Text(
+                        t("电脑端同步 · Win / macOS / Linux / 鸿蒙"),
+                        fontSize = 12.sp,
+                        color = p.fg.copy(alpha = 0.68f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = p.card,
+                        border = BorderStroke(1.dp, p.border),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable {
+                                externalLinkTarget = t("桌面端官网") to t("https://novanjex.github.io/SecureVault/")
+                            }
+                    ) {
+                        Text(
+                            t("获取桌面端"),
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = p.brand,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                        )
+                    }
+                }
+
+                externalLinkTarget?.let { (label, targetUrl) ->
+                    SvConfirmDialog(
+                        p = p,
+                        title = tf("将在浏览器中打开%s", label),
+                        message = targetUrl,
+                        confirmText = t("前往打开"),
+                        isDestructive = false,
+                        onDismiss = { externalLinkTarget = null },
+                        onConfirm = {
+                            externalLinkTarget = null
+                            runCatching {
+                                ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(targetUrl)))
+                            }
+                        }
+                    )
                 }
             }
         }
@@ -460,32 +530,211 @@ fun WebDavConflictSheet(
     p: SvPalette,
     vm: VaultViewModel
 ) {
-    SvActionSheet(p = p, onDismiss = { vm.showWebdavConflictSheet = false }) {
-        Text(t("发现同步冲突"), fontSize = 14.sp, fontWeight = FontWeight.Bold, color = p.fg, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth())
+    val conflicts = vm.pendingMergeConflicts
+    val choices = remember(conflicts) {
+        mutableStateMapOf<String, String>().apply {
+            conflicts.forEach { put(it.id, "local") }
+        }
+    }
+
+    fun fieldPreview(obj: org.json.JSONObject?, field: String): String {
+        if (obj == null || !obj.has(field) || obj.isNull(field)) return t("（空）")
+        val raw = obj.opt(field)
+        if (raw is String) {
+            if (raw.isEmpty()) return t("（空）")
+            if (field == "password" || field == "cardCvv" || field == "otpSecret") return "••••••••"
+            return if (raw.length > 40) raw.take(40) + "…" else raw
+        }
+        return raw?.toString() ?: t("（空）")
+    }
+
+    SvActionSheet(p = p, onDismiss = { vm.cancelPendingMerge() }) {
         Text(
-            t("本机与云端的备份数据均有更新，请选择保留哪一份："),
-            fontSize = 12.sp,
-            color = p.fg.copy(alpha = 0.65f),
+            t("发现同步冲突"),
+            fontSize = 15.sp,
+            fontWeight = FontWeight.Bold,
+            color = p.fg,
             textAlign = TextAlign.Center,
             modifier = Modifier.fillMaxWidth()
         )
+        Text(
+            t("被覆盖的密码会自动保存到历史密码中"),
+            fontSize = 11.sp,
+            color = p.fg.copy(alpha = 0.6f),
+            textAlign = TextAlign.Center,
+            modifier = Modifier.fillMaxWidth()
+        )
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = SvIndigo.copy(alpha = 0.12f),
+                modifier = Modifier.weight(1f).height(34.dp).clickable {
+                    conflicts.forEach { choices[it.id] = "local" }
+                }
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Text(t("全部保留本机"), color = SvIndigo, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                }
+            }
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = p.sub,
+                border = BorderStroke(1.dp, p.border),
+                modifier = Modifier.weight(1f).height(34.dp).clickable {
+                    conflicts.forEach { choices[it.id] = "remote" }
+                }
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Text(t("全部使用云端"), color = p.fg, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                }
+            }
+        }
+
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(max = 340.dp)
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            conflicts.forEach { c ->
+                val title = (c.local?.optString("title", "")?.ifEmpty { null }
+                    ?: c.remote?.optString("title", "")?.ifEmpty { null }
+                    ?: t("未命名条目"))
+                val selected = choices[c.id] ?: "local"
+                val isBoth = c.kind == "both_modified"
+                val badgeColor = if (isBoth) Color(0xFFF59E0B) else Color(0xFFEF4444)
+
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = p.card,
+                    border = BorderStroke(1.dp, p.border),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                title,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = p.fg,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(badgeColor.copy(alpha = 0.14f))
+                                    .padding(horizontal = 8.dp, vertical = 2.dp)
+                            ) {
+                                Text(
+                                    if (isBoth) t("双端修改") else t("删除冲突"),
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = badgeColor
+                                )
+                            }
+                        }
+
+                        if (c.kind == "local_deleted_remote_modified") {
+                            Text(
+                                "${t("本机")}: ${t("本机已删除")}  ·  ${t("云端")}: $title",
+                                fontSize = 11.sp,
+                                color = p.fg.copy(alpha = 0.65f)
+                            )
+                        } else if (c.kind == "remote_deleted_local_modified") {
+                            Text(
+                                "${t("本机")}: $title  ·  ${t("云端")}: ${t("云端已删除")}",
+                                fontSize = 11.sp,
+                                color = p.fg.copy(alpha = 0.65f)
+                            )
+                        }
+
+                        if (c.changedFields.isNotEmpty()) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(p.sub)
+                                    .padding(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                c.changedFields.take(4).forEach { field ->
+                                    Text(
+                                        "$field · ${t("本机")}: ${fieldPreview(c.local, field)} / ${t("云端")}: ${fieldPreview(c.remote, field)}",
+                                        fontSize = 11.sp,
+                                        color = p.fg.copy(alpha = 0.78f),
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = if (selected == "local") SvIndigo else p.sub,
+                                modifier = Modifier.weight(1f).height(36.dp).clickable { choices[c.id] = "local" }
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Text(
+                                        t("保留本机"),
+                                        color = if (selected == "local") Color.White else p.fg,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
+                            }
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = if (selected == "remote") SvIndigo else p.sub,
+                                modifier = Modifier.weight(1f).height(36.dp).clickable { choices[c.id] = "remote" }
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Text(
+                                        t("使用云端"),
+                                        color = if (selected == "remote") Color.White else p.fg,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         Surface(
             shape = RoundedCornerShape(12.dp),
             color = SvIndigo,
-            modifier = Modifier.fillMaxWidth().height(44.dp).clickable { vm.resolveConflictUseLocal() }
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(44.dp)
+                .clickable(enabled = !vm.webdavSyncing) {
+                    val map = conflicts.associate { it.id to (choices[it.id] ?: "local") }
+                    vm.applyPendingMergeResolutions(map)
+                }
         ) {
             Box(contentAlignment = Alignment.Center) {
-                Text(t("用本机覆盖云端"), color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-            }
-        }
-        Surface(
-            shape = RoundedCornerShape(12.dp),
-            color = p.sub,
-            border = BorderStroke(1.dp, p.border),
-            modifier = Modifier.fillMaxWidth().height(44.dp).clickable { vm.resolveConflictUseRemote() }
-        ) {
-            Box(contentAlignment = Alignment.Center) {
-                Text(t("用云端覆盖本机"), color = p.fg, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                Text(t("确认合并并同步"), color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
             }
         }
         Text(
@@ -493,7 +742,7 @@ fun WebDavConflictSheet(
             fontSize = 12.sp,
             color = p.fg.copy(alpha = 0.6f),
             textAlign = TextAlign.Center,
-            modifier = Modifier.fillMaxWidth().clickable { vm.showWebdavConflictSheet = false }.padding(vertical = 8.dp)
+            modifier = Modifier.fillMaxWidth().clickable { vm.cancelPendingMerge() }.padding(vertical = 8.dp)
         )
     }
 }
@@ -572,8 +821,11 @@ fun ImportFlowSheet(
     stagedFileName: String,
     stagedBadge: String,
     stagedPath: String,
+    stagedKeyfileName: String,
     previewData: ImportPreviewData?,
     onSelectSourceAndLaunchPicker: (ImportSourceType) -> Unit,
+    onPickKeyfile: () -> Unit,
+    onClearKeyfile: () -> Unit,
     onDecryptSubmit: (password: String) -> Unit,
     onResetToPick: () -> Unit,
     onDismiss: () -> Unit
@@ -625,11 +877,11 @@ fun ImportFlowSheet(
                             onSelectSourceAndLaunchPicker(ImportSourceType.SUOXIA_JSON)
                         }
                         SvHairlineDivider(p)
-                        ImportFormatRow(p, t("KeePass 数据库 (.kdbx)"), t("支持文件夹分组与 2FA 动态密钥")) {
+                        ImportFormatRow(p, t("KeePass 数据库 (.kdbx)"), t("支持密码 / 密钥文件、文件夹与 2FA 动态密钥")) {
                             onSelectSourceAndLaunchPicker(ImportSourceType.KDBX)
                         }
                         SvHairlineDivider(p)
-                        ImportFormatRow(p, t("浏览器 / 第三方密码 (.csv / .json)"), t("自动识别 Chrome、Edge、Safari、Firefox、Bitwarden 等")) {
+                        ImportFormatRow(p, t("浏览器 / 第三方密码 (.csv / .json)"), t("自动识别 Chrome、Edge、Safari、Firefox、1Password、LastPass、Bitwarden 等")) {
                             onSelectSourceAndLaunchPicker(ImportSourceType.BROWSER_CSV_JSON)
                         }
                     }
@@ -662,11 +914,55 @@ fun ImportFlowSheet(
                         value = decryptPwd,
                         onValueChange = { decryptPwd = it },
                         placeholder = t("输入备份文件密码"),
-                        label = t("文件解密密码 *"),
+                        label = if (sourceType == ImportSourceType.KDBX) t("数据库密码（若仅用密钥文件可留空）") else t("文件解密密码 *"),
                         isPassword = true,
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
                         keyboardActions = KeyboardActions(onDone = { if (!vm.isBusy) onDecryptSubmit(decryptPwd) })
                     )
+                    if (sourceType == ImportSourceType.KDBX) {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(t("密钥文件（可选）"), fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = p.fg.copy(alpha = 0.75f), modifier = Modifier.padding(horizontal = 4.dp))
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = p.card,
+                                border = BorderStroke(1.dp, p.border),
+                                modifier = Modifier.fillMaxWidth().clickable { onPickKeyfile() }
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                        Text(
+                                            text = stagedKeyfileName.ifEmpty { t("选择密钥文件 (.keyx / .key)") },
+                                            fontSize = 13.sp,
+                                            fontWeight = FontWeight.Medium,
+                                            color = if (stagedKeyfileName.isEmpty()) p.brand else p.fg,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = if (stagedKeyfileName.isEmpty()) t("未配置密钥文件可直接留空") else t("已附加密钥文件"),
+                                            fontSize = 11.sp,
+                                            color = if (stagedKeyfileName.isEmpty()) p.fg.copy(alpha = 0.5f) else SvEmerald
+                                        )
+                                    }
+                                    if (stagedKeyfileName.isNotEmpty()) {
+                                        Text(
+                                            text = t("清除"),
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.Medium,
+                                            color = p.fg.copy(alpha = 0.6f),
+                                            modifier = Modifier.clickable { onClearKeyfile() }.padding(horizontal = 6.dp, vertical = 4.dp)
+                                        )
+                                    } else {
+                                        Text("›", fontSize = 16.sp, color = p.fg.copy(alpha = 0.35f))
+                                    }
+                                }
+                            }
+                        }
+                    }
                     Surface(
                         shape = RoundedCornerShape(16.dp),
                         color = if (vm.isBusy) p.brand.copy(alpha = 0.55f) else p.brand,

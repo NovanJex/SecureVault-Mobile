@@ -78,6 +78,32 @@ export interface WebDavSnapshot {
   size: number;
 }
 
+export interface MergeStats {
+  autoAddedFromRemote: number;
+  autoUpdatedFromRemote: number;
+  autoDeletedFromRemote: number;
+  localOnlyKept: number;
+  conflictCount: number;
+}
+
+export interface MergeConflict {
+  id: string;
+  kind: string;
+  local: Record<string, Object> | null;
+  remote: Record<string, Object> | null;
+  changedFields: string[];
+}
+
+export interface MergeResult {
+  mergedJson: string;
+  conflicts: MergeConflict[];
+  stats: MergeStats;
+}
+
+export interface ApplyMergeResult {
+  finalJson: string;
+}
+
 export type WebDavPresetKey = 'generic' | 'nextcloud' | 'nas' | 'jianguoyun';
 
 export interface WebDavPreset {
@@ -104,6 +130,13 @@ export interface ParsedOtpUri {
   issuer: string;
   account: string;
   secret: string;
+}
+
+export interface BatchTotpImportResult {
+  source: string;
+  tokens: ParsedOtpUri[];
+  skippedHotp: number;
+  skippedInvalid: number;
 }
 
 export type ImportSourceKey = 'suoxia' | 'kdbx' | 'browser';
@@ -185,12 +218,26 @@ export function evaluatePasswordStrength(pwd: string): PasswordStrength {
 
 export function formatUpdatedAt(date?: Date): string {
   const d = date ?? new Date();
-  const yyyy = d.getFullYear().toString();
-  const mm = (d.getMonth() + 1).toString().padStart(2, '0');
-  const dd = d.getDate().toString().padStart(2, '0');
-  const hh = d.getHours().toString().padStart(2, '0');
-  const mi = d.getMinutes().toString().padStart(2, '0');
-  return `${yyyy}-${mm}-${dd} ${hh}:${mi}`;
+  return d.toISOString();
+}
+
+export function formatDisplayUpdatedAt(raw?: string): string {
+  const s = (raw ?? '').trim();
+  if (s.length === 0) {
+    return '-';
+  }
+  if (s.includes('T')) {
+    const parsed = new Date(s);
+    if (!Number.isNaN(parsed.getTime())) {
+      const yyyy = parsed.getFullYear().toString();
+      const mm = (parsed.getMonth() + 1).toString().padStart(2, '0');
+      const dd = parsed.getDate().toString().padStart(2, '0');
+      const hh = parsed.getHours().toString().padStart(2, '0');
+      const mi = parsed.getMinutes().toString().padStart(2, '0');
+      return `${yyyy}-${mm}-${dd} ${hh}:${mi}`;
+    }
+  }
+  return s;
 }
 
 export function formatDateStamp(date?: Date): string {

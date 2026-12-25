@@ -1,5 +1,6 @@
 package app.suoxia.vault.bridge
 
+import org.json.JSONArray
 import org.json.JSONObject
 
 data class WebDavStat(
@@ -18,6 +19,29 @@ data class WebDavConfigRecord(
     val url: String,
     val username: String,
     val passwordEnc: String
+)
+
+data class MergeStats(
+    val autoAddedFromRemote: Int,
+    val autoUpdatedFromRemote: Int,
+    val autoDeletedFromRemote: Int,
+    val localOnlyKept: Int,
+    val conflictCount: Int
+)
+
+data class MergeConflict(
+    val id: String,
+    val kind: String,
+    val local: JSONObject?,
+    val remote: JSONObject?,
+    val changedFields: List<String>,
+    val rawJson: JSONObject
+)
+
+data class MergeResult(
+    val mergedJson: String,
+    val conflicts: List<MergeConflict>,
+    val stats: MergeStats
 )
 
 object RustCore {
@@ -63,6 +87,78 @@ object RustCore {
     fun loadVaultFile(dataDir: String): String =
         invoke("load_vault_file", mapOf("dataDir" to dataDir)) as String
 
+    fun saveVaultBaseFile(dataDir: String, ciphertextB64: String) {
+        invoke("save_vault_base_file", mapOf("dataDir" to dataDir, "ciphertextB64" to ciphertextB64))
+    }
+
+    fun loadVaultBaseFile(dataDir: String): String =
+        invoke("load_vault_base_file", mapOf("dataDir" to dataDir)) as String
+
+    fun clearVaultBaseFile(dataDir: String) {
+        invoke("clear_vault_base_file", mapOf("dataDir" to dataDir))
+    }
+
+    fun mergeVaults(
+        localJson: String,
+        remoteJson: String,
+        baseJson: String? = null,
+        nowIso: String? = null
+    ): MergeResult {
+        val args = mutableMapOf<String, Any?>(
+            "localJson" to localJson,
+            "remoteJson" to remoteJson
+        )
+        if (!baseJson.isNullOrEmpty()) args["baseJson"] = baseJson
+        if (!nowIso.isNullOrEmpty()) args["nowIso"] = nowIso
+        val obj = invoke("merge_vaults", args) as JSONObject
+        val mergedJson = obj.optString("mergedJson", "")
+        val cArr = obj.optJSONArray("conflicts") ?: JSONArray()
+        val conflicts = (0 until cArr.length()).mapNotNull { i ->
+            val co = cArr.optJSONObject(i) ?: return@mapNotNull null
+            val cfArr = co.optJSONArray("changedFields") ?: JSONArray()
+            val fields = (0 until cfArr.length()).mapNotNull { j ->
+                cfArr.optString(j, "").ifEmpty { null }
+            }
+            MergeConflict(
+                id = co.optString("id", ""),
+                kind = co.optString("kind", "both_modified"),
+                local = if (co.isNull("local")) null else co.optJSONObject("local"),
+                remote = if (co.isNull("remote")) null else co.optJSONObject("remote"),
+                changedFields = fields,
+                rawJson = co
+            )
+        }
+        val st = obj.optJSONObject("stats") ?: JSONObject()
+        val stats = MergeStats(
+            autoAddedFromRemote = st.optInt("autoAddedFromRemote", 0),
+            autoUpdatedFromRemote = st.optInt("autoUpdatedFromRemote", 0),
+            autoDeletedFromRemote = st.optInt("autoDeletedFromRemote", 0),
+            localOnlyKept = st.optInt("localOnlyKept", 0),
+            conflictCount = st.optInt("conflictCount", conflicts.size)
+        )
+        return MergeResult(mergedJson = mergedJson, conflicts = conflicts, stats = stats)
+    }
+
+    fun applyMergeResolutions(
+        mergedJson: String,
+        conflicts: List<MergeConflict>,
+        choices: Map<String, String>,
+        nowIso: String? = null
+    ): String {
+        val cArr = JSONArray()
+        conflicts.forEach { cArr.put(it.rawJson) }
+        val choiceObj = JSONObject()
+        choices.forEach { (k, v) -> choiceObj.put(k, v) }
+        val args = mutableMapOf<String, Any?>(
+            "mergedJson" to mergedJson,
+            "conflicts" to cArr,
+            "choices" to choiceObj
+        )
+        if (!nowIso.isNullOrEmpty()) args["nowIso"] = nowIso
+        val obj = invoke("apply_merge_resolutions", args) as JSONObject
+        return obj.getString("finalJson")
+    }
+
     fun writeExportFile(path: String, content: String) {
         invoke("write_export_file", mapOf("path" to path, "content" to content))
     }
@@ -74,8 +170,13 @@ object RustCore {
         invoke("export_kdbx", mapOf("path" to path, "itemsJson" to itemsJson, "password" to password))
     }
 
-    fun importKdbx(path: String, password: String): String =
-        invoke("import_kdbx", mapOf("path" to path, "password" to password)) as String
+    fun importKdbx(path: String, password: String, keyfilePath: String? = null): String {
+        val args = mutableMapOf<String, Any>("path" to path, "password" to password)
+        if (!keyfilePath.isNullOrBlank()) {
+            args["keyfilePath"] = keyfilePath
+        }
+        return invoke("import_kdbx", args) as String
+    }
 
     data class TotpResult(val code: String, val remaining: Int, val period: Int)
 
@@ -88,9 +189,38 @@ object RustCore {
 
     data class ParsedOtpUri(val issuer: String, val account: String, val secret: String)
 
+    data class BatchTotpImportResult(
+        val source: String,
+        val tokens: List<ParsedOtpUri>,
+        val skippedHotp: Int,
+        val skippedInvalid: Int
+    )
+
     fun parseOtpauthUri(uri: String): ParsedOtpUri {
         val obj = invoke("parse_otpauth_uri", mapOf("uri" to uri)) as JSONObject
         return ParsedOtpUri(obj.getString("issuer"), obj.getString("account"), obj.getString("secret"))
+    }
+
+    fun parseBatchTotpImport(content: String): BatchTotpImportResult {
+        val obj = invoke("parse_batch_totp_import", mapOf("content" to content)) as JSONObject
+        val arr = obj.optJSONArray("tokens") ?: JSONArray()
+        val list = mutableListOf<ParsedOtpUri>()
+        for (i in 0 until arr.length()) {
+            val item = arr.optJSONObject(i) ?: continue
+            list.add(
+                ParsedOtpUri(
+                    issuer = item.optString("issuer", ""),
+                    account = item.optString("account", ""),
+                    secret = item.optString("secret", "")
+                )
+            )
+        }
+        return BatchTotpImportResult(
+            source = obj.optString("source", "uri_list"),
+            tokens = list,
+            skippedHotp = obj.optInt("skippedHotp", 0),
+            skippedInvalid = obj.optInt("skippedInvalid", 0)
+        )
     }
 
     fun generatePassword(

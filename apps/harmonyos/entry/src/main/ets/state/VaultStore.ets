@@ -18,7 +18,10 @@ import {
   ImportStrategy,
   ItemType,
   KdfType,
+  MergeConflict,
+  MergeStats,
   normalizeFolderName,
+  ParsedOtpUri,
   PasswordHistoryEntry,
   StandaloneTotp,
   ThemeMode,
@@ -190,6 +193,7 @@ export class VaultStore {
   @Trace webdavUser: string = '';
   @Trace webdavSyncing: boolean = false;
   @Trace showWebDavConflict: boolean = false;
+  @Trace pendingMergeConflicts: MergeConflict[] = [];
   @Trace showRemotePwdPrompt: boolean = false;
 
   // Generator history per mode (max 6 each)
@@ -208,6 +212,8 @@ export class VaultStore {
   private kdfType: KdfType = 'argon2id';
   private folderRecords: VaultFolder[] = [];
   private extraPayloadFields: Record<string, Object> = {};
+  private tombstones: Record<string, string> = {};
+  private pendingMergedJson: string = '';
   private webdavLocalDirty: boolean = false;
   private webdavSnapshot: WebDavSnapshot = { etag: '', lastModified: '', size: 0 };
   private syncDebounceTimer: number = -1;
@@ -945,11 +951,26 @@ export class VaultStore {
     const rootKeys = Object.keys(root);
     for (let i = 0; i < rootKeys.length; i++) {
       const k = rootKeys[i];
-      if (k !== 'items' && k !== 'folders' && k !== 'standaloneTotps') {
+      if (k !== 'items' && k !== 'folders' && k !== 'standaloneTotps' && k !== 'tombstones') {
         extras[k] = root[k];
       }
     }
     this.extraPayloadFields = extras;
+
+    const parsedTombs: Record<string, string> = {};
+    const rawTombs = root['tombstones'];
+    if (rawTombs && typeof rawTombs === 'object') {
+      const tRec = rawTombs as Record<string, Object>;
+      const tKeys = Object.keys(tRec);
+      for (let i = 0; i < tKeys.length; i++) {
+        const tk = tKeys[i];
+        const tv = tRec[tk];
+        if (tk.length > 0 && typeof tv === 'string' && tv.length > 0) {
+          parsedTombs[tk] = tv;
+        }
+      }
+    }
+    this.tombstones = parsedTombs;
 
     // Parse items
     const parsedItems: VaultItem[] = [];
@@ -1038,6 +1059,7 @@ export class VaultStore {
     out['items'] = serializedItems as Object;
     out['folders'] = this.folderRecords as Object;
     out['standaloneTotps'] = this.standaloneTotps as Object;
+    out['tombstones'] = this.tombstones as Object;
     return JSON.stringify(out);
   }
 
@@ -1247,7 +1269,7 @@ export class VaultStore {
           identityPhone: it.identityPhone,
           identityAddress: it.identityAddress,
           isFavorite: newState,
-          updatedAt: it.updatedAt,
+          updatedAt: new Date().toISOString(),
           deletedAt: it.deletedAt,
           strength: it.strength,
           passwordHistory: it.passwordHistory,
@@ -1275,6 +1297,7 @@ export class VaultStore {
       const it = this.items[i];
       if (it.id === itemId) {
         it.deletedAt = nowStr;
+        it.updatedAt = nowStr;
       }
       nextList.push(it);
     }
@@ -1284,11 +1307,13 @@ export class VaultStore {
   }
 
   restoreFromTrash(itemId: string): void {
+    const nowStr = new Date().toISOString();
     const nextList: VaultItem[] = [];
     for (let i = 0; i < this.items.length; i++) {
       const it = this.items[i];
       if (it.id === itemId) {
         it.deletedAt = undefined;
+        it.updatedAt = nowStr;
       }
       nextList.push(it);
     }
@@ -1299,17 +1324,103 @@ export class VaultStore {
 
   purgeItem(itemId: string): void {
     this.items = this.items.filter((it: VaultItem) => it.id !== itemId);
+    this.tombstones[itemId] = formatUpdatedAt();
     this.persistVault();
     this.showToast(t('已彻底删除'));
   }
 
   emptyTrash(): void {
+    const nowIso = formatUpdatedAt();
+    for (let i = 0; i < this.items.length; i++) {
+      if (this.items[i].deletedAt) {
+        this.tombstones[this.items[i].id] = nowIso;
+      }
+    }
     this.items = this.items.filter((it: VaultItem) => !it.deletedAt);
     this.persistVault();
     this.showToast(t('已清空回收站'));
   }
 
   // ---- Standalone 2FA ----
+  totpDedupKey(secret: string): string {
+    const s = secret.trim();
+    const lower = s.toLowerCase();
+    if (lower.startsWith('steam://')) {
+      return 'steam:' + s.slice(8).toUpperCase().replace(/[\s\-=]/g, '');
+    }
+    if (lower.startsWith('otpauth://')) {
+      const qIdx = s.indexOf('?');
+      if (qIdx >= 0) {
+        const pairs = s.slice(qIdx + 1).split('&');
+        for (let i = 0; i < pairs.length; i++) {
+          const eqIdx = pairs[i].indexOf('=');
+          if (eqIdx > 0 && pairs[i].slice(0, eqIdx).toLowerCase() === 'secret') {
+            return decodeURIComponent(pairs[i].slice(eqIdx + 1)).toUpperCase().replace(/[\s\-=]/g, '');
+          }
+        }
+      }
+    }
+    return s.toUpperCase().replace(/[\s\-=]/g, '');
+  }
+
+  existingTotpDedupKeys(): Set<string> {
+    const keys: Set<string> = new Set<string>();
+    for (let i = 0; i < this.standaloneTotps.length; i++) {
+      const k = this.totpDedupKey(this.standaloneTotps[i].secret);
+      if (k.length > 0) {
+        keys.add(k);
+      }
+    }
+    return keys;
+  }
+
+  addStandaloneTotpsBatch(tokens: ParsedOtpUri[]): number {
+    const existing = this.existingTotpDedupKeys();
+    const toAdd: StandaloneTotp[] = [];
+    let skipped = 0;
+    const now = Date.now();
+    for (let i = 0; i < tokens.length; i++) {
+      const tk = tokens[i];
+      const key = this.totpDedupKey(tk.secret);
+      if (key.length === 0 || existing.has(key)) {
+        skipped += 1;
+        continue;
+      }
+      existing.add(key);
+      const iss = tk.issuer.trim();
+      toAdd.push({
+        id: `totp_batch_${now}_${i}`,
+        issuer: iss.length > 0 ? iss : t('两步验证'),
+        account: tk.account.trim(),
+        secret: tk.secret,
+      });
+    }
+    if (toAdd.length > 0) {
+      const next: StandaloneTotp[] = [];
+      for (let i = 0; i < this.standaloneTotps.length; i++) {
+        next.push(this.standaloneTotps[i]);
+      }
+      for (let i = 0; i < toAdd.length; i++) {
+        next.push(toAdd[i]);
+      }
+      this.standaloneTotps = next;
+      this.persistVault();
+      if (skipped > 0) {
+        this.showToast(tf('已导入 {added} 个令牌（跳过 {skipped} 个重复）', 'Imported {added} tokens ({skipped} duplicates skipped)', {
+          'added': toAdd.length,
+          'skipped': skipped,
+        }));
+      } else {
+        this.showToast(tf('已批量导入 {count} 个 2FA 令牌', 'Imported {count} 2FA tokens', {
+          'count': toAdd.length,
+        }));
+      }
+    } else {
+      this.showToast(t('所有令牌均已存在，无需重复导入'), true);
+    }
+    return toAdd.length;
+  }
+
   addStandaloneTotp(issuer: string, account: string, secret: string): boolean {
     const cleanSecret = secret.trim();
     const normNew = cleanSecret.toUpperCase().replace(/[\s\-=]/g, '');
@@ -1479,6 +1590,10 @@ export class VaultStore {
     this.folderRecords = [];
     this.standaloneTotps = [];
     this.extraPayloadFields = {};
+    this.tombstones = {};
+    this.pendingMergeConflicts = [];
+    this.pendingMergedJson = '';
+    this.showWebDavConflict = false;
     this.pendingRemoteContent = '';
     this.pendingRemoteStat = null;
     this.genRandomHistory = [];
@@ -1734,6 +1849,17 @@ export class VaultStore {
     }
   }
 
+  private saveCurrentVaultAsBase(): void {
+    try {
+      const raw = RustCoreBridge.loadVaultFile(this.dataDir);
+      if (raw && raw.trim().length > 0) {
+        RustCoreBridge.saveVaultBaseFile(this.dataDir, raw);
+      }
+    } catch (_) {
+      // Ignore baseline save error
+    }
+  }
+
   disconnectWebDav(): void {
     if (this.syncDebounceTimer >= 0) {
       clearTimeout(this.syncDebounceTimer);
@@ -1741,6 +1867,7 @@ export class VaultStore {
     }
     try {
       RustCoreBridge.clearWebdavConfig(this.dataDir);
+      RustCoreBridge.clearVaultBaseFile(this.dataDir);
     } catch (_) {
       // Ignore
     }
@@ -1749,6 +1876,9 @@ export class VaultStore {
     this.webdavUser = '';
     this.webdavLastSync = '';
     this.webdavLocalDirty = false;
+    this.pendingMergeConflicts = [];
+    this.pendingMergedJson = '';
+    this.showWebDavConflict = false;
     this.webdavSnapshot = { etag: '', lastModified: '', size: 0 };
     this.saveMeta();
     this.showToast(t('已断开 WebDAV 同步'));
@@ -1791,7 +1921,7 @@ export class VaultStore {
         const dl = await RustCoreBridge.webdavDownloadAsync(creds.url, creds.username, creds.password);
         this.applyRemoteDownload(dl.content, dl.stat, isManual);
       } else if (remoteChanged && this.webdavLocalDirty) {
-        this.showWebDavConflict = true;
+        await this.performSmartMergeWithRemote(creds.url, creds.username, creds.password, isManual);
       } else if (!stat.exists || this.webdavLocalDirty) {
         const upStat = await RustCoreBridge.webdavUploadAsync(
           this.dataDir,
@@ -1799,6 +1929,7 @@ export class VaultStore {
           creds.username,
           creds.password
         );
+        this.saveCurrentVaultAsBase();
         this.updateSnapshotFromStat(upStat);
         this.webdavLocalDirty = false;
         this.webdavLastSync = this.formatSyncClock();
@@ -1820,6 +1951,135 @@ export class VaultStore {
     }
   }
 
+  private formatAutoMergeToast(stats: MergeStats): string {
+    const isEn = t('保留本机') !== '保留本机';
+    const parts: string[] = [];
+    if (stats.autoAddedFromRemote > 0) {
+      parts.push(isEn ? `+${stats.autoAddedFromRemote} added` : `新增 ${stats.autoAddedFromRemote}`);
+    }
+    if (stats.autoUpdatedFromRemote > 0) {
+      parts.push(isEn ? `${stats.autoUpdatedFromRemote} updated` : `更新 ${stats.autoUpdatedFromRemote}`);
+    }
+    if (stats.autoDeletedFromRemote > 0) {
+      parts.push(isEn ? `${stats.autoDeletedFromRemote} deleted` : `删除 ${stats.autoDeletedFromRemote}`);
+    }
+    if (parts.length === 0) {
+      return t('已自动无损合并云端变更');
+    }
+    return isEn ? `Auto-merged: ${parts.join(', ')}` : `已自动合并：${parts.join('、')}`;
+  }
+
+  private async performSmartMergeWithRemote(
+    url: string,
+    username: string,
+    password: string,
+    isManual: boolean
+  ): Promise<void> {
+    const dl = await RustCoreBridge.webdavDownloadAsync(url, username, password);
+    const parsed = this.parseVaultFileContent(dl.content);
+    const sameSalt = parsed.salt.length === 0 || parsed.salt === this.saltB64;
+    let remoteJson = '';
+    if (sameSalt && this.masterKeyB64.length > 0) {
+      try {
+        remoteJson = RustCoreBridge.decryptVault(parsed.cipher, this.masterKeyB64);
+      } catch (_) {
+        remoteJson = '';
+      }
+    }
+    if (remoteJson.length === 0) {
+      this.pendingRemoteContent = dl.content;
+      this.pendingRemoteStat = dl.stat;
+      this.showRemotePwdPrompt = true;
+      return;
+    }
+
+    const localJson = this.buildVaultPayloadJson();
+    let baseJson: string | undefined = undefined;
+    try {
+      const baseRaw = RustCoreBridge.loadVaultBaseFile(this.dataDir);
+      if (baseRaw && baseRaw.trim().length > 0) {
+        const bp = this.parseVaultFileContent(baseRaw);
+        if (bp.salt.length === 0 || bp.salt === this.saltB64) {
+          baseJson = RustCoreBridge.decryptVault(bp.cipher, this.masterKeyB64);
+        }
+      }
+    } catch (_) {
+      baseJson = undefined;
+    }
+
+    const merged = await RustCoreBridge.mergeVaultsAsync(localJson, remoteJson, baseJson);
+    if (merged.conflicts.length === 0) {
+      this.applyDecryptedPayloadJson(merged.mergedJson);
+      this.persistVault(false);
+      try {
+        const upStat = await RustCoreBridge.webdavUploadAsync(this.dataDir, url, username, password);
+        this.saveCurrentVaultAsBase();
+        this.updateSnapshotFromStat(upStat);
+        this.webdavLocalDirty = false;
+        this.webdavLastSync = this.formatSyncClock();
+        this.saveMeta();
+        this.showToast(this.formatAutoMergeToast(merged.stats));
+      } catch (e) {
+        this.webdavLocalDirty = true;
+        this.saveMeta();
+        if (isManual || this.isWebDavAuthError(e as Object)) {
+          this.showToast(this.formatWebDavError(e as Object, false), true);
+        }
+      }
+    } else {
+      this.pendingMergedJson = merged.mergedJson;
+      this.pendingMergeConflicts = merged.conflicts;
+      this.showWebDavConflict = true;
+    }
+  }
+
+  async applyPendingMergeResolutions(choices: Record<string, string>): Promise<void> {
+    const conflicts = this.pendingMergeConflicts;
+    const mergedJson = this.pendingMergedJson;
+    if (conflicts.length === 0 || mergedJson.length === 0) {
+      this.showWebDavConflict = false;
+      return;
+    }
+    const creds = this.getDecryptedWebDavCredentials();
+    if (!creds) {
+      this.showToast(t('请先保存服务器配置'), true);
+      return;
+    }
+    this.showWebDavConflict = false;
+    this.webdavSyncing = true;
+    try {
+      const finalJson = await RustCoreBridge.applyMergeResolutionsAsync(mergedJson, conflicts, choices);
+      this.applyDecryptedPayloadJson(finalJson);
+      this.persistVault(false);
+      this.pendingMergeConflicts = [];
+      this.pendingMergedJson = '';
+      const upStat = await RustCoreBridge.webdavUploadAsync(
+        this.dataDir,
+        creds.url,
+        creds.username,
+        creds.password
+      );
+      this.saveCurrentVaultAsBase();
+      this.updateSnapshotFromStat(upStat);
+      this.webdavLocalDirty = false;
+      this.webdavLastSync = this.formatSyncClock();
+      this.saveMeta();
+      this.showToast(t('已合并并同步至云端'));
+    } catch (e) {
+      this.webdavLocalDirty = true;
+      this.saveMeta();
+      this.showToast(this.formatWebDavError(e as Object, false), true);
+    } finally {
+      this.webdavSyncing = false;
+    }
+  }
+
+  cancelPendingMerge(): void {
+    this.showWebDavConflict = false;
+    this.pendingMergeConflicts = [];
+    this.pendingMergedJson = '';
+  }
+
   async resolveConflictUseLocal(): Promise<void> {
     this.showWebDavConflict = false;
     const creds = this.getDecryptedWebDavCredentials();
@@ -1834,6 +2094,7 @@ export class VaultStore {
         creds.username,
         creds.password
       );
+      this.saveCurrentVaultAsBase();
       this.updateSnapshotFromStat(upStat);
       this.webdavLocalDirty = false;
       this.webdavLastSync = this.formatSyncClock();
@@ -1870,6 +2131,11 @@ export class VaultStore {
         const plain = RustCoreBridge.decryptVault(parsed.cipher, this.masterKeyB64);
         this.applyDecryptedPayloadJson(plain);
         RustCoreBridge.saveVaultFile(this.dataDir, `${parsed.salt}:${parsed.cipher}`);
+        try {
+          RustCoreBridge.saveVaultBaseFile(this.dataDir, `${parsed.salt}:${parsed.cipher}`);
+        } catch (_) {
+          // Ignore baseline save error
+        }
         this.updateSnapshotFromStat(stat);
         this.webdavLocalDirty = false;
         this.webdavLastSync = this.formatSyncClock();
@@ -1937,6 +2203,11 @@ export class VaultStore {
       this.hasVault = true;
       this.applyDecryptedPayloadJson(attempt.plain);
       RustCoreBridge.saveVaultFile(this.dataDir, `${saltToUse}:${parsed.cipher}`);
+      try {
+        RustCoreBridge.saveVaultBaseFile(this.dataDir, `${saltToUse}:${parsed.cipher}`);
+      } catch (_) {
+        // Ignore baseline save error
+      }
       if (this.pendingRemoteStat) {
         this.updateSnapshotFromStat(this.pendingRemoteStat);
       }
@@ -1990,10 +2261,12 @@ export class VaultStore {
   async parseImportFile(
     source: ImportSourceKey,
     tempPath: string,
-    password: string
+    password: string,
+    keyfilePath?: string
   ): Promise<ImportParseResult> {
     if (source === 'kdbx') {
-      if (password.length === 0) {
+      const hasKeyfile = keyfilePath !== undefined && keyfilePath.trim().length > 0;
+      if (password.length === 0 && !hasKeyfile) {
         return {
           needsPassword: true,
           items: [],
@@ -2002,7 +2275,7 @@ export class VaultStore {
           badge: 'KeePass (.kdbx)',
         };
       }
-      const rawJson = await RustCoreBridge.importKdbxAsync(tempPath, password);
+      const rawJson = await RustCoreBridge.importKdbxAsync(tempPath, password, keyfilePath);
       const parsed = JSON.parse(rawJson) as Record<string, Object>;
       const rawItems = parsed['items'] as Array<Object>;
       const items: VaultItem[] = [];
@@ -2354,11 +2627,21 @@ export class VaultStore {
       h === 'note' || h === 'notes' || h === 'extra' || h === '备注'
     );
     const idxFolder = headers.findIndex((h: string) =>
-      h === 'folder' || h === 'grouping' || h === 'group' || h === '分组' || h === '文件夹'
+      h === 'folder' || h === 'grouping' || h === 'group' || h === 'vault' || h === '分组' || h === '文件夹'
+    );
+    const idxOtp = headers.findIndex((h: string) =>
+      h === 'otpauth' || h === 'totp' || h === 'login_totp' || h === 'otp' || h === 'one-time password' || h === 'two_factor'
+    );
+    const idxFav = headers.findIndex((h: string) =>
+      h === 'fav' || h === 'favorite' || h === 'isfavorite' || h === '收藏'
+    );
+    const idxType = headers.findIndex((h: string) =>
+      h === 'type' || h === '类型'
     );
 
     const items: VaultItem[] = [];
     const folderSet: Set<string> = new Set<string>();
+    let totpCount = 0;
     for (let i = 1; i < rows.length; i++) {
       const cols = rows[i];
       const getCol = (idx: number): string => (idx >= 0 && idx < cols.length ? cols[idx].trim() : '');
@@ -2371,18 +2654,38 @@ export class VaultStore {
       if (folder !== DEFAULT_FOLDER) {
         folderSet.add(folder);
       }
-      if (title.length === 0 && user.length === 0 && pass.length === 0) {
+      if (title.length === 0 && user.length === 0 && pass.length === 0 && notes.length === 0) {
         continue;
       }
+      const rawOtp = getCol(idxOtp);
+      let otpSecret = rawOtp;
+      if (rawOtp.length > 0 && (rawOtp.toLowerCase().startsWith('otpauth://') || rawOtp.toLowerCase().startsWith('steam://'))) {
+        try {
+          otpSecret = RustCoreBridge.parseOtpauthUri(rawOtp).secret;
+        } catch (_) {
+          otpSecret = rawOtp;
+        }
+      }
+      if (otpSecret.length > 0) {
+        totpCount += 1;
+      }
+      const favRaw = getCol(idxFav).toLowerCase();
+      const isFav = favRaw === '1' || favRaw === 'true' || favRaw === 'yes';
+      const typeRaw = getCol(idxType).toLowerCase();
+      const resolvedType: ItemType = (typeRaw.includes('note') || (url.length === 0 && user.length === 0 && pass.length === 0 && notes.length > 0))
+        ? 'note'
+        : 'login';
       items.push({
         id: `imp_csv_${Date.now()}_${i}`,
-        type: 'login',
+        type: resolvedType,
         title: title.length > 0 ? title : `Item ${i}`,
         folder: folder,
         username: user,
         password: pass,
         url: url,
         notes: notes,
+        otpSecret: otpSecret.length > 0 ? otpSecret : undefined,
+        isFavorite: isFav,
         updatedAt: formatUpdatedAt(),
         strength: evaluatePasswordStrength(pass),
       });
@@ -2391,7 +2694,7 @@ export class VaultStore {
       needsPassword: false,
       items: items,
       folders: Array.from(folderSet),
-      totpCount: 0,
+      totpCount: totpCount,
       badge: 'CSV',
     };
   }

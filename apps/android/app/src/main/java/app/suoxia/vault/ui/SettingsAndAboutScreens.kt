@@ -16,6 +16,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Code
+import androidx.compose.material.icons.outlined.Language
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -42,6 +43,7 @@ import app.suoxia.vault.security.BiometricAndKeystoreManager
 import app.suoxia.vault.state.VaultViewModel
 import kotlinx.coroutines.launch
 
+private const val MOBILE_WEBSITE_URL = "https://novanjex.github.io/SecureVault-Mobile/"
 private const val MOBILE_REPO_URL = "https://github.com/NovanJex/SecureVault-Mobile"
 private const val MOBILE_ISSUES_URL = "https://github.com/NovanJex/SecureVault-Mobile/issues"
 private const val FEEDBACK_EMAIL = "NovanJex@gmail.com"
@@ -1215,6 +1217,17 @@ fun AboutSheet(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(tf("版本 v%s", appVersion), fontSize = 11.sp, color = p.fg.copy(alpha = 0.55f))
+                        Text("  ·  ", fontSize = 11.sp, color = p.fg.copy(alpha = 0.55f))
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            modifier = Modifier.clickable {
+                                externalLinkTarget = t("官方网站") to t(MOBILE_WEBSITE_URL)
+                            }
+                        ) {
+                            Icon(Icons.Outlined.Language, null, tint = p.fg.copy(alpha = 0.65f), modifier = Modifier.size(14.dp))
+                            Text(t("官方网站"), fontSize = 11.sp, color = p.fg.copy(alpha = 0.65f))
+                        }
                         Text("  ·  ", fontSize = 11.sp, color = p.fg.copy(alpha = 0.55f))
                         Row(
                             verticalAlignment = Alignment.CenterVertically,

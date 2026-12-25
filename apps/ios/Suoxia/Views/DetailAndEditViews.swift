@@ -39,7 +39,7 @@ struct CredentialDetailView: View {
                                         .clipShape(Capsule())
                                         .fixedSize()
                                 }
-                                Text("\(VaultHelpers.displayFolderName(it.folder)) · \(AppI18n.isChinese ? "更新于 " : "Updated ")\(it.updatedAt)")
+                                Text("\(VaultHelpers.displayFolderName(it.folder)) · \(AppI18n.isChinese ? "更新于 " : "Updated ")\(VaultHelpers.displayUpdatedAt(it.updatedAt))")
                                     .font(.system(size: 12))
                                     .foregroundColor(.primary.opacity(0.55))
                                 if !it.expiresAt.isEmpty {

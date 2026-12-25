@@ -149,7 +149,28 @@ fun computePasswordStrength(password: String): String {
 }
 
 fun nowUpdatedAt(): String {
-    return SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US).format(Date())
+    return SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US).apply {
+        timeZone = java.util.TimeZone.getTimeZone("UTC")
+    }.format(Date())
+}
+
+fun formatDisplayUpdatedAt(raw: String): String {
+    val s = raw.trim()
+    if (s.isEmpty()) return "-"
+    if (s.contains("T")) {
+        val patterns = listOf("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", "yyyy-MM-dd'T'HH:mm:ss'Z'", "yyyy-MM-dd'T'HH:mm:ss")
+        for (pat in patterns) {
+            val parsed = runCatching {
+                SimpleDateFormat(pat, Locale.US).apply {
+                    timeZone = java.util.TimeZone.getTimeZone("UTC")
+                }.parse(s)
+            }.getOrNull()
+            if (parsed != null) {
+                return SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US).format(parsed)
+            }
+        }
+    }
+    return s
 }
 
 fun todayDateString(): String {

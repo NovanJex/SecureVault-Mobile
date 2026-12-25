@@ -7,17 +7,9 @@ on:
     paths:
       - 'docs/**'
       - 'screenshots/**'
-      - 'CHANGELOG.md'
-      - 'CHANGELOG_EN.md'
-      - '.github/workflows/pages.yml'
   release:
     types:
       - published
-  workflow_run:
-    workflows:
-      - 'Release Multi-Platform Build (Android / iOS / HarmonyOS)'
-    types:
-      - completed
   workflow_dispatch:
 
 permissions:
@@ -31,7 +23,6 @@ concurrency:
 
 jobs:
   build:
-    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout

@@ -17,15 +17,19 @@ import {
 } from '../components/OnboardingAndUnlock';
 import { ColoredCharSegment, colorizePasswordSegments, getPalette, ThemePalette } from '../components/UiTheme';
 import {
+  BatchTotpImportSheet,
   ChangeMasterPwdSheet,
   ImportFlowSheet,
+  TotpAddOptionsSheet,
   VerifyPwdSheet,
+  WebDavConflictSheet,
   WebDavSheet
 } from '../components/WebDavAndImportSheets';
 import { t, tf } from '../i18n/AppI18n';
 import {
   ALL_FOLDER_FILTER,
   AutoLockOption,
+  BatchTotpImportResult,
   ConfirmDialogRequest,
   DEFAULT_FOLDER,
   ExternalLinkRequest,
@@ -176,6 +180,9 @@ struct Index {
   @Local showEditSheet: boolean = false;
   @Local editingItem: VaultItem | null = null;
   @Local showAddTotpSheet: boolean = false;
+  @Local showTotpAddOptions: boolean = false;
+  @Local showBatchTotpSheet: boolean = false;
+  @Local pendingBatchTotp: BatchTotpImportResult | null = null;
   @Local editingTotp: StandaloneTotp | null = null;
   private totpListScroller: ListScroller = new ListScroller();
   @Local showFolderSheet: boolean = false;
@@ -243,6 +250,9 @@ struct Index {
     this.showEditSheet = false;
     this.editingItem = null;
     this.showAddTotpSheet = false;
+    this.showTotpAddOptions = false;
+    this.showBatchTotpSheet = false;
+    this.pendingBatchTotp = null;
     this.editingTotp = null;
     this.showFolderSheet = false;
     this.showTrashSheet = false;
@@ -888,6 +898,25 @@ struct Index {
           this.editingTotp = null;
         },
       })
+      Row().width(0).height(0).bindSheet($$this.showTotpAddOptions, this.TotpAddOptionsSheetBuilder(), {
+        height: SheetSize.FIT_CONTENT,
+        dragBar: true,
+        showClose: false,
+        backgroundColor: this.p().bgPage,
+        onDisappear: () => {
+          this.showTotpAddOptions = false;
+        },
+      })
+      Row().width(0).height(0).bindSheet($$this.showBatchTotpSheet, this.BatchTotpImportSheetBuilder(), {
+        height: SheetSize.FIT_CONTENT,
+        dragBar: true,
+        showClose: false,
+        backgroundColor: this.p().bgPage,
+        onDisappear: () => {
+          this.showBatchTotpSheet = false;
+          this.pendingBatchTotp = null;
+        },
+      })
       Row().width(0).height(0).bindSheet($$this.showFolderSheet, this.FolderSheetBuilder(), {
         height: SheetSize.FIT_CONTENT,
         dragBar: true,
@@ -1027,7 +1056,7 @@ struct Index {
         showClose: false,
         backgroundColor: this.p().bgPage,
         onDisappear: () => {
-          vaultStore.showWebDavConflict = false;
+          vaultStore.cancelPendingMerge();
         },
       })
 
@@ -1166,7 +1195,89 @@ struct Index {
         this.showAddTotpSheet = false;
         this.editingTotp = null;
       },
+      onBatchDetected: (batch: BatchTotpImportResult) => {
+        this.pendingBatchTotp = batch;
+        this.showBatchTotpSheet = true;
+      },
     })
+  }
+
+  @Builder
+  TotpAddOptionsSheetBuilder() {
+    TotpAddOptionsSheet({
+      onScan: () => {
+        this.showTotpAddOptions = false;
+        this.scanQrDirectlyForTotp();
+      },
+      onManual: () => {
+        this.showTotpAddOptions = false;
+        this.editingTotp = null;
+        this.showAddTotpSheet = true;
+      },
+      onImportFile: () => {
+        this.showTotpAddOptions = false;
+        this.importTotpFromFile();
+      },
+      onClose: () => {
+        this.showTotpAddOptions = false;
+      },
+    })
+  }
+
+  @Builder
+  BatchTotpImportSheetBuilder() {
+    BatchTotpImportSheet({
+      batch: this.pendingBatchTotp,
+      onClose: () => {
+        this.showBatchTotpSheet = false;
+        this.pendingBatchTotp = null;
+      },
+    })
+  }
+
+  private async scanQrDirectlyForTotp(): Promise<void> {
+    const ctx = getContext(this) as common.UIAbilityContext;
+    const raw = await SecurityService.scanQrCode(ctx);
+    if (!raw) {
+      return;
+    }
+    const trimmed = raw.trim();
+    try {
+      if (trimmed.toLowerCase().startsWith('otpauth-migration://')) {
+        const batch = RustCoreBridge.parseBatchTotpImport(trimmed);
+        this.pendingBatchTotp = batch;
+        this.showBatchTotpSheet = true;
+      } else {
+        const parsed = RustCoreBridge.parseOtpauthUri(trimmed);
+        if (vaultStore.addStandaloneTotp(parsed.issuer, parsed.account, parsed.secret)) {
+          vaultStore.showToast(t('已扫码添加动态令牌'));
+        }
+      }
+    } catch (e) {
+      vaultStore.showToast(t('无法识别该二维码，请扫描有效的两步验证二维码'), true);
+    }
+  }
+
+  private async importTotpFromFile(): Promise<void> {
+    const ctx = getContext(this) as common.UIAbilityContext;
+    const tempPath = vaultStore.getTempPath(`totp_import_${Date.now()}`);
+    try {
+      const picked = await SecurityService.pickFileToTempPath(ctx, tempPath, ['.txt', '.json', '.2fas']);
+      if (!picked) {
+        return;
+      }
+      try {
+        const content = RustCoreBridge.readExportFile(picked.tempPath);
+        const batch = RustCoreBridge.parseBatchTotpImport(content);
+        this.pendingBatchTotp = batch;
+        this.showBatchTotpSheet = true;
+      } finally {
+        SecurityService.deleteTempFile(picked.tempPath);
+      }
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      vaultStore.showToast(msg.length > 0 ? msg : t('文件解析失败'), true);
+    }
   }
 
   @Builder
@@ -1212,6 +1323,9 @@ struct Index {
       },
       onRequestConfirm: (req: ConfirmDialogRequest) => {
         this.requestConfirm(req);
+      },
+      onOpenExternalLink: (req: ExternalLinkRequest) => {
+        this.requestExternalLink(req);
       },
     })
   }
@@ -1661,76 +1775,7 @@ struct Index {
 
   @Builder
   WebDavConflictActionSheetBuilder() {
-    Column({ space: 12 }) {
-      Text(t('发现同步冲突'))
-        .fontSize(15)
-        .fontWeight(FontWeight.Bold)
-        .fontColor(this.p().fgMain)
-      Text(t('本机与云端的备份数据均有更新，请选择保留哪一份：'))
-        .fontSize(12)
-        .fontColor(this.p().fgMain)
-        .opacity(0.65)
-        .textAlign(TextAlign.Center)
-
-      // Grouped options card
-      Column() {
-        Row() {
-          Text(t('用本机覆盖云端'))
-            .fontSize(15)
-            .fontWeight(FontWeight.Medium)
-            .fontColor(this.p().brand)
-        }
-        .width('100%')
-        .height(52)
-        .justifyContent(FlexAlign.Center)
-        .alignItems(VerticalAlign.Center)
-        .onClick(() => {
-          vaultStore.resolveConflictUseLocal();
-        })
-
-        Divider().strokeWidth(0.5).color(this.p().divider).margin({ left: 16, right: 16 })
-
-        Row() {
-          Text(t('用云端覆盖本机'))
-            .fontSize(15)
-            .fontWeight(FontWeight.Medium)
-            .fontColor(this.p().fgMain)
-        }
-        .width('100%')
-        .height(52)
-        .justifyContent(FlexAlign.Center)
-        .alignItems(VerticalAlign.Center)
-        .onClick(() => {
-          vaultStore.resolveConflictUseRemote();
-        })
-      }
-      .width('100%')
-      .borderRadius(16)
-      .backgroundColor(this.p().bgCard)
-      .border({ width: 0.8, color: this.p().border })
-
-      // Separated standalone white Cancel card
-      Row() {
-        Text(t('取消'))
-          .fontSize(15)
-          .fontWeight(FontWeight.Medium)
-          .fontColor(this.p().fgMain)
-          .opacity(0.75)
-      }
-      .width('100%')
-      .height(50)
-      .borderRadius(16)
-      .backgroundColor(this.p().bgCard)
-      .border({ width: 0.8, color: this.p().border })
-      .justifyContent(FlexAlign.Center)
-      .alignItems(VerticalAlign.Center)
-      .onClick(() => {
-        vaultStore.showWebDavConflict = false;
-      })
-    }
-    .padding({ left: 16, right: 16, top: 14, bottom: 16 })
-    .width('100%')
-    .backgroundColor(this.p().bgPage)
+    WebDavConflictSheet()
   }
 
   // ---- Tier 4 Centered Alert Dialog Overlays ----
@@ -2517,7 +2562,7 @@ struct Index {
           .backgroundColor(this.p().brandSoft)
           .onClick(() => {
             this.editingTotp = null;
-            this.showAddTotpSheet = true;
+            this.showTotpAddOptions = true;
           })
         }
         .width('100%')

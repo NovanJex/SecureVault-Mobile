@@ -831,6 +831,8 @@ struct AboutSheet: View {
         }
     }
 
+    private let websiteUrlZh = "https://novanjex.github.io/SecureVault-Mobile/"
+    private let websiteUrlEn = "https://novanjex.github.io/SecureVault-Mobile/en/"
     private let repoUrl = "https://github.com/NovanJex/SecureVault-Mobile"
     private let issuesUrl = "https://github.com/NovanJex/SecureVault-Mobile/issues"
 
@@ -1070,6 +1072,17 @@ struct AboutSheet: View {
             // Footer
             HStack(spacing: 8) {
                 Text(AppI18n.isChinese ? "版本 v\(appVersion)" : "Version v\(appVersion)")
+                Text("·")
+                Button {
+                    externalLinkTarget = (t("官方网站"), AppI18n.isChinese ? websiteUrlZh : websiteUrlEn)
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "globe")
+                            .font(.system(size: 11))
+                        Text(t("官方网站"))
+                    }
+                }
+                .buttonStyle(.plain)
                 Text("·")
                 Button {
                     externalLinkTarget = (AppI18n.isChinese ? "开源仓库" : "GitHub Repository", repoUrl)

@@ -161,6 +161,7 @@ final class VaultStore: ObservableObject {
     @Published var webdavSyncing: Bool = false
     @Published var isWebDavSheetOpen: Bool = false
     @Published var showWebdavConflictSheet: Bool = false
+    @Published var pendingMergeConflicts: [MergeConflict] = []
     @Published var showRemotePasswordPrompt: Bool = false
 
     // MARK: - Busy State (Off-Main KDF / KDBX)
@@ -180,11 +181,14 @@ final class VaultStore: ObservableObject {
     private var masterKeyB64: String = ""
     private var kdfType: String = "argon2id"
     private var rawPayloadExtras: [String: Any] = [:]
+    private var tombstones: [String: String] = [:]
     private var localDirty: Bool = false
     private var syncSnapshot: WebDavSyncSnapshot? = nil
     private var debounceUploadTask: Task<Void, Never>? = nil
     private var pendingRemoteDownload: WebDavDownload? = nil
     private var pendingWebdavPassForRemote: String? = nil
+    private var pendingMergedJson: String = ""
+    private var pendingMergeRemoteStat: WebDavStat? = nil
     private var lastBackgroundDate: Date? = nil
     private var toastToken: UUID = UUID()
 
@@ -453,6 +457,9 @@ final class VaultStore: ObservableObject {
         suppressNextAutoBio = suppressAutoBio
         isDetailPresented = false
         showWebdavConflictSheet = false
+        pendingMergeConflicts = []
+        pendingMergedJson = ""
+        pendingMergeRemoteStat = nil
         showRemotePasswordPrompt = false
         pendingRemoteDownload = nil
         pendingWebdavPassForRemote = nil
@@ -464,6 +471,7 @@ final class VaultStore: ObservableObject {
         genRandomHistory = []
         genBip39History = []
         rawPayloadExtras = [:]
+        tombstones = [:]
         screen = .unlock
         if showMessage {
             showToast(customMessage ?? t("锁匣已锁定"))
@@ -795,8 +803,19 @@ final class VaultStore: ObservableObject {
         extras.removeValue(forKey: "items")
         extras.removeValue(forKey: "folders")
         extras.removeValue(forKey: "standaloneTotps")
+        extras.removeValue(forKey: "tombstones")
         extras.removeValue(forKey: "saltB64")
         rawPayloadExtras = extras
+
+        var parsedTombs: [String: String] = [:]
+        if let rawTombs = root["tombstones"] as? [String: Any] {
+            for (k, v) in rawTombs {
+                if let sv = v as? String, !k.isEmpty, !sv.isEmpty {
+                    parsedTombs[k] = sv
+                }
+            }
+        }
+        tombstones = parsedTombs
 
         // Parse items
         if let rawItems = root["items"] as? [[String: Any]] {
@@ -870,6 +889,7 @@ final class VaultStore: ObservableObject {
                 : dfDate.date(from: String(del.prefix(10)))
             if let d = parsedDate, now.timeIntervalSince(d) >= thirtyDaysSec {
                 purged += 1
+                tombstones[item.id] = VaultHelpers.currentUpdatedAtString()
                 return false
             }
             return true
@@ -892,6 +912,7 @@ final class VaultStore: ObservableObject {
             "account": $0.account,
             "secret": $0.secret
         ] }
+        root["tombstones"] = tombstones
         guard let data = try? JSONSerialization.data(withJSONObject: root) else { return nil }
         return String(data: data, encoding: .utf8)
     }
@@ -989,7 +1010,9 @@ final class VaultStore: ObservableObject {
 
     func moveToTrash(id: String) {
         guard let idx = items.firstIndex(where: { $0.id == id }) else { return }
-        items[idx].deletedAt = ISO8601DateFormatter().string(from: Date())
+        let now = VaultHelpers.currentUpdatedAtString()
+        items[idx].deletedAt = now
+        items[idx].updatedAt = now
         persistVault(markDirty: true)
         showToast(t("已移入回收站"))
     }
@@ -997,17 +1020,23 @@ final class VaultStore: ObservableObject {
     func restoreFromTrash(id: String) {
         guard let idx = items.firstIndex(where: { $0.id == id }) else { return }
         items[idx].deletedAt = nil
+        items[idx].updatedAt = VaultHelpers.currentUpdatedAtString()
         persistVault(markDirty: true)
         showToast(t("已恢复"))
     }
 
     func purgeItem(id: String) {
         items.removeAll { $0.id == id }
+        tombstones[id] = VaultHelpers.currentUpdatedAtString()
         persistVault(markDirty: true)
         showToast(t("已彻底删除"))
     }
 
     func emptyTrash() {
+        let nowIso = VaultHelpers.currentUpdatedAtString()
+        for it in items where it.deletedAt != nil {
+            tombstones[it.id] = nowIso
+        }
         items.removeAll { $0.deletedAt != nil }
         persistVault(markDirty: true)
         showToast(t("已清空回收站"))
@@ -1047,6 +1076,69 @@ final class VaultStore: ObservableObject {
     }
 
     // MARK: - Standalone 2FA
+
+    static func totpDedupKey(_ secret: String) -> String {
+        let s = secret.trimmingCharacters(in: .whitespacesAndNewlines)
+        let lower = s.lowercased()
+        if lower.hasPrefix("steam://") {
+            let tail = String(s.dropFirst("steam://".count))
+                .uppercased()
+                .replacingOccurrences(of: " ", with: "")
+                .replacingOccurrences(of: "-", with: "")
+            return "steam:\(tail)"
+        }
+        if lower.hasPrefix("otpauth://"), let comps = URLComponents(string: s),
+           let secItem = comps.queryItems?.first(where: { $0.name.lowercased() == "secret" })?.value {
+            return secItem.uppercased().replacingOccurrences(of: " ", with: "").replacingOccurrences(of: "-", with: "").trimmingCharacters(in: CharacterSet(charactersIn: "="))
+        }
+        return s.uppercased().replacingOccurrences(of: " ", with: "").replacingOccurrences(of: "-", with: "").trimmingCharacters(in: CharacterSet(charactersIn: "="))
+    }
+
+    func existingTotpDedupKeys() -> Set<String> {
+        var keys: Set<String> = []
+        for tk in standaloneTotps {
+            let k = Self.totpDedupKey(tk.secret)
+            if !k.isEmpty { keys.insert(k) }
+        }
+        return keys
+    }
+
+    @discardableResult
+    func addStandaloneTotpsBatch(_ tokens: [BatchTotpToken]) -> (added: Int, skipped: Int) {
+        var existing = existingTotpDedupKeys()
+        var added = 0
+        var skipped = 0
+        for tk in tokens {
+            let key = Self.totpDedupKey(tk.secret)
+            guard !key.isEmpty else {
+                skipped += 1
+                continue
+            }
+            if existing.contains(key) {
+                skipped += 1
+                continue
+            }
+            existing.insert(key)
+            let iss = tk.issuer.trimmingCharacters(in: .whitespacesAndNewlines)
+            standaloneTotps.append(StandaloneTotp(
+                id: UUID().uuidString,
+                issuer: iss.isEmpty ? t("两步验证") : iss,
+                account: tk.account.trimmingCharacters(in: .whitespacesAndNewlines),
+                secret: tk.secret
+            ))
+            added += 1
+        }
+        if added > 0 {
+            persistVault(markDirty: true)
+            let msg = skipped > 0
+                ? (AppI18n.isChinese ? "已导入 \(added) 个令牌（跳过 \(skipped) 个重复）" : "Imported \(added) tokens (\(skipped) duplicates skipped)")
+                : (AppI18n.isChinese ? "已批量导入 \(added) 个 2FA 令牌" : "Imported \(added) 2FA tokens")
+            showToast(msg)
+        } else {
+            showToast(t("所有令牌均已存在，无需重复导入"), warn: true)
+        }
+        return (added, skipped)
+    }
 
     @discardableResult
     func addStandaloneTotp(issuer: String, account: String, secret: String, fromScan: Bool = false) -> Bool {
@@ -1327,9 +1419,16 @@ final class VaultStore: ObservableObject {
         }
     }
 
+    private func saveCurrentVaultAsBase() {
+        if let raw = try? SecureVaultCore.loadVaultFile(dataDir: dataDir), !raw.isEmpty {
+            try? SecureVaultCore.saveVaultBaseFile(dataDir: dataDir, ciphertextB64: raw)
+        }
+    }
+
     func disconnectWebDav() {
         debounceUploadTask?.cancel()
         try? SecureVaultCore.clearWebdavConfig(dataDir: dataDir)
+        try? SecureVaultCore.clearVaultBaseFile(dataDir: dataDir)
         webdavConfigured = false
         webdavUrl = ""
         webdavUser = ""
@@ -1337,6 +1436,10 @@ final class VaultStore: ObservableObject {
         webdavLastSync = ""
         syncSnapshot = nil
         localDirty = false
+        pendingMergeConflicts = []
+        pendingMergedJson = ""
+        pendingMergeRemoteStat = nil
+        showWebdavConflictSheet = false
         saveMeta()
         showToast(t("已断开 WebDAV 同步"))
     }
@@ -1379,8 +1482,7 @@ final class VaultStore: ObservableObject {
         switch statRes {
         case .success(let stat):
             if stat.exists && hasRemoteChanged(stat) {
-                webdavSyncing = false
-                showWebdavConflictSheet = true
+                await performSmartMergeWithRemote(url: url, user: user, pass: pass, manual: false)
                 return
             }
             let upRes = await Task.detached(priority: .utility) {
@@ -1389,6 +1491,7 @@ final class VaultStore: ObservableObject {
             webdavSyncing = false
             switch upRes {
             case .success(let newStat):
+                saveCurrentVaultAsBase()
                 localDirty = false
                 updateSnapshot(newStat)
             case .failure(let err):
@@ -1434,6 +1537,7 @@ final class VaultStore: ObservableObject {
                 webdavSyncing = false
                 switch upRes {
                 case .success(let newStat):
+                    saveCurrentVaultAsBase()
                     localDirty = false
                     updateSnapshot(newStat)
                     if manual { showToast(t("已同步至云端")) }
@@ -1443,8 +1547,7 @@ final class VaultStore: ObservableObject {
                     }
                 }
             } else if remoteChanged && localDirty {
-                webdavSyncing = false
-                showWebdavConflictSheet = true
+                await performSmartMergeWithRemote(url: url, user: user, pass: pass, manual: manual)
             } else if remoteChanged && !localDirty {
                 let dlRes = await Task.detached(priority: .userInitiated) {
                     Result { try SecureVaultCore.webdavDownload(url: url, username: user, password: pass) }
@@ -1465,6 +1568,7 @@ final class VaultStore: ObservableObject {
                 webdavSyncing = false
                 switch upRes {
                 case .success(let newStat):
+                    saveCurrentVaultAsBase()
                     localDirty = false
                     updateSnapshot(newStat)
                     if manual { showToast(t("已同步至云端")) }
@@ -1484,6 +1588,183 @@ final class VaultStore: ObservableObject {
         }
     }
 
+    private func formatAutoMergeToast(_ stats: MergeStats) -> String {
+        var parts: [String] = []
+        if stats.autoAddedFromRemote > 0 {
+            parts.append(AppI18n.isChinese ? "新增 \(stats.autoAddedFromRemote)" : "+\(stats.autoAddedFromRemote) added")
+        }
+        if stats.autoUpdatedFromRemote > 0 {
+            parts.append(AppI18n.isChinese ? "更新 \(stats.autoUpdatedFromRemote)" : "\(stats.autoUpdatedFromRemote) updated")
+        }
+        if stats.autoDeletedFromRemote > 0 {
+            parts.append(AppI18n.isChinese ? "删除 \(stats.autoDeletedFromRemote)" : "\(stats.autoDeletedFromRemote) deleted")
+        }
+        if parts.isEmpty {
+            return t("已自动无损合并云端变更")
+        }
+        return AppI18n.isChinese
+            ? "已自动合并：\(parts.joined(separator: "、"))"
+            : "Auto-merged: \(parts.joined(separator: ", "))"
+    }
+
+    private func performSmartMergeWithRemote(url: String, user: String, pass: String, manual: Bool) async {
+        let dir = dataDir
+        let key = masterKeyB64
+        let dlRes = await Task.detached(priority: .userInitiated) {
+            Result { try SecureVaultCore.webdavDownload(url: url, username: user, password: pass) }
+        }.value
+
+        switch dlRes {
+        case .failure(let err):
+            webdavSyncing = false
+            if manual || isWebDavAuthError(err) {
+                showToast(formatWebDavError(err, isDownload: true), warn: true)
+            }
+            return
+        case .success(let dl):
+            let parsed = Self.splitVaultFileContent(dl.content)
+            let sameSalt = (parsed.salt == nil || parsed.salt == saltB64)
+            guard sameSalt,
+                  let remoteJson = try? SecureVaultCore.decryptVault(ciphertextB64: parsed.cipher, keyB64: key) else {
+                webdavSyncing = false
+                pendingRemoteDownload = dl
+                pendingWebdavPassForRemote = pass
+                showRemotePasswordPrompt = true
+                return
+            }
+
+            let localJson: String
+            if let built = buildPayloadJSONString() {
+                localJson = built
+            } else if let localRaw = try? SecureVaultCore.loadVaultFile(dataDir: dir), !localRaw.isEmpty,
+                      let dec = try? SecureVaultCore.decryptVault(ciphertextB64: Self.splitVaultFileContent(localRaw).cipher, keyB64: key) {
+                localJson = dec
+            } else {
+                webdavSyncing = false
+                showToast(t("读取本地保险箱失败"), warn: true)
+                return
+            }
+
+            var baseJson: String? = nil
+            if let baseRaw = try? SecureVaultCore.loadVaultBaseFile(dataDir: dir), !baseRaw.isEmpty {
+                let bp = Self.splitVaultFileContent(baseRaw)
+                if (bp.salt == nil || bp.salt == saltB64),
+                   let decBase = try? SecureVaultCore.decryptVault(ciphertextB64: bp.cipher, keyB64: key) {
+                    baseJson = decBase
+                }
+            }
+
+            let mergeRes = await Task.detached(priority: .userInitiated) {
+                Result { try SecureVaultCore.mergeVaults(localJson: localJson, remoteJson: remoteJson, baseJson: baseJson) }
+            }.value
+
+            switch mergeRes {
+            case .failure(let err):
+                webdavSyncing = false
+                if manual {
+                    showToast(err.localizedDescription, warn: true)
+                }
+            case .success(let merged):
+                if merged.conflicts.isEmpty {
+                    applyDecryptedPayloadJSON(merged.mergedJson)
+                    guard persistVault(markDirty: false) else {
+                        webdavSyncing = false
+                        return
+                    }
+                    let upRes = await Task.detached(priority: .userInitiated) {
+                        Result { try SecureVaultCore.webdavUpload(dataDir: dir, url: url, username: user, password: pass) }
+                    }.value
+                    webdavSyncing = false
+                    switch upRes {
+                    case .success(let newStat):
+                        saveCurrentVaultAsBase()
+                        localDirty = false
+                        updateSnapshot(newStat)
+                        showToast(formatAutoMergeToast(merged.stats))
+                    case .failure(let err):
+                        localDirty = true
+                        saveMeta()
+                        if manual || isWebDavAuthError(err) {
+                            showToast(formatWebDavError(err, isDownload: false), warn: true)
+                        }
+                    }
+                } else {
+                    webdavSyncing = false
+                    pendingMergedJson = merged.mergedJson
+                    pendingMergeConflicts = merged.conflicts
+                    pendingMergeRemoteStat = dl.stat
+                    showWebdavConflictSheet = true
+                }
+            }
+        }
+    }
+
+    func applyPendingMergeResolutions(choices: [String: String]) async {
+        let conflicts = pendingMergeConflicts
+        let mergedJson = pendingMergedJson
+        guard !conflicts.isEmpty, !mergedJson.isEmpty else {
+            showWebdavConflictSheet = false
+            return
+        }
+        guard let pass = decryptSavedWebDavPassword() else {
+            showToast(t("请先保存服务器配置"), warn: true)
+            return
+        }
+        showWebdavConflictSheet = false
+        webdavSyncing = true
+
+        let url = webdavUrl
+        let user = webdavUser
+        let dir = dataDir
+
+        let applyRes = await Task.detached(priority: .userInitiated) {
+            Result {
+                try SecureVaultCore.applyMergeResolutions(
+                    mergedJson: mergedJson,
+                    conflicts: conflicts,
+                    choices: choices
+                )
+            }
+        }.value
+
+        switch applyRes {
+        case .failure(let err):
+            webdavSyncing = false
+            showToast(err.localizedDescription, warn: true)
+        case .success(let finalJson):
+            applyDecryptedPayloadJSON(finalJson)
+            guard persistVault(markDirty: false) else {
+                webdavSyncing = false
+                return
+            }
+            let upRes = await Task.detached(priority: .userInitiated) {
+                Result { try SecureVaultCore.webdavUpload(dataDir: dir, url: url, username: user, password: pass) }
+            }.value
+            webdavSyncing = false
+            pendingMergeConflicts = []
+            pendingMergedJson = ""
+            pendingMergeRemoteStat = nil
+            switch upRes {
+            case .success(let newStat):
+                saveCurrentVaultAsBase()
+                localDirty = false
+                updateSnapshot(newStat)
+                showToast(t("已合并并同步至云端"))
+            case .failure(let err):
+                localDirty = true
+                saveMeta()
+                showToast(formatWebDavError(err, isDownload: false), warn: true)
+            }
+        }
+    }
+
+    func cancelPendingMerge() {
+        showWebdavConflictSheet = false
+        pendingMergeConflicts = []
+        pendingMergedJson = ""
+        pendingMergeRemoteStat = nil
+    }
+
     func resolveConflictKeepLocal() async {
         showWebdavConflictSheet = false
         guard let pass = decryptSavedWebDavPassword() else { return }
@@ -1497,6 +1778,7 @@ final class VaultStore: ObservableObject {
         webdavSyncing = false
         switch upRes {
         case .success(let newStat):
+            saveCurrentVaultAsBase()
             localDirty = false
             updateSnapshot(newStat)
             showToast(t("已用本机数据覆盖云端"))
@@ -1529,6 +1811,7 @@ final class VaultStore: ObservableObject {
         if sameSalt, let plain = try? SecureVaultCore.decryptVault(ciphertextB64: parsed.cipher, keyB64: masterKeyB64) {
             do {
                 try SecureVaultCore.saveVaultFile(dataDir: dataDir, ciphertextB64: dl.content)
+                try? SecureVaultCore.saveVaultBaseFile(dataDir: dataDir, ciphertextB64: dl.content)
             } catch {
                 showToast(t("保存云端保险箱失败，请检查存储空间"), warn: true)
                 return
@@ -1570,6 +1853,7 @@ final class VaultStore: ObservableObject {
         }
         do {
             try SecureVaultCore.saveVaultFile(dataDir: dataDir, ciphertextB64: dl.content)
+            try? SecureVaultCore.saveVaultBaseFile(dataDir: dataDir, ciphertextB64: dl.content)
         } catch {
             showToast(t("保存云端保险箱失败，请检查存储空间"), warn: true)
             return false
@@ -1644,6 +1928,7 @@ final class VaultStore: ObservableObject {
             }
             do {
                 try SecureVaultCore.saveVaultFile(dataDir: dataDir, ciphertextB64: dl.content)
+                try? SecureVaultCore.saveVaultBaseFile(dataDir: dataDir, ciphertextB64: dl.content)
             } catch {
                 showToast(t("保存云端保险箱失败，请检查存储空间"), warn: true)
                 return false
@@ -1747,15 +2032,18 @@ final class VaultStore: ObservableObject {
         return try? SecureVaultCore.readExportFile(path: url.path)
     }
 
-    func parseImportFile(url: URL, kind: ImportSourceKind, password: String?) async throws -> ParsedImportResult {
+    func parseImportFile(url: URL, kind: ImportSourceKind, password: String?, keyfileURL: URL? = nil) async throws -> ParsedImportResult {
         guard !isBusy else { throw RustCoreError.message("Busy") }
         isBusy = true
         defer { isBusy = false }
 
         let accessed = url.startAccessingSecurityScopedResource()
         defer { if accessed { url.stopAccessingSecurityScopedResource() } }
+        let kfAccessed = keyfileURL?.startAccessingSecurityScopedResource() ?? false
+        defer { if kfAccessed { keyfileURL?.stopAccessingSecurityScopedResource() } }
 
         let filePath = url.path
+        let kfPath = keyfileURL?.path
         let fileName = url.lastPathComponent
         let ext = url.pathExtension.lowercased()
 
@@ -1763,7 +2051,7 @@ final class VaultStore: ObservableObject {
             // 1. KeePass (.kdbx)
             if kind == .kdbx || ext == "kdbx" {
                 let pwd = password ?? ""
-                let jsonOut = try SecureVaultCore.importKdbx(path: filePath, password: pwd)
+                let jsonOut = try SecureVaultCore.importKdbx(path: filePath, password: pwd, keyfilePath: kfPath)
                 guard let data = jsonOut.data(using: .utf8),
                       let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
                     throw RustCoreError.message(t("文件解析失败"))
@@ -1894,7 +2182,7 @@ final class VaultStore: ObservableObject {
                 }
             }
 
-            // 4. Parse CSV (Chrome / Edge / Safari / Firefox / Bitwarden)
+            // 4. Parse CSV (Chrome / Edge / Safari / Firefox / 1Password / LastPass / Bitwarden)
             let rows = VaultHelpers.parseCSV(content)
             guard rows.count >= 2 else {
                 throw RustCoreError.message(t("文件解析失败"))
@@ -1911,7 +2199,10 @@ final class VaultStore: ObservableObject {
             let userIdx = idxOf(["username", "login_username", "user", "email", "账号", "用户名"])
             let passIdx = idxOf(["password", "login_password", "pass", "密码"])
             let noteIdx = idxOf(["note", "notes", "extra", "备注"])
-            let folderIdx = idxOf(["folder", "group", "grouping", "分组", "文件夹"])
+            let folderIdx = idxOf(["folder", "group", "grouping", "vault", "分组", "文件夹"])
+            let otpIdx = idxOf(["otpauth", "totp", "login_totp", "otp", "one-time password", "two_factor"])
+            let favIdx = idxOf(["fav", "favorite", "isfavorite", "收藏"])
+            let typeIdx = idxOf(["type", "类型"])
 
             var parsedItems: [VaultItem] = []
             var folderNameSet: Set<String> = []
@@ -1923,26 +2214,42 @@ final class VaultStore: ObservableObject {
                 let urlVal = get(urlIdx)
                 let userVal = get(userIdx)
                 let passVal = get(passIdx)
+                let noteVal = get(noteIdx)
                 var titleVal = get(titleIdx)
                 if titleVal.isEmpty {
                     titleVal = URL(string: urlVal)?.host ?? (urlVal.isEmpty ? userVal : urlVal)
                 }
-                guard !titleVal.isEmpty || !passVal.isEmpty else { continue }
+                guard !titleVal.isEmpty || !passVal.isEmpty || !noteVal.isEmpty else { continue }
                 let folderVal = VaultHelpers.normalizeFolderName(get(folderIdx))
                 if folderVal != VaultHelpers.defaultFolderKey {
                     folderNameSet.insert(folderVal)
                 }
+                let rawOtp = get(otpIdx)
+                var otpVal = ""
+                if !rawOtp.isEmpty {
+                    if rawOtp.lowercased().hasPrefix("otpauth://") || rawOtp.lowercased().hasPrefix("steam://") {
+                        otpVal = (try? SecureVaultCore.parseOtpauthUri(rawOtp).secret) ?? rawOtp
+                    } else {
+                        otpVal = rawOtp
+                    }
+                }
+                let favRaw = get(favIdx).lowercased()
+                let isFav = favRaw == "1" || favRaw == "true" || favRaw == "yes"
+                let typeRaw = get(typeIdx).lowercased()
+                let itemType: ItemType = (typeRaw.contains("note") || (urlVal.isEmpty && userVal.isEmpty && passVal.isEmpty && !noteVal.isEmpty)) ? .note : .login
                 parsedItems.append(VaultItem(
                     id: UUID().uuidString,
-                    type: .login,
+                    type: itemType,
                     title: titleVal.isEmpty ? "Imported" : titleVal,
                     folder: folderVal,
                     username: userVal,
                     password: passVal,
                     url: urlVal,
-                    notes: get(noteIdx),
+                    notes: noteVal,
+                    otpSecret: otpVal,
                     updatedAt: VaultHelpers.currentUpdatedAtString(),
-                    strength: VaultHelpers.computePasswordStrength(passVal)
+                    strength: VaultHelpers.computePasswordStrength(passVal),
+                    isFavorite: isFav
                 ))
             }
             if parsedItems.isEmpty {

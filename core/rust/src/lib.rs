@@ -4,6 +4,8 @@
 //! for Flutter (`dart:ffi` across Android, iOS, and HarmonyOS NEXT API 26).
 
 mod bip39_words;
+pub mod merge;
+pub mod totp_import;
 
 use aes_gcm::{
     aead::{Aead, KeyInit},
@@ -144,6 +146,10 @@ fn vault_file_path(data_dir: &str) -> Result<PathBuf, String> {
     Ok(ensure_data_dir(data_dir)?.join("vault.enc"))
 }
 
+fn vault_base_file_path(data_dir: &str) -> Result<PathBuf, String> {
+    Ok(ensure_data_dir(data_dir)?.join("vault.base.enc"))
+}
+
 fn config_file_path(data_dir: &str) -> Result<PathBuf, String> {
     Ok(ensure_data_dir(data_dir)?.join("config.json"))
 }
@@ -185,6 +191,34 @@ pub fn load_vault_file(data_dir: &str) -> Result<String, String> {
     file.read_to_string(&mut contents)
         .map_err(|e| format!("ERR_STORAGE_READ: {}", e))?;
     Ok(contents)
+}
+
+pub fn save_vault_base_file(data_dir: &str, ciphertext_b64: &str) -> Result<(), String> {
+    if ciphertext_b64.trim().is_empty() {
+        return Err("ERR_EMPTY_CIPHERTEXT: refusing to save empty baseline payload".into());
+    }
+    let file_path = vault_base_file_path(data_dir)?;
+    atomic_write_bytes(&file_path, ciphertext_b64.as_bytes())
+}
+
+pub fn load_vault_base_file(data_dir: &str) -> Result<String, String> {
+    let file_path = vault_base_file_path(data_dir)?;
+    if !file_path.exists() {
+        return Ok(String::new());
+    }
+    let mut file = File::open(file_path).map_err(|e| format!("ERR_STORAGE_OPEN: {}", e))?;
+    let mut contents = String::new();
+    file.read_to_string(&mut contents)
+        .map_err(|e| format!("ERR_STORAGE_READ: {}", e))?;
+    Ok(contents)
+}
+
+pub fn clear_vault_base_file(data_dir: &str) -> Result<(), String> {
+    let file_path = vault_base_file_path(data_dir)?;
+    if file_path.exists() {
+        fs::remove_file(&file_path).map_err(|e| format!("ERR_STORAGE_REMOVE: {}", e))?;
+    }
+    Ok(())
 }
 
 pub fn write_export_file(path: &str, content: &str) -> Result<(), String> {
@@ -633,11 +667,30 @@ pub fn export_kdbx(path: &str, items_json: &str, password: &str) -> Result<(), S
 }
 
 pub fn import_kdbx(path: &str, password: &str) -> Result<String, String> {
+    import_kdbx_with_keyfile(path, password, None)
+}
+
+pub fn import_kdbx_with_keyfile(
+    path: &str,
+    password: &str,
+    keyfile_path: Option<&str>,
+) -> Result<String, String> {
     use keepass::db::{Database, Group, Value};
     use keepass::DatabaseKey;
     use std::collections::BTreeSet;
 
-    let key = DatabaseKey::new().with_password(password);
+    let kf_clean = keyfile_path.map(str::trim).filter(|s| !s.is_empty());
+    let mut key = DatabaseKey::new();
+    if !password.is_empty() || kf_clean.is_none() {
+        key = key.with_password(password);
+    }
+    if let Some(kf_path) = kf_clean {
+        let mut kf_file =
+            File::open(kf_path).map_err(|e| format!("ERR_KDBX_KEYFILE_OPEN: {}", e))?;
+        key = key
+            .with_keyfile(&mut kf_file)
+            .map_err(|e| format!("ERR_KDBX_KEYFILE: {}", e))?;
+    }
     let mut file = File::open(path).map_err(|e| format!("ERR_KDBX_OPEN: {}", e))?;
     let db = Database::open(&mut file, key).map_err(|e| format!("ERR_KDBX_DECRYPT: {}", e))?;
 
@@ -1062,7 +1115,7 @@ pub fn clear_webdav_config(data_dir: &str) -> Result<(), String> {
 // 5b. 相机扫码 otpauth:// 解析 & CSPRNG 密码/BIP39 生成器
 // ============================================================
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize, Debug, Clone)]
 pub struct ParsedOtpUri {
     pub issuer: String,
     pub account: String,
@@ -1243,6 +1296,17 @@ pub fn generate_bip39_passphrase(words_count: usize, sep: &str, capitalize: bool
 
 fn dispatch_command(cmd: &str, args: &serde_json::Value) -> Result<serde_json::Value, String> {
     let s = |k: &str| args.get(k).and_then(|v| v.as_str()).unwrap_or("");
+    let s2 = |k1: &str, k2: &str| {
+        args.get(k1)
+            .or_else(|| args.get(k2))
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+    };
+    let s2_opt = |k1: &str, k2: &str| {
+        args.get(k1)
+            .or_else(|| args.get(k2))
+            .and_then(|v| v.as_str())
+    };
     match cmd {
         "derive_master_key" => {
             let kdf = args.get("kdf").and_then(|v| v.as_str());
@@ -1266,6 +1330,51 @@ fn dispatch_command(cmd: &str, args: &serde_json::Value) -> Result<serde_json::V
             let out = load_vault_file(s("dataDir"))?;
             Ok(serde_json::Value::String(out))
         }
+        "save_vault_base_file" => {
+            save_vault_base_file(s2("dataDir", "data_dir"), s2("ciphertextB64", "ciphertext_b64"))?;
+            Ok(serde_json::Value::Null)
+        }
+        "load_vault_base_file" => {
+            let out = load_vault_base_file(s2("dataDir", "data_dir"))?;
+            Ok(serde_json::Value::String(out))
+        }
+        "clear_vault_base_file" => {
+            clear_vault_base_file(s2("dataDir", "data_dir"))?;
+            Ok(serde_json::Value::Null)
+        }
+        "merge_vaults" => {
+            let res = merge::merge_vaults(
+                s2("localJson", "local_json"),
+                s2("remoteJson", "remote_json"),
+                s2_opt("baseJson", "base_json"),
+                s2_opt("nowIso", "now_iso"),
+            )?;
+            serde_json::to_value(res).map_err(|e| e.to_string())
+        }
+        "apply_merge_resolutions" => {
+            let merged_json = s2("mergedJson", "merged_json");
+            let conflicts: Vec<merge::MergeConflict> = args
+                .get("conflicts")
+                .cloned()
+                .map(serde_json::from_value)
+                .transpose()
+                .map_err(|e| format!("ERR_APPLY_CONFLICTS: {}", e))?
+                .unwrap_or_default();
+            let choices: std::collections::HashMap<String, String> = args
+                .get("choices")
+                .cloned()
+                .map(serde_json::from_value)
+                .transpose()
+                .map_err(|e| format!("ERR_APPLY_CHOICES: {}", e))?
+                .unwrap_or_default();
+            let res = merge::apply_merge_resolutions(
+                merged_json,
+                &conflicts,
+                &choices,
+                s2_opt("nowIso", "now_iso"),
+            )?;
+            serde_json::to_value(res).map_err(|e| e.to_string())
+        }
         "write_export_file" => {
             write_export_file(s("path"), s("content"))?;
             Ok(serde_json::Value::Null)
@@ -1284,7 +1393,8 @@ fn dispatch_command(cmd: &str, args: &serde_json::Value) -> Result<serde_json::V
             Ok(serde_json::Value::Null)
         }
         "import_kdbx" => {
-            let out = import_kdbx(s("path"), s("password"))?;
+            let keyfile = s2_opt("keyfilePath", "keyfile_path");
+            let out = import_kdbx_with_keyfile(s("path"), s("password"), keyfile)?;
             Ok(serde_json::Value::String(out))
         }
         "webdav_test" => {
@@ -1314,6 +1424,10 @@ fn dispatch_command(cmd: &str, args: &serde_json::Value) -> Result<serde_json::V
         }
         "parse_otpauth_uri" => {
             let res = parse_otpauth_uri(s("uri"))?;
+            serde_json::to_value(res).map_err(|e| e.to_string())
+        }
+        "parse_batch_totp_import" => {
+            let res = totp_import::parse_batch_totp_import(s("content"))?;
             serde_json::to_value(res).map_err(|e| e.to_string())
         }
         "generate_password" => {
@@ -1594,5 +1708,56 @@ mod tests {
         let text = read_export_file(bom_path.to_str().unwrap()).unwrap();
         let _ = fs::remove_file(&bom_path);
         assert_eq!(text, "hello");
+    }
+
+    #[test]
+    fn test_kdbx_keyfile_import_password_plus_keyfile_and_keyfile_only() {
+        use keepass::db::{Database, Entry, Node, Value};
+        use keepass::DatabaseKey;
+
+        let kf_path = std::env::temp_dir().join("sv_test_keyfile.key");
+        let db1_path = std::env::temp_dir().join("sv_test_kf_and_pwd.kdbx");
+        let db2_path = std::env::temp_dir().join("sv_test_kf_only.kdbx");
+        fs::write(&kf_path, b"0123456789abcdef0123456789abcdef").unwrap();
+
+        let make_db = || {
+            let mut db = Database::new(Default::default());
+            let mut e = Entry::new();
+            e.fields.insert("Title".into(), Value::Unprotected("KeyfileItem".into()));
+            e.fields.insert("Password".into(), Value::Protected("kf-secret".as_bytes().to_vec().into()));
+            db.root.children.push(Node::Entry(e));
+            db
+        };
+
+        // 1. Password + Keyfile
+        let mut kf1 = File::open(&kf_path).unwrap();
+        let key1 = DatabaseKey::new().with_password("combo-pass").with_keyfile(&mut kf1).unwrap();
+        let mut f1 = File::create(&db1_path).unwrap();
+        make_db().save(&mut f1, key1).unwrap();
+        drop(f1);
+
+        // Wrong: password only must fail
+        assert!(import_kdbx_with_keyfile(db1_path.to_str().unwrap(), "combo-pass", None).is_err());
+        // Right: password + keyfile must succeed
+        let out1: serde_json::Value = serde_json::from_str(
+            &import_kdbx_with_keyfile(db1_path.to_str().unwrap(), "combo-pass", Some(kf_path.to_str().unwrap())).unwrap()
+        ).unwrap();
+        assert_eq!(out1["items"][0]["title"], "KeyfileItem");
+
+        // 2. Keyfile only (empty password)
+        let mut kf2 = File::open(&kf_path).unwrap();
+        let key2 = DatabaseKey::new().with_keyfile(&mut kf2).unwrap();
+        let mut f2 = File::create(&db2_path).unwrap();
+        make_db().save(&mut f2, key2).unwrap();
+        drop(f2);
+
+        let out2: serde_json::Value = serde_json::from_str(
+            &import_kdbx_with_keyfile(db2_path.to_str().unwrap(), "", Some(kf_path.to_str().unwrap())).unwrap()
+        ).unwrap();
+        assert_eq!(out2["items"][0]["password"], "kf-secret");
+
+        let _ = fs::remove_file(&kf_path);
+        let _ = fs::remove_file(&db1_path);
+        let _ = fs::remove_file(&db2_path);
     }
 }

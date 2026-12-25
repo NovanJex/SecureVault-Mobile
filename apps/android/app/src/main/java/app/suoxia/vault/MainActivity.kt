@@ -107,6 +107,8 @@ fun SuoxiaRootApp(activity: FragmentActivity, vm: VaultViewModel) {
     var stagedFileName by remember { mutableStateOf("") }
     var stagedBadge by remember { mutableStateOf("") }
     var stagedPath by remember { mutableStateOf("") }
+    var stagedKeyfilePath by remember { mutableStateOf("") }
+    var stagedKeyfileName by remember { mutableStateOf("") }
     var importPreview by remember { mutableStateOf<ImportPreviewData?>(null) }
 
     LaunchedEffect(vm.screen, vm.requireUnlock, vm.autoLock) {
@@ -130,6 +132,11 @@ fun SuoxiaRootApp(activity: FragmentActivity, vm: VaultViewModel) {
             if (stagedPath.isNotEmpty()) {
                 vm.cleanupStagedImportFile(stagedPath)
                 stagedPath = ""
+            }
+            if (stagedKeyfilePath.isNotEmpty()) {
+                vm.cleanupStagedImportFile(stagedKeyfilePath)
+                stagedKeyfilePath = ""
+                stagedKeyfileName = ""
             }
             showWebDavSheet = false
             showImportSheet = false
@@ -155,6 +162,11 @@ fun SuoxiaRootApp(activity: FragmentActivity, vm: VaultViewModel) {
                     stagedPath = path
                     stagedFileName = name
                     stagedBadge = badge
+                    if (stagedKeyfilePath.isNotEmpty()) {
+                        vm.cleanupStagedImportFile(stagedKeyfilePath)
+                        stagedKeyfilePath = ""
+                        stagedKeyfileName = ""
+                    }
                     importStep = "decrypt"
                 },
                 onPreviewReady = { preview ->
@@ -162,6 +174,20 @@ fun SuoxiaRootApp(activity: FragmentActivity, vm: VaultViewModel) {
                     importStep = "preview"
                 }
             )
+        }
+    }
+
+    val openKeyfileLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            vm.stageKeyfileUri(uri, ctx.contentResolver) { path, name ->
+                if (stagedKeyfilePath.isNotEmpty() && stagedKeyfilePath != path) {
+                    vm.cleanupStagedImportFile(stagedKeyfilePath)
+                }
+                stagedKeyfilePath = path
+                stagedKeyfileName = name
+            }
         }
     }
 
@@ -264,30 +290,56 @@ fun SuoxiaRootApp(activity: FragmentActivity, vm: VaultViewModel) {
                     stagedFileName = stagedFileName,
                     stagedBadge = stagedBadge,
                     stagedPath = stagedPath,
+                    stagedKeyfileName = stagedKeyfileName,
                     previewData = importPreview,
                     onSelectSourceAndLaunchPicker = { src ->
                         importSource = src
                         vm.skipNextBackgroundLock = true
                         openImportDocLauncher.launch(arrayOf("*/*"))
                     },
+                    onPickKeyfile = {
+                        vm.skipNextBackgroundLock = true
+                        openKeyfileLauncher.launch(arrayOf("*/*"))
+                    },
+                    onClearKeyfile = {
+                        vm.cleanupStagedImportFile(stagedKeyfilePath)
+                        stagedKeyfilePath = ""
+                        stagedKeyfileName = ""
+                    },
                     onDecryptSubmit = { pwd ->
                         val pathToClean = stagedPath
-                        vm.decryptImportFile(stagedPath, stagedFileName, importSource, pwd) { preview ->
+                        val kfToClean = stagedKeyfilePath
+                        vm.decryptImportFile(
+                            cachedPath = stagedPath,
+                            fileName = stagedFileName,
+                            sourceType = importSource,
+                            password = pwd,
+                            keyfilePath = stagedKeyfilePath.takeIf { it.isNotEmpty() }
+                        ) { preview ->
                             vm.cleanupStagedImportFile(pathToClean)
+                            vm.cleanupStagedImportFile(kfToClean)
                             stagedPath = ""
+                            stagedKeyfilePath = ""
+                            stagedKeyfileName = ""
                             importPreview = preview
                             importStep = "preview"
                         }
                     },
                     onResetToPick = {
                         vm.cleanupStagedImportFile(stagedPath)
+                        vm.cleanupStagedImportFile(stagedKeyfilePath)
                         stagedPath = ""
+                        stagedKeyfilePath = ""
+                        stagedKeyfileName = ""
                         importStep = "pick"
                         importPreview = null
                     },
                     onDismiss = {
                         vm.cleanupStagedImportFile(stagedPath)
+                        vm.cleanupStagedImportFile(stagedKeyfilePath)
                         stagedPath = ""
+                        stagedKeyfilePath = ""
+                        stagedKeyfileName = ""
                         showImportSheet = false
                         importStep = "pick"
                         importPreview = null
@@ -360,6 +412,8 @@ fun HomeShell(
     var showFoldersSheet by remember { mutableStateOf(false) }
     var showTrashSheet by remember { mutableStateOf(false) }
     var showAddTotpSheet by remember { mutableStateOf(false) }
+    var showTotpAddOptions by remember { mutableStateOf(false) }
+    var pendingBatchTotp by remember { mutableStateOf<RustCore.BatchTotpImportResult?>(null) }
     var editingTotp by remember { mutableStateOf<StandaloneTotp?>(null) }
     var showEditSheet by remember { mutableStateOf(false) }
     var editingItem by remember { mutableStateOf<VaultItem?>(null) }
@@ -368,8 +422,18 @@ fun HomeShell(
     var showQrScanner by remember { mutableStateOf(false) }
     var qrTargetMode by remember { mutableStateOf("standalone") }
 
-    LaunchedEffect(showEditSheet, showAddTotpSheet, showQrScanner) {
-        vm.hasActiveModalSheet = showEditSheet || showAddTotpSheet || showQrScanner
+    val openTotpFileLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            vm.parseTotpImportUri(uri, ctx.contentResolver) { batch ->
+                pendingBatchTotp = batch
+            }
+        }
+    }
+
+    LaunchedEffect(showEditSheet, showAddTotpSheet, showQrScanner, showTotpAddOptions, pendingBatchTotp) {
+        vm.hasActiveModalSheet = showEditSheet || showAddTotpSheet || showQrScanner || showTotpAddOptions || pendingBatchTotp != null
         if (vm.hasActiveModalSheet) {
             vm.recordUserActivity()
         }
@@ -418,7 +482,7 @@ fun HomeShell(
                 vm = vm,
                 onAddToken = {
                     editingTotp = null
-                    showAddTotpSheet = true
+                    showTotpAddOptions = true
                 },
                 onEditToken = { tok ->
                     editingTotp = tok
@@ -578,6 +642,36 @@ fun HomeShell(
         )
     }
 
+    if (showTotpAddOptions) {
+        TotpAddOptionsSheet(
+            p = p,
+            onScan = {
+                showTotpAddOptions = false
+                requestCameraQr("standalone")
+            },
+            onManual = {
+                showTotpAddOptions = false
+                editingTotp = null
+                showAddTotpSheet = true
+            },
+            onImportFile = {
+                showTotpAddOptions = false
+                vm.skipNextBackgroundLock = true
+                openTotpFileLauncher.launch(arrayOf("*/*"))
+            },
+            onDismiss = { showTotpAddOptions = false }
+        )
+    }
+
+    pendingBatchTotp?.let { batch ->
+        BatchTotpImportSheet(
+            p = p,
+            vm = vm,
+            batch = batch,
+            onDismiss = { pendingBatchTotp = null }
+        )
+    }
+
     if (showEditSheet) {
         EditCredentialSheet(
             p = p,
@@ -606,15 +700,22 @@ fun HomeShell(
                 QrScannerScreen(
                     onScanned = { uri ->
                         showQrScanner = false
+                        val trimmed = uri.trim()
                         try {
-                            val (issuer, acc, sec) = RustCore.parseOtpauthUri(uri)
-                            if (qrTargetMode == "standalone") {
-                                if (vm.addStandaloneTotp(issuer, acc, sec)) {
-                                    showAddTotpSheet = false
-                                }
+                            if (qrTargetMode == "standalone" && trimmed.lowercase(java.util.Locale.ROOT).startsWith("otpauth-migration://")) {
+                                val batch = RustCore.parseBatchTotpImport(trimmed)
+                                showAddTotpSheet = false
+                                pendingBatchTotp = batch
                             } else {
-                                scannedOtpForEdit = sec
-                                vm.showToast(t("已识别并填入验证密钥"))
+                                val (issuer, acc, sec) = RustCore.parseOtpauthUri(trimmed)
+                                if (qrTargetMode == "standalone") {
+                                    if (vm.addStandaloneTotp(issuer, acc, sec)) {
+                                        showAddTotpSheet = false
+                                    }
+                                } else {
+                                    scannedOtpForEdit = sec
+                                    vm.showToast(t("已识别并填入验证密钥"))
+                                }
                             }
                         } catch (e: Exception) {
                             vm.showToast(e.message ?: t("无效二维码"), true)

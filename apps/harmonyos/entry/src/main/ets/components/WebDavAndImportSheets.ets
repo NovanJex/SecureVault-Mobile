@@ -1,11 +1,15 @@
 import { common } from '@kit.AbilityKit';
 import { t, tf } from '../i18n/AppI18n';
 import {
+  BatchTotpImportResult,
   ConfirmDialogRequest,
   evaluatePasswordStrength,
+  ExternalLinkRequest,
   ImportSourceKey,
   ImportStep,
   ImportStrategy,
+  MergeConflict,
+  ParsedOtpUri,
   StandaloneTotp,
   VaultItem,
   WebDavPreset,
@@ -14,7 +18,7 @@ import {
 import { SecurityService } from '../services/SecurityService';
 import { normalizeWebDavUrlPreview, vaultStore } from '../state/VaultStore';
 import { GesturePad } from './GesturePad';
-import { getPalette, sheetScrollMaxHeight, ThemePalette } from './UiTheme';
+import { DESKTOP_WEBSITE_URL, getPalette, sheetScrollMaxHeight, ThemePalette } from './UiTheme';
 
 const WEBDAV_PRESETS: WebDavPreset[] = [
   {
@@ -48,6 +52,7 @@ export struct WebDavSheet {
   @Param isOnboardingRestore: boolean = false;
   @Param onClose: () => void = () => {};
   @Param onRequestConfirm: (req: ConfirmDialogRequest) => void = () => {};
+  @Param onOpenExternalLink: (req: ExternalLinkRequest) => void = () => {};
 
   @Local preset: WebDavPresetKey = 'generic';
   @Local guideOpen: boolean = false;
@@ -537,6 +542,38 @@ export struct WebDavSheet {
                   })
               }
             }.width('100%')
+
+            // 底部单行配套桌面端轻提示条
+            Row({ space: 10 }) {
+              Text(t('电脑端同步 · Win / macOS / Linux / 鸿蒙'))
+                .fontSize(12)
+                .fontColor(this.p().fgMain)
+                .opacity(0.68)
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+                .layoutWeight(1)
+              Button(t('获取桌面端'), { type: ButtonType.Normal })
+                .height(30)
+                .padding({ left: 10, right: 10 })
+                .borderRadius(8)
+                .fontSize(12)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(this.p().brand)
+                .backgroundColor(this.p().bgCard)
+                .border({ width: 1, color: this.p().border })
+                .onClick(() => {
+                  this.onOpenExternalLink({
+                    title: t('桌面端官网'),
+                    url: t(DESKTOP_WEBSITE_URL),
+                  });
+                })
+            }
+            .width('100%')
+            .padding({ left: 12, right: 10, top: 8, bottom: 8 })
+            .margin({ top: 4 })
+            .borderRadius(12)
+            .backgroundColor(this.p().bgSub)
+            .border({ width: 1, color: this.p().border })
           }
         }
         .padding({ left: 16, right: 16, top: 16, bottom: 16 })
@@ -561,6 +598,8 @@ export struct ImportFlowSheet {
   @Local strategy: ImportStrategy = 'skip';
   @Local pickedFileName: string = '';
   @Local pickedTempPath: string = '';
+  @Local keyfileName: string = '';
+  @Local keyfileTempPath: string = '';
   @Local badge: string = '';
   @Local decryptPwd: string = '';
   @Local showDecryptPwd: boolean = false;
@@ -584,6 +623,43 @@ export struct ImportFlowSheet {
       SecurityService.deleteTempFile(this.pickedTempPath);
       this.pickedTempPath = '';
     }
+    if (this.keyfileTempPath.length > 0) {
+      SecurityService.deleteTempFile(this.keyfileTempPath);
+      this.keyfileTempPath = '';
+      this.keyfileName = '';
+    }
+  }
+
+  private async pickKeyfile(): Promise<void> {
+    if (this.pickingGuard || this.busy) {
+      return;
+    }
+    this.pickingGuard = true;
+    try {
+      const ctx = getContext(this) as common.UIAbilityContext;
+      const tempPath = vaultStore.getTempPath(`keyfile_tmp_${Date.now()}`);
+      const picked = await SecurityService.pickFileToTempPath(ctx, tempPath, []);
+      if (!picked) {
+        return;
+      }
+      if (this.keyfileTempPath.length > 0) {
+        SecurityService.deleteTempFile(this.keyfileTempPath);
+      }
+      this.keyfileName = picked.fileName;
+      this.keyfileTempPath = picked.tempPath;
+    } catch (_) {
+      vaultStore.showToast(t('无法读取所选密钥文件'), true);
+    } finally {
+      this.pickingGuard = false;
+    }
+  }
+
+  private clearKeyfile(): void {
+    if (this.keyfileTempPath.length > 0) {
+      SecurityService.deleteTempFile(this.keyfileTempPath);
+      this.keyfileTempPath = '';
+    }
+    this.keyfileName = '';
   }
 
   private p(): ThemePalette {
@@ -684,13 +760,19 @@ export struct ImportFlowSheet {
   }
 
   private async runDecrypt(): Promise<void> {
-    if (this.decryptPwd.trim().length === 0) {
+    const hasKeyfile = this.source === 'kdbx' && this.keyfileTempPath.length > 0;
+    if (this.decryptPwd.trim().length === 0 && !hasKeyfile) {
       vaultStore.showToast(t('请输入备份文件解密密码'), true);
       return;
     }
     this.busy = true;
     try {
-      const res = await vaultStore.parseImportFile(this.source, this.pickedTempPath, this.decryptPwd);
+      const res = await vaultStore.parseImportFile(
+        this.source,
+        this.pickedTempPath,
+        this.decryptPwd,
+        hasKeyfile ? this.keyfileTempPath : undefined
+      );
       const totps = res.standaloneTotps ?? [];
       if (res.items.length === 0 && totps.length === 0) {
         vaultStore.showToast(t('未在文件中识别到有效凭证'), true);
@@ -974,7 +1056,7 @@ export struct ImportFlowSheet {
               Row({ space: 10 }) {
                 Column({ space: 2 }) {
                   Text(t('KeePass 数据库 (.kdbx)')).fontSize(14).fontWeight(FontWeight.Medium).fontColor(this.p().fgMain)
-                  Text(t('支持文件夹分组与 2FA 动态密钥')).fontSize(11).fontColor(this.p().fgMain).opacity(0.55)
+                  Text(t('支持密码 / 密钥文件、文件夹与 2FA 动态密钥')).fontSize(11).fontColor(this.p().fgMain).opacity(0.55)
                 }.layoutWeight(1).alignItems(HorizontalAlign.Start)
                 Text('›').fontSize(18).fontColor(this.p().fgMain).opacity(0.4)
               }
@@ -992,7 +1074,7 @@ export struct ImportFlowSheet {
               Row({ space: 10 }) {
                 Column({ space: 2 }) {
                   Text(t('浏览器 / 第三方密码 (.csv / .json)')).fontSize(14).fontWeight(FontWeight.Medium).fontColor(this.p().fgMain)
-                  Text(t('自动识别 Chrome、Edge、Safari、Firefox、Bitwarden 等')).fontSize(11).fontColor(this.p().fgMain).opacity(0.55)
+                  Text(t('自动识别 Chrome、Edge、Safari、Firefox、1Password、LastPass、Bitwarden 等')).fontSize(11).fontColor(this.p().fgMain).opacity(0.55)
                 }.layoutWeight(1).alignItems(HorizontalAlign.Start)
                 Text('›').fontSize(18).fontColor(this.p().fgMain).opacity(0.4)
               }
@@ -1056,7 +1138,7 @@ export struct ImportFlowSheet {
             .border({ width: 1, color: this.p().border })
 
             Column({ space: 6 }) {
-              Text(t('文件解密密码 *')).fontSize(12).fontColor(this.p().fgMain).opacity(0.6).padding({ left: 4 }).width('100%')
+              Text(this.source === 'kdbx' ? t('数据库密码（若仅用密钥文件可留空）') : t('文件解密密码 *')).fontSize(12).fontColor(this.p().fgMain).opacity(0.6).padding({ left: 4 }).width('100%')
               Row({ space: 6 }) {
                 TextInput({ placeholder: t('输入备份文件密码'), text: this.decryptPwd })
                   .type(this.showDecryptPwd ? InputType.Normal : InputType.Password)
@@ -1088,6 +1170,51 @@ export struct ImportFlowSheet {
                   })
               }.width('100%').height(46).padding({ left: 14, right: 12 }).borderRadius(12)
                 .backgroundColor(this.p().bgCard).border({ width: 1, color: this.p().border })
+            }
+
+            if (this.source === 'kdbx') {
+              Column({ space: 6 }) {
+                Text(t('密钥文件（可选）')).fontSize(12).fontColor(this.p().fgMain).opacity(0.6).padding({ left: 4 }).width('100%')
+                Row({ space: 10 }) {
+                  Column({ space: 2 }) {
+                    Text(this.keyfileName.length > 0 ? this.keyfileName : t('选择密钥文件 (.keyx / .key)'))
+                      .fontSize(13)
+                      .fontWeight(FontWeight.Medium)
+                      .fontColor(this.keyfileName.length > 0 ? this.p().fgMain : this.p().brand)
+                      .maxLines(1)
+                      .textOverflow({ overflow: TextOverflow.Ellipsis })
+                    Text(this.keyfileName.length > 0 ? t('已附加密钥文件') : t('未配置密钥文件可直接留空'))
+                      .fontSize(11)
+                      .fontColor(this.keyfileName.length > 0 ? this.p().success : this.p().fgMain)
+                      .opacity(this.keyfileName.length > 0 ? 1 : 0.5)
+                  }
+                  .layoutWeight(1)
+                  .alignItems(HorizontalAlign.Start)
+
+                  if (this.keyfileName.length > 0) {
+                    Text(t('清除'))
+                      .fontSize(12)
+                      .fontWeight(FontWeight.Medium)
+                      .fontColor(this.p().fgMain)
+                      .opacity(0.6)
+                      .padding({ left: 8, right: 4, top: 4, bottom: 4 })
+                      .onClick(() => {
+                        this.clearKeyfile();
+                      })
+                  } else {
+                    Text('›').fontSize(18).fontColor(this.p().fgMain).opacity(0.4)
+                  }
+                }
+                .width('100%')
+                .padding({ left: 14, right: 14, top: 12, bottom: 12 })
+                .borderRadius(14)
+                .backgroundColor(this.p().bgCard)
+                .border({ width: 1, color: this.p().border })
+                .onClick(() => {
+                  this.pickKeyfile();
+                })
+              }
+              .width('100%')
             }
 
             Button(this.busy ? t('处理中...') : t('解密并解析文件'))
@@ -1883,5 +2010,547 @@ export struct VerifyPwdSheet {
     } finally {
       this.verifying = false;
     }
+  }
+}
+
+@ComponentV2
+export struct WebDavConflictSheet {
+  @Local choices: Record<string, string> = {};
+  @Local revision: number = 0;
+
+  private p(): ThemePalette {
+    return getPalette(vaultStore.theme);
+  }
+
+  aboutToAppear(): void {
+    const init: Record<string, string> = {};
+    const list = vaultStore.pendingMergeConflicts;
+    for (let i = 0; i < list.length; i++) {
+      init[list[i].id] = 'local';
+    }
+    this.choices = init;
+  }
+
+  private setChoice(id: string, side: string): void {
+    const next: Record<string, string> = {};
+    const keys = Object.keys(this.choices);
+    for (let i = 0; i < keys.length; i++) {
+      next[keys[i]] = this.choices[keys[i]];
+    }
+    next[id] = side;
+    this.choices = next;
+    this.revision += 1;
+  }
+
+  private setAll(side: string): void {
+    const next: Record<string, string> = {};
+    const list = vaultStore.pendingMergeConflicts;
+    for (let i = 0; i < list.length; i++) {
+      next[list[i].id] = side;
+    }
+    this.choices = next;
+    this.revision += 1;
+  }
+
+  private getChoice(id: string): string {
+    return this.choices[id] ?? 'local';
+  }
+
+  private itemTitle(c: MergeConflict): string {
+    const lt = c.local && typeof c.local['title'] === 'string' ? (c.local['title'] as string) : '';
+    const rt = c.remote && typeof c.remote['title'] === 'string' ? (c.remote['title'] as string) : '';
+    const title = lt.length > 0 ? lt : rt;
+    return title.length > 0 ? title : t('未命名条目');
+  }
+
+  private fieldPreview(obj: Record<string, Object> | null, field: string): string {
+    if (!obj) {
+      return t('（空）');
+    }
+    const raw = obj[field];
+    if (raw === undefined || raw === null) {
+      return t('（空）');
+    }
+    if (typeof raw === 'string') {
+      if (raw.length === 0) {
+        return t('（空）');
+      }
+      if (field === 'password' || field === 'cardCvv' || field === 'otpSecret') {
+        return '••••••••';
+      }
+      return raw.length > 36 ? `${raw.slice(0, 36)}…` : raw;
+    }
+    return String(raw);
+  }
+
+  build() {
+    Column({ space: 12 }) {
+      Text(t('发现同步冲突'))
+        .fontSize(15)
+        .fontWeight(FontWeight.Bold)
+        .fontColor(this.p().fgMain)
+
+      Text(t('被覆盖的密码会自动保存到历史密码中'))
+        .fontSize(11.5)
+        .fontColor(this.p().fgMain)
+        .opacity(0.62)
+        .textAlign(TextAlign.Center)
+
+      Row({ space: 8 }) {
+        Button(t('全部保留本机'))
+          .layoutWeight(1)
+          .height(34)
+          .fontSize(12)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(this.p().brand)
+          .backgroundColor(this.p().brandSoft)
+          .borderRadius(10)
+          .onClick(() => {
+            this.setAll('local');
+          })
+        Button(t('全部使用云端'))
+          .layoutWeight(1)
+          .height(34)
+          .fontSize(12)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(this.p().fgMain)
+          .backgroundColor(this.p().bgCard)
+          .border({ width: 0.8, color: this.p().border })
+          .borderRadius(10)
+          .onClick(() => {
+            this.setAll('remote');
+          })
+      }
+      .width('100%')
+
+      Scroll() {
+        Column({ space: 10 }) {
+          ForEach(
+            vaultStore.pendingMergeConflicts,
+            (c: MergeConflict) => {
+              Column({ space: 8 }) {
+                Row() {
+                  Text(this.itemTitle(c))
+                    .fontSize(14)
+                    .fontWeight(FontWeight.Bold)
+                    .fontColor(this.p().fgMain)
+                    .maxLines(1)
+                    .textOverflow({ overflow: TextOverflow.Ellipsis })
+                    .layoutWeight(1)
+                  Text(c.kind === 'both_modified' ? t('双端修改') : t('删除冲突'))
+                    .fontSize(10.5)
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(c.kind === 'both_modified' ? '#D97706' : '#EF4444')
+                    .padding({ left: 8, right: 8, top: 2, bottom: 2 })
+                    .borderRadius(8)
+                    .backgroundColor(c.kind === 'both_modified' ? '#FEF3C7' : '#FEE2E2')
+                }
+                .width('100%')
+
+                if (c.kind === 'local_deleted_remote_modified') {
+                  Text(`${t('本机')}: ${t('本机已删除')}  ·  ${t('云端')}: ${this.itemTitle(c)}`)
+                    .fontSize(11.5)
+                    .fontColor(this.p().fgMain)
+                    .opacity(0.65)
+                    .width('100%')
+                } else if (c.kind === 'remote_deleted_local_modified') {
+                  Text(`${t('本机')}: ${this.itemTitle(c)}  ·  ${t('云端')}: ${t('云端已删除')}`)
+                    .fontSize(11.5)
+                    .fontColor(this.p().fgMain)
+                    .opacity(0.65)
+                    .width('100%')
+                }
+
+                if (c.changedFields.length > 0) {
+                  Column({ space: 4 }) {
+                    ForEach(
+                      c.changedFields.slice(0, 4),
+                      (field: string) => {
+                        Text(`${field} · ${t('本机')}: ${this.fieldPreview(c.local, field)} / ${t('云端')}: ${this.fieldPreview(c.remote, field)}`)
+                          .fontSize(11)
+                          .fontColor(this.p().fgMain)
+                          .opacity(0.75)
+                          .maxLines(2)
+                          .textOverflow({ overflow: TextOverflow.Ellipsis })
+                          .width('100%')
+                      },
+                      (field: string) => `${c.id}_${field}`
+                    )
+                  }
+                  .width('100%')
+                  .padding(8)
+                  .borderRadius(8)
+                  .backgroundColor(this.p().bgSub)
+                }
+
+                Row({ space: 8 }) {
+                  Button(t('保留本机'))
+                    .layoutWeight(1)
+                    .height(36)
+                    .fontSize(12)
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(this.getChoice(c.id) === 'local' ? Color.White : this.p().fgMain)
+                    .backgroundColor(this.getChoice(c.id) === 'local' ? this.p().brand : this.p().bgSub)
+                    .borderRadius(10)
+                    .onClick(() => {
+                      this.setChoice(c.id, 'local');
+                    })
+                  Button(t('使用云端'))
+                    .layoutWeight(1)
+                    .height(36)
+                    .fontSize(12)
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(this.getChoice(c.id) === 'remote' ? Color.White : this.p().fgMain)
+                    .backgroundColor(this.getChoice(c.id) === 'remote' ? this.p().brand : this.p().bgSub)
+                    .borderRadius(10)
+                    .onClick(() => {
+                      this.setChoice(c.id, 'remote');
+                    })
+                }
+                .width('100%')
+              }
+              .width('100%')
+              .padding(12)
+              .borderRadius(14)
+              .backgroundColor(this.p().bgCard)
+              .border({ width: 0.8, color: this.p().border })
+            },
+            (c: MergeConflict) => `${c.id}_${this.revision}`
+          )
+        }
+        .width('100%')
+      }
+      .constraintSize({ maxHeight: 340 })
+      .width('100%')
+
+      Button(t('确认合并并同步'))
+        .width('100%')
+        .height(44)
+        .fontSize(14)
+        .fontWeight(FontWeight.Medium)
+        .fontColor(Color.White)
+        .backgroundColor(this.p().brand)
+        .borderRadius(12)
+        .enabled(!vaultStore.webdavSyncing)
+        .onClick(() => {
+          const finalMap: Record<string, string> = {};
+          const list = vaultStore.pendingMergeConflicts;
+          for (let i = 0; i < list.length; i++) {
+            const id = list[i].id;
+            finalMap[id] = this.choices[id] ?? 'local';
+          }
+          vaultStore.applyPendingMergeResolutions(finalMap).catch(() => {});
+        })
+
+      Row() {
+        Text(t('取消'))
+          .fontSize(14)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(this.p().fgMain)
+          .opacity(0.75)
+      }
+      .width('100%')
+      .height(44)
+      .borderRadius(12)
+      .backgroundColor(this.p().bgCard)
+      .border({ width: 0.8, color: this.p().border })
+      .justifyContent(FlexAlign.Center)
+      .onClick(() => {
+        vaultStore.cancelPendingMerge();
+      })
+    }
+    .padding({ left: 16, right: 16, top: 16, bottom: 20 })
+    .width('100%')
+    .backgroundColor(this.p().bgPage)
+  }
+}
+
+@ComponentV2
+export struct TotpAddOptionsSheet {
+  @Param onScan: () => void = () => {};
+  @Param onManual: () => void = () => {};
+  @Param onImportFile: () => void = () => {};
+  @Param onClose: () => void = () => {};
+
+  private p(): ThemePalette {
+    return getPalette(vaultStore.theme);
+  }
+
+  build() {
+    Column({ space: 12 }) {
+      Text(t('添加 2FA 验证器'))
+        .fontSize(15)
+        .fontWeight(FontWeight.Bold)
+        .fontColor(this.p().fgMain)
+
+      Column() {
+        Column({ space: 2 }) {
+          Text(t('扫码添加')).fontSize(14).fontWeight(FontWeight.Medium).fontColor(this.p().fgMain)
+          Text(t('支持单条二维码与 Google 批量迁移码')).fontSize(11).fontColor(this.p().fgMain).opacity(0.55)
+        }
+        .width('100%')
+        .alignItems(HorizontalAlign.Start)
+        .padding({ left: 16, right: 16, top: 14, bottom: 14 })
+        .onClick(() => {
+          this.onScan();
+        })
+
+        Divider().strokeWidth(0.5).color(this.p().divider).margin({ left: 16, right: 16 })
+
+        Column({ space: 2 }) {
+          Text(t('手动输入密钥')).fontSize(14).fontWeight(FontWeight.Medium).fontColor(this.p().fgMain)
+          Text('Base32 / otpauth:// / steam://').fontSize(11).fontColor(this.p().fgMain).opacity(0.55)
+        }
+        .width('100%')
+        .alignItems(HorizontalAlign.Start)
+        .padding({ left: 16, right: 16, top: 14, bottom: 14 })
+        .onClick(() => {
+          this.onManual();
+        })
+
+        Divider().strokeWidth(0.5).color(this.p().divider).margin({ left: 16, right: 16 })
+
+        Column({ space: 2 }) {
+          Text(t('从文件批量导入')).fontSize(14).fontWeight(FontWeight.Medium).fontColor(this.p().brand)
+          Text(t('Aegis / 2FAS / Ente Auth (.json / .2fas / .txt)')).fontSize(11).fontColor(this.p().fgMain).opacity(0.55)
+        }
+        .width('100%')
+        .alignItems(HorizontalAlign.Start)
+        .padding({ left: 16, right: 16, top: 14, bottom: 14 })
+        .onClick(() => {
+          this.onImportFile();
+        })
+      }
+      .width('100%')
+      .borderRadius(16)
+      .clip(true)
+      .backgroundColor(this.p().bgCard)
+      .border({ width: 0.8, color: this.p().border })
+
+      Row() {
+        Text(t('取消')).fontSize(14).fontWeight(FontWeight.Medium).fontColor(this.p().fgMain).opacity(0.7)
+      }
+      .width('100%')
+      .height(44)
+      .borderRadius(14)
+      .backgroundColor(this.p().bgCard)
+      .border({ width: 0.8, color: this.p().border })
+      .justifyContent(FlexAlign.Center)
+      .onClick(() => {
+        this.onClose();
+      })
+    }
+    .padding({ left: 16, right: 16, top: 16, bottom: 20 })
+    .width('100%')
+    .backgroundColor(this.p().bgPage)
+  }
+}
+
+@ComponentV2
+export struct BatchTotpImportSheet {
+  @Param batch: BatchTotpImportResult | null = null;
+  @Param onClose: () => void = () => {};
+
+  private p(): ThemePalette {
+    return getPalette(vaultStore.theme);
+  }
+
+  private sourceLabel(src: string): string {
+    if (src === 'google_migration') {
+      return t('Google Authenticator 迁移码');
+    }
+    if (src === 'aegis') {
+      return t('Aegis 导出文件');
+    }
+    if (src === '2fas') {
+      return t('2FAS 导出文件');
+    }
+    if (src === 'json') {
+      return t('JSON 令牌文件');
+    }
+    return t('2FA 文本列表');
+  }
+
+  private isDuplicate(secret: string): boolean {
+    const existing = vaultStore.existingTotpDedupKeys();
+    return existing.has(vaultStore.totpDedupKey(secret));
+  }
+
+  private countNew(tokens: ParsedOtpUri[]): number {
+    const existing = vaultStore.existingTotpDedupKeys();
+    let count = 0;
+    for (let i = 0; i < tokens.length; i++) {
+      if (!existing.has(vaultStore.totpDedupKey(tokens[i].secret))) {
+        count += 1;
+      }
+    }
+    return count;
+  }
+
+  build() {
+    Column() {
+      Stack({ alignContent: Alignment.Center }) {
+        Text(t('批量导入 2FA 令牌'))
+          .fontSize(15)
+          .fontWeight(FontWeight.Bold)
+          .fontColor(this.p().fgMain)
+        Row() {
+          Text(t('取消'))
+            .fontSize(14)
+            .fontColor(this.p().fgMain)
+            .opacity(0.6)
+            .onClick(() => {
+              this.onClose();
+            })
+          Blank()
+        }
+        .width('100%')
+      }
+      .width('100%')
+      .height(48)
+      .padding({ left: 16, right: 16 })
+
+      Divider().strokeWidth(0.5).color(this.p().divider)
+
+      if (this.batch) {
+        Scroll() {
+          Column({ space: 14 }) {
+            Column({ space: 10 }) {
+              Row() {
+                Text(this.sourceLabel(this.batch.source))
+                  .fontSize(11)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(this.p().brand)
+                  .padding({ left: 8, right: 8, top: 3, bottom: 3 })
+                  .borderRadius(6)
+                  .backgroundColor(this.p().brandSoft)
+                Blank()
+                Text(tf('共 {count} 项', '{count} total', { 'count': this.batch.tokens.length }))
+                  .fontSize(11)
+                  .fontColor(this.p().fgMain)
+                  .opacity(0.55)
+              }
+              .width('100%')
+
+              Row({ space: 10 }) {
+                Column({ space: 2 }) {
+                  Text(String(this.countNew(this.batch.tokens)))
+                    .fontSize(18)
+                    .fontWeight(FontWeight.Bold)
+                    .fontColor(this.p().success)
+                  Text(t('将新增导入')).fontSize(11).fontColor(this.p().fgMain).opacity(0.55)
+                }
+                .layoutWeight(1)
+                .padding({ top: 8, bottom: 8 })
+                .borderRadius(12)
+                .backgroundColor(this.p().bgSub)
+
+                Column({ space: 2 }) {
+                  Text(String(this.batch.tokens.length - this.countNew(this.batch.tokens)))
+                    .fontSize(18)
+                    .fontWeight(FontWeight.Bold)
+                    .fontColor(this.p().fgMain)
+                    .opacity(0.55)
+                  Text(t('重复已跳过')).fontSize(11).fontColor(this.p().fgMain).opacity(0.55)
+                }
+                .layoutWeight(1)
+                .padding({ top: 8, bottom: 8 })
+                .borderRadius(12)
+                .backgroundColor(this.p().bgSub)
+              }
+              .width('100%')
+
+              if (this.batch.skippedHotp > 0) {
+                Text(tf(
+                  '已自动跳过 {count} 个不支持的计数器型（HOTP）令牌。',
+                  'Skipped {count} unsupported counter-based (HOTP) tokens.',
+                  { 'count': this.batch.skippedHotp }
+                ))
+                  .fontSize(11)
+                  .fontColor(this.p().warn)
+                  .width('100%')
+              }
+            }
+            .width('100%')
+            .padding(14)
+            .borderRadius(16)
+            .backgroundColor(this.p().bgCard)
+            .border({ width: 0.8, color: this.p().border })
+
+            Column() {
+              ForEach(this.batch.tokens, (tk: ParsedOtpUri, idx: number) => {
+                if (idx > 0) {
+                  Divider().strokeWidth(0.5).color(this.p().divider).margin({ left: 14 })
+                }
+                Row({ space: 10 }) {
+                  Column({ space: 2 }) {
+                    Text(tk.issuer.length > 0 ? tk.issuer : t('两步验证'))
+                      .fontSize(13)
+                      .fontWeight(FontWeight.Medium)
+                      .fontColor(this.p().fgMain)
+                      .opacity(this.isDuplicate(tk.secret) ? 0.45 : 1)
+                      .maxLines(1)
+                      .textOverflow({ overflow: TextOverflow.Ellipsis })
+                    if (tk.account.length > 0) {
+                      Text(tk.account)
+                        .fontSize(11)
+                        .fontColor(this.p().fgMain)
+                        .opacity(this.isDuplicate(tk.secret) ? 0.35 : 0.55)
+                        .maxLines(1)
+                        .textOverflow({ overflow: TextOverflow.Ellipsis })
+                    }
+                  }
+                  .layoutWeight(1)
+                  .alignItems(HorizontalAlign.Start)
+
+                  Text(this.isDuplicate(tk.secret) ? t('已存在') : t('新增'))
+                    .fontSize(11)
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(this.isDuplicate(tk.secret) ? this.p().fgMain : this.p().success)
+                    .opacity(this.isDuplicate(tk.secret) ? 0.45 : 1)
+                    .padding({ left: 8, right: 8, top: 3, bottom: 3 })
+                    .borderRadius(8)
+                    .backgroundColor(this.isDuplicate(tk.secret) ? this.p().bgSub : '#1A059669')
+                }
+                .width('100%')
+                .padding({ left: 14, right: 14, top: 10, bottom: 10 })
+              }, (tk: ParsedOtpUri, idx: number) => `${idx}_${tk.secret}`)
+            }
+            .width('100%')
+            .borderRadius(16)
+            .clip(true)
+            .backgroundColor(this.p().bgCard)
+            .border({ width: 0.8, color: this.p().border })
+
+            Button(
+              this.countNew(this.batch.tokens) > 0
+                ? tf('确认导入 {count} 个令牌', 'Import {count} Tokens', { 'count': this.countNew(this.batch.tokens) })
+                : t('所有令牌均已存在')
+            )
+              .width('100%')
+              .height(46)
+              .borderRadius(16)
+              .fontSize(14)
+              .fontWeight(FontWeight.Medium)
+              .backgroundColor(this.countNew(this.batch.tokens) > 0 ? this.p().brand : this.p().bgSub)
+              .fontColor(this.countNew(this.batch.tokens) > 0 ? '#FFFFFF' : this.p().fgMain)
+              .enabled(this.countNew(this.batch.tokens) > 0)
+              .onClick(() => {
+                if (this.batch) {
+                  vaultStore.addStandaloneTotpsBatch(this.batch.tokens);
+                }
+                this.onClose();
+              })
+          }
+          .padding({ left: 16, right: 16, top: 16, bottom: 20 })
+        }
+        .width('100%')
+        .constraintSize({ maxHeight: sheetScrollMaxHeight() })
+        .align(Alignment.TopStart)
+        .scrollBar(BarState.Off)
+      }
+    }
+    .width('100%')
+    .backgroundColor(this.p().bgPage)
   }
 }

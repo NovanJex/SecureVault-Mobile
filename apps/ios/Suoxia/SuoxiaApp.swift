@@ -151,23 +151,14 @@ struct RootContainerView: View {
             store.handleScenePhaseChange(newPhase)
             updatePrivacyOverlay(phase: newPhase)
         }
-        .confirmationDialog(
-            t("发现同步冲突"),
+        .sheet(
             isPresented: Binding(
                 get: { !store.isWebDavSheetOpen && store.showWebdavConflictSheet },
-                set: { if !$0 { store.showWebdavConflictSheet = false } }
-            ),
-            titleVisibility: .visible
+                set: { if !$0 { store.cancelPendingMerge() } }
+            )
         ) {
-            Button(t("用本机覆盖云端")) {
-                Task { await store.resolveConflictKeepLocal() }
-            }
-            Button(t("用云端覆盖本机")) {
-                Task { await store.resolveConflictUseRemote() }
-            }
-            Button(t("取消"), role: .cancel) {}
-        } message: {
-            Text(t("本机与云端的备份数据均有更新，请选择保留哪一份："))
+            WebDavConflictResolutionSheet(store: store)
+                .interactiveDismissDisabled(true)
         }
         .sheet(
             isPresented: Binding(
