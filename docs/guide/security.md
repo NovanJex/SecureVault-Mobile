@@ -17,7 +17,7 @@ description: 了解锁匣如何保护你的密码：无需账号、本地 AES-25
   <div class="gd-step">
     <span class="gd-step-num">解锁保护</span>
     <div class="gd-step-title">面容 / 指纹 / 手势</div>
-    <div class="gd-step-body">支持系统面容、指纹与九宫格手势快捷解锁，并保留主密码兜底；关闭或修改手势都需要先核验身份，连续输错 5 次会自动锁定。</div>
+    <div class="gd-step-body">支持系统面容、指纹与九宫格手势快捷解锁，并保留主密码兜底；生物识别凭据与硬件安全模块绑定，若设备指纹或面容变更将自动失效并需重新验证主密码，连续输错 5 次自动锁定。</div>
   </div>
   <div class="gd-step">
     <span class="gd-step-num">离开即锁</span>
@@ -49,8 +49,8 @@ description: 了解锁匣如何保护你的密码：无需账号、本地 AES-25
 | **密钥派生** | Argon2id (64 MiB) / PBKDF2-SHA256 (10 万次) | 有效抵抗 GPU/ASIC 暴力破解，同时兼容桌面端历史密文 |
 | **数据加密** | AES-256-GCM | 每次写入生成全新 12-byte 随机 Nonce，认证加密防篡改 |
 | **完整性校验** | SHA-256 | 导入加密备份文件时自动校验摘要，防损坏与篡改 |
-| **共享加密核心** | Rust `securevault_core` | 三端共用同一套 Rust 核心；启用 `zeroize` 内存清零与原子写盘 |
-| **硬件密钥托管** | HUKS / Android Keystore / iOS Keychain | 快捷解锁密钥交由系统硬件安全区封装，主密码永不落盘明文 |
+| **共享加密核心** | Rust `securevault_core` | 三端共用同一套 Rust 核心；启用 `zeroize` 内存清零、JNI/NAPI 参数缓冲区清零与 `0o600` 原子写盘 |
+| **硬件密钥托管** | HUKS / Android Keystore / iOS Keychain | 快捷解锁密钥由系统硬件安全区门控绑定（指纹/面容变更自动失效），主密码永不落盘明文 |
 | **手势与防爆破** | `gh2:` (PBKDF2 + 保险箱盐值) | 连续 5 次错误锁定次数持久化，防止重启应用绕过 |
 | **防窥与防截屏** | 系统隐私窗口 + 原生后台模糊 | 鸿蒙 `setWindowPrivacyMode`、Android `FLAG_SECURE`、iOS `.ultraThinMaterial` |
 | **同步传输** | HTTPS WebDAV (`rustls`) | 仅上传本地加密密文 `vault.enc`，禁止非本机明文 HTTP 与跨站重定向 |

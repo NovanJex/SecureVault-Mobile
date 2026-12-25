@@ -1,6 +1,6 @@
 ---
 title: Multi-Device Sync & Migration (WebDAV / KeePass)
-description: Sync SecureVault Mobile privately across phones and desktop via Nextcloud, NAS, or Jianguoyun HTTPS WebDAV, or import from KeePass (.kdbx), browsers, and Bitwarden.
+description: Sync SecureVault Mobile privately across phones and desktop via HTTPS WebDAV with entry-level smart merge, or import from KeePass (.kdbx + keyfile), 2FA authenticators, browsers, Bitwarden, 1Password, and LastPass.
 ---
 
 # Multi-Device Sync & Migration
@@ -37,7 +37,7 @@ Enter the **same HTTPS WebDAV URL** and **same master password** on each device 
 
 ### Everyday Sync Behavior
 - **Edit offline freely**: Changes made without signal queue quietly and upload once you reconnect.
-- **Safe conflict handling**: If two devices edit offline at the same time, SecureVault lets you choose which version to keep or merge — never silently overwriting data.
+- **Entry-level smart merge**: Edits to different items across phone and desktop merge automatically; if the same item is edited concurrently offline, previous passwords are preserved in history and an interactive conflict resolver lets you pick which version to keep.
 - **Encrypted transport only**: Sync requires HTTPS so credentials are never exposed in plaintext over the network.
 
 ## Option 2: Offline Backups & Importing from Other Apps
@@ -45,8 +45,9 @@ Enter the **same HTTPS WebDAV URL** and **same master password** on each device 
 | Format | Best For | Details |
 | --- | --- | --- |
 | **SecureVault Encrypted Backup (`.json`)** | Device transfer & offline backup | Preserves logins, cards, custom fields, folders, and standalone 2FA tokens (excluding Trash) |
-| **KeePass Database (`.kdbx`)** | Interoperability & portability | Full two-way import and export with KeePass-compatible apps |
-| **Browser / Bitwarden (`.csv` / `.json`)** | Moving from Chrome, Safari, Edge, Firefox, or Bitwarden | Previews new and duplicate entries before import; lets you skip duplicates, merge, or replace |
+| **KeePass Database (`.kdbx`)** | Interoperability & portability | Full two-way import and export; import supports password-only, password + keyfile, and keyfile-only unlocking |
+| **Browsers / Password Managers (`.csv` / `.json`)** | Moving from Chrome, Safari, Edge, Firefox, Bitwarden, 1Password, or LastPass | Previews new and duplicate entries before import; lets you skip duplicates, merge, or replace |
+| **Batch 2FA Authenticators** | Migrating 2FA codes in bulk | Scan Google Authenticator migration QR codes (`otpauth-migration://`) or import Aegis JSON, 2FAS (`.2fas` / `.json`), and Ente Auth / FreeOTP+ (`.txt`) with selectable preview and deduplication |
 
 ::: info 100% Local Parsing
 All import and export parsing happens offline on your device, and temporary files are cleaned up automatically when finished.
