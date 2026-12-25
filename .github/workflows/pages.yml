@@ -7,6 +7,8 @@ on:
     paths:
       - 'docs/**'
       - 'screenshots/**'
+      - 'CHANGELOG.md'
+      - 'CHANGELOG_EN.md'
       - '.github/workflows/pages.yml'
   release:
     types:
