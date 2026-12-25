@@ -513,39 +513,39 @@ fun UnlockScreen(
             if (useBioCrypto && crypto == null) {
                 unlockMode = "password"
                 vm.showToast(t("生物识别密钥已变更，请使用主密码重新解锁"), true)
-                return@triggerBiometric
+            } else {
+                bioAuthenticating = true
+                bioError = ""
+                BiometricAndKeystoreManager.authenticateWithCrypto(
+                    activity = activity,
+                    cryptoObject = crypto,
+                    negativeButtonText = if (hasGesture) t("使用手势密码") else t("使用主密码"),
+                    onSuccess = { authResult ->
+                        bioAuthenticating = false
+                        if (!vm.unlockWithBiometricSuccess(authResult.cryptoObject)) {
+                            unlockMode = "password"
+                        }
+                    },
+                    onCancelled = {
+                        bioAuthenticating = false
+                    },
+                    onNegativeFallback = {
+                        bioAuthenticating = false
+                        bioError = ""
+                        unlockMode = if (hasGesture) "gesture" else "password"
+                    },
+                    onError = { _ ->
+                        bioAuthenticating = false
+                        if (hasGesture) {
+                            unlockMode = "gesture"
+                            vm.showToast(t("生物识别未通过，已切换手势密码"), true)
+                        } else {
+                            unlockMode = "password"
+                            vm.showToast(t("生物识别暂不可用，请使用主密码解锁"), true)
+                        }
+                    }
+                )
             }
-            bioAuthenticating = true
-            bioError = ""
-            BiometricAndKeystoreManager.authenticateWithCrypto(
-                activity = activity,
-                cryptoObject = crypto,
-                negativeButtonText = if (hasGesture) t("使用手势密码") else t("使用主密码"),
-                onSuccess = { authResult ->
-                    bioAuthenticating = false
-                    if (!vm.unlockWithBiometricSuccess(authResult.cryptoObject)) {
-                        unlockMode = "password"
-                    }
-                },
-                onCancelled = {
-                    bioAuthenticating = false
-                },
-                onNegativeFallback = {
-                    bioAuthenticating = false
-                    bioError = ""
-                    unlockMode = if (hasGesture) "gesture" else "password"
-                },
-                onError = { _ ->
-                    bioAuthenticating = false
-                    if (hasGesture) {
-                        unlockMode = "gesture"
-                        vm.showToast(t("生物识别未通过，已切换手势密码"), true)
-                    } else {
-                        unlockMode = "password"
-                        vm.showToast(t("生物识别暂不可用，请使用主密码解锁"), true)
-                    }
-                }
-            )
         }
     }
 
