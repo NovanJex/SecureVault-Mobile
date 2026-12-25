@@ -2,6 +2,27 @@
 
 All notable changes to **SecureVault Mobile** are documented in this file.
 
+## v1.1.0 - 2026-12-25
+
+### 🆕 New Features
+- **WebDAV Entry-Level Smart Merge**: Upgraded sync to three-way/two-way entry-level merging with a local baseline (`vault.base.enc`) and 90-day deletion tombstones; edits to different items merge automatically across phone and desktop, while concurrent edits to the same item preserve previous passwords in history and prompt an interactive conflict resolver
+- **Batch 2FA Import**: Added Google Authenticator migration QR (`otpauth-migration://`) scanning and batch file import for Aegis JSON, 2FAS (`.2fas` / `.json`), Ente Auth / FreeOTP+ (`.txt`), and generic JSON lists with selectable preview and automatic deduplication
+- **KeePass Keyfile Support**: `.kdbx` import now supports password-only, password + keyfile, and keyfile-only unlocking with automatic temporary file cleanup
+- **1Password / LastPass CSV Parity**: Added `OTPAuth` / `totp`, vault/group, favorite, and entry type parsing to match SecureVault Desktop
+- **Bilingual Website & About Links**: Launched the bilingual official website and added unified Website & GitHub footer links in About across all three platforms
+
+### 🔒 Security Hardening
+- **Hardware-Bound Biometric Unlock**: Upgraded iOS Keychain (`.biometryCurrentSet`), Android Keystore (`BIOMETRIC_STRONG` + RSA-OAEP), and HarmonyOS HUKS to hardware-gated keys that automatically invalidate when enrolled biometrics change
+- **FFI Memory & File Boundary Protection**: Zeroized sensitive argument buffers immediately after JNI / NAPI calls; enforced `0o600` permissions and `.tmp` cleanup on Rust atomic writes; upgraded KDBX exported card CVV and 2FA `otp` fields to protected values; added KDBX (64 MB) and keyfile (1 MB) size limits plus checked arithmetic in Protobuf parsing
+- **Tighter Locking & Platform Hardening**: Raised KDBX export password minimum to 8 characters with confirmation; prevented bottom sheets from pausing idle auto-lock and cleared transient import previews on lock; disabled Android cloud/device data extraction and cleartext HTTP; scoped CI workflow permissions to least privilege
+
+### ✨ Polish & Fixes
+- **Unified About Footer & Security Guide**: Aligned About footer icons, typography, opacity, and bottom spacing across iOS, Android, and HarmonyOS (adding native `SymbolGlyph` icons on HarmonyOS), and updated in-app Security Info copy
+- **Cleaner WebDAV UI & Fixes**: Removed the redundant desktop banner from the WebDAV sheet; fixed HarmonyOS post-merge upload failure dirty-flag/conflict rollback and an Android theme token reference error
+- **Release-Gated Docs Deployment**: Updated the GitHub Pages workflow to deploy only after a GitHub Release is published
+
+---
+
 ## v1.0.3 - 2026-12-18
 
 ### 🐛 Fixes

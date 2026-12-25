@@ -5,7 +5,7 @@
 <h1 align="center">SecureVault Mobile (锁匣)</h1>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-1.0.3-4F46E5.svg" alt="version" />
+  <img src="https://img.shields.io/badge/version-1.1.0-4F46E5.svg" alt="version" />
   <img src="https://img.shields.io/badge/HarmonyOS%20NEXT-ArkUI-0A59F7" alt="HarmonyOS NEXT" />
   <img src="https://img.shields.io/badge/Android-Jetpack%20Compose-3DDC84?logo=android&logoColor=white" alt="Android" />
   <img src="https://img.shields.io/badge/iOS-SwiftUI-000000?logo=apple" alt="iOS" />
@@ -24,7 +24,7 @@
 </p>
 
 <p align="center">
-  📖 <a href="README.md">中文文档</a> · 📋 <a href="CHANGELOG_EN.md">Changelog</a> · 🤝 <a href="CONTRIBUTING.md">Contributing</a> · 🖥️ <a href="https://github.com/NovanJex/SecureVault">Desktop Repo</a>
+  🌐 <a href="https://novanjex.github.io/SecureVault-Mobile/en/">Official Website</a> · 📖 <a href="README.md">中文文档</a> · 📋 <a href="CHANGELOG_EN.md">Changelog</a> · 🤝 <a href="CONTRIBUTING.md">Contributing</a> · 🖥️ <a href="https://github.com/NovanJex/SecureVault">Desktop Repo</a>
 </p>
 
 ---
@@ -78,11 +78,11 @@ SecureVault Mobile is **100% format-compatible** with SecureVault Desktop (Windo
 ## ✨ Features
 
 - **🔐 Vault Management**: Login, Bank Card, Secure Note, and Identity templates; custom folders, favorites, expiry reminders, 5-entry password history with one-tap restore, custom fields, and Trash.
-- **🛡️ 2FA Authenticator**: Built-in RFC 6238 TOTP generator with QR scanning and standalone 2FA entries (30s live countdown & one-tap copy).
+- **🛡️ 2FA Authenticator**: Built-in RFC 6238 TOTP generator with QR scanning (`otpauth://` & Google Authenticator `otpauth-migration://`), batch file import (Aegis / 2FAS / Ente Auth / FreeOTP+), and standalone 2FA entries (30s live countdown & one-tap copy).
 - **🎲 Password Generator**: Random strong passwords (with ambiguous-character exclusion) and BIP39 2048-word passphrases with real-time entropy strength meter.
 - **🔑 App Lock & Auto-Lock**: Face, Fingerprint, and Pattern lock (with 3-step modify flow), plus background timeout & foreground idle quiet auto-lock.
-- **☁️ Zero-Knowledge WebDAV Sync**: Compatible with Nextcloud, Jianguoyun, NAS, Alist, etc.; silent offline retry for auto-sync, 3-way conflict resolution, and automatic re-encryption on remote master password adoption.
-- **📦 Multi-Format Import & Encrypted Export**: Encrypted JSON (with standalone 2FA), KeePass `.kdbx` (preserving templates & custom fields), and browser / Bitwarden `.csv` & `.json` (RFC 4180 multi-line & UTF-8 BOM support), with smart deduplication and automatic temp-file cleanup.
+- **☁️ Zero-Knowledge WebDAV Sync**: Compatible with Nextcloud, Jianguoyun, NAS, Alist, etc.; silent offline retry, entry-level smart merge with 90-day deletion tombstones & conflict resolver, and automatic re-encryption on remote master password adoption.
+- **📦 Multi-Format Import & Encrypted Export**: Encrypted JSON (with standalone 2FA), KeePass `.kdbx` (with optional keyfile unlock), and browser / Bitwarden / 1Password / LastPass `.csv` & `.json` (RFC 4180 multi-line & UTF-8 BOM support), with smart deduplication and automatic temp-file cleanup.
 - **🎨 Native Polish**: Follows OS locale (English / Chinese), `Auto (System) / Light / Dark` appearance, classic & floating navigation bar styles, and silent & manual GitHub Releases update checking.
 
 ---
@@ -112,6 +112,7 @@ SecureVault-Mobile/
 
 | Version | Date | Highlights |
 | --- | --- | --- |
+| `v1.1.0` | 2026-12-25 | WebDAV entry-level smart merge, batch 2FA import (Google Authenticator / Aegis / 2FAS / Ente Auth), KeePass keyfile support, 1Password/LastPass CSV parity, hardware-bound biometric unlock & FFI/file security hardening, bilingual official website & unified About UI |
 | `v1.0.3` | 2026-12-18 | HarmonyOS standard `layered-image` launcher icon fix & shield ratio calibration, unified light lavender-white app icons across all three platforms, and symmetric bilingual Release Notes & `SECURITY.md` layout |
 | `v1.0.2` | 2026-12-17 | Dynamic runtime version reading across all three platforms, 24h silent update checks with subtle `NEW` badges and comparison dialog, HarmonyOS lock-screen dialog cleanup, unified mobile brand icon, and iOS floating nav bar alignment |
 | `v1.0.1` | 2026-12-16 | Cross-platform security hardening: zero plaintext key persistence with Keystore/HUKS hardware wrapping, Rust memory zeroizing & atomic writes, HarmonyOS HUKS quick-unlock fix, signed Android Release APK & JNI UTF-8 fix, iOS full-screen & adaptive sheets, and keyboard submit across password dialogs |

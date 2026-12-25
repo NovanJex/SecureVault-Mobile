@@ -5,7 +5,7 @@
 <h1 align="center">锁匣 · SecureVault Mobile</h1>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-1.0.3-4F46E5.svg" alt="version" />
+  <img src="https://img.shields.io/badge/version-1.1.0-4F46E5.svg" alt="version" />
   <img src="https://img.shields.io/badge/HarmonyOS%20NEXT-ArkUI-0A59F7" alt="HarmonyOS NEXT" />
   <img src="https://img.shields.io/badge/Android-Jetpack%20Compose-3DDC84?logo=android&logoColor=white" alt="Android" />
   <img src="https://img.shields.io/badge/iOS-SwiftUI-000000?logo=apple" alt="iOS" />
@@ -24,7 +24,7 @@
 </p>
 
 <p align="center">
-  📖 <a href="README_EN.md">English Documentation</a> · 📋 <a href="CHANGELOG.md">更新日志</a> · 🤝 <a href="CONTRIBUTING.md">开发与贡献指南</a> · 🖥️ <a href="https://github.com/NovanJex/SecureVault">桌面端仓库</a>
+  🌐 <a href="https://novanjex.github.io/SecureVault-Mobile/">官方网站</a> · 📖 <a href="README_EN.md">English Documentation</a> · 📋 <a href="CHANGELOG.md">更新日志</a> · 🤝 <a href="CONTRIBUTING.md">开发与贡献指南</a> · 🖥️ <a href="https://github.com/NovanJex/SecureVault">桌面端仓库</a>
 </p>
 
 ---
@@ -86,7 +86,7 @@
 
 ### 🛡️ 两步验证器（2FA）
 - **内置 RFC 6238 TOTP** — 自动聚合保险箱中带密钥的凭证与独立 2FA 令牌，30 秒实时倒计时
-- **系统扫码与手动录入** — 鸿蒙调起系统托管扫码（无需额外相机权限）、Android/iOS 原生扫码，支持 `otpauth://` 与 Base32 密钥（兼容 80-bit 短密钥）
+- **系统扫码与批量导入** — 鸿蒙调起系统托管扫码（无需额外相机权限）、Android/iOS 原生扫码，支持 `otpauth://`、Google Authenticator 迁移码（`otpauth-migration://`）以及 Aegis / 2FAS / Ente Auth / FreeOTP+ 批量导入与去重预览
 - **一键复制** — 点击即可快速复制当前 6 位动态验证码
 
 ### 🎲 密码生成器
@@ -102,11 +102,11 @@
 ### ☁️ WebDAV 零知识同步（与桌面端 100% 互通）
 - **广泛兼容** — 支持 Nextcloud、坚果云、群晖/飞牛/威联通 NAS、Alist 等任意标准 HTTPS WebDAV 服务，内置通用图文配置指引与常用服务预设
 - **事件驱动双向同步** — 启动、切回前台与修改凭证后自动防抖同步；离线或弱网下自动保留待同步变更，网络恢复后静默补传
-- **冲突与异源密钥闭环** — 本机与云端同时修改时弹出三选一冲突处理；云端更换主密码后可平滑解密并自动同步密钥状态
+- **条目级智能合并与冲突闭环** — 基于本地基线与 90 天删除墓碑自动合并多端不同条目修改；并发编辑同一条目自动保留旧密码历史并弹出可视化冲突选择页；云端更换主密码后可平滑解密同步
 - **路径自动规范化** — 填写目录即可自动补全 `/vault.enc` 并实时预览，远端目录不存在时自动 `MKCOL` 创建
 
 ### 📦 多格式导入与加密备份
-- **三步引导导入** — 支持锁匣加密备份（`.json`，含独立 2FA 令牌）、KeePass 数据库（`.kdbx`，完整保留银行卡/身份/笔记类型与自定义字段）、浏览器/第三方密码（Chrome / Edge / Safari / Firefox / Bitwarden `.csv` & `.json`，支持 RFC 4180 多行备注、UTF-8 BOM 与中英文表头）
+- **三步引导导入** — 支持锁匣加密备份（`.json`，含独立 2FA 令牌）、KeePass 数据库（`.kdbx`，支持 Keyfile 密钥文件解锁与完整模板/自定义字段保留）、浏览器/第三方密码（Chrome / Edge / Safari / Firefox / Bitwarden / 1Password / LastPass `.csv` & `.json`，支持 RFC 4180 多行备注、UTF-8 BOM 与中英文表头）
 - **智能去重与策略选择** — 预览识别/新增/重复统计，支持「合并并跳过重复项 / 全部合并 / 完全覆盖」三种策略；全程本地离线解析，临时文件用后自动清理
 - **加密导出** — 一键导出锁匣加密备份（`.json`，自动排除回收站并包含独立 2FA）或自定义密码的 KeePass `.kdbx` 数据库
 
@@ -164,6 +164,7 @@ SecureVault-Mobile/
 
 | 版本 | 日期 | 说明 |
 | --- | --- | --- |
+| `v1.1.0` | 2026-12-25 | WebDAV 条目级智能合并、2FA 验证码批量导入（Google Authenticator / Aegis / 2FAS / Ente Auth）、KeePass Keyfile 导入、1Password/LastPass CSV 对齐、三端硬件级生物识别门控与 FFI/文件安全加固、双语官网与关于页统一 |
 | `v1.0.3` | 2026-12-18 | 鸿蒙桌面与多任务图标升级为标准 `layered-image` 分层图标并校准比例、三端统一淡紫轻盈启动图标、优化 Release Notes 与 `SECURITY.md` 中英对称排版 |
 | `v1.0.2` | 2026-12-17 | 三端版本号动态读取修复、启动静默检查更新与分级 `NEW` 提醒、精装版本对比更新卡片、鸿蒙锁屏弹窗自动清场、三端统一柔紫品牌启动图标、iOS 悬浮导航栏对齐 |
 | `v1.0.1` | 2026-12-16 | 三端安全加固与体验修订版：零明文密钥落盘与硬件密钥封装、Rust 内存清零与原子写盘、鸿蒙 HUKS 快捷解锁修复、Android 正式签名发布与 JNI UTF-8 修复、iOS 全屏与弹窗自适应高度、三端密码弹窗键盘确认提交 |
