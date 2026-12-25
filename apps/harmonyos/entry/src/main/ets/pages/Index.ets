@@ -288,9 +288,7 @@ struct Index {
     this.tickNow = Date.now();
     this.timerId = setInterval(() => {
       if (vaultStore.screen === 'home') {
-        if (!this.showEditSheet && !this.showAddTotpSheet && !this.showWebDavSheet && !this.showImportSheet) {
-          vaultStore.checkForegroundIdleLock();
-        }
+        vaultStore.checkForegroundIdleLock();
         if (vaultStore.activeTab === 'totp' || this.detailItemId.length > 0) {
           this.tickNow = Date.now();
         }
@@ -1171,34 +1169,46 @@ struct Index {
 
   @Builder
   EditSheetBuilder() {
-    EditCredentialSheet({
-      editItem: this.editingItem,
-      onClose: () => {
-        this.showEditSheet = false;
-        this.editingItem = null;
-      },
-      onSaved: (saved: VaultItem) => {
-        if (this.detailItemId.length > 0 && this.detailItemId === saved.id) {
-          this.detailItemId = saved.id;
-        }
-        this.showEditSheet = false;
-        this.editingItem = null;
-      },
+    Column() {
+      EditCredentialSheet({
+        editItem: this.editingItem,
+        onClose: () => {
+          this.showEditSheet = false;
+          this.editingItem = null;
+        },
+        onSaved: (saved: VaultItem) => {
+          if (this.detailItemId.length > 0 && this.detailItemId === saved.id) {
+            this.detailItemId = saved.id;
+          }
+          this.showEditSheet = false;
+          this.editingItem = null;
+        },
+      })
+    }
+    .width('100%')
+    .onTouch(() => {
+      vaultStore.recordUserActivity();
     })
   }
 
   @Builder
   AddTotpSheetBuilder() {
-    AddTotpSheet({
-      editTotp: this.editingTotp,
-      onClose: () => {
-        this.showAddTotpSheet = false;
-        this.editingTotp = null;
-      },
-      onBatchDetected: (batch: BatchTotpImportResult) => {
-        this.pendingBatchTotp = batch;
-        this.showBatchTotpSheet = true;
-      },
+    Column() {
+      AddTotpSheet({
+        editTotp: this.editingTotp,
+        onClose: () => {
+          this.showAddTotpSheet = false;
+          this.editingTotp = null;
+        },
+        onBatchDetected: (batch: BatchTotpImportResult) => {
+          this.pendingBatchTotp = batch;
+          this.showBatchTotpSheet = true;
+        },
+      })
+    }
+    .width('100%')
+    .onTouch(() => {
+      vaultStore.recordUserActivity();
     })
   }
 
@@ -1315,30 +1325,39 @@ struct Index {
 
   @Builder
   WebDavSheetBuilder() {
-    WebDavSheet({
-      isOnboardingRestore: this.webdavOnboardingMode,
-      onClose: () => {
-        this.showWebDavSheet = false;
-        this.webdavOnboardingMode = false;
-      },
-      onRequestConfirm: (req: ConfirmDialogRequest) => {
-        this.requestConfirm(req);
-      },
-      onOpenExternalLink: (req: ExternalLinkRequest) => {
-        this.requestExternalLink(req);
-      },
+    Column() {
+      WebDavSheet({
+        isOnboardingRestore: this.webdavOnboardingMode,
+        onClose: () => {
+          this.showWebDavSheet = false;
+          this.webdavOnboardingMode = false;
+        },
+        onRequestConfirm: (req: ConfirmDialogRequest) => {
+          this.requestConfirm(req);
+        },
+      })
+    }
+    .width('100%')
+    .onTouch(() => {
+      vaultStore.recordUserActivity();
     })
   }
 
   @Builder
   ImportSheetBuilder() {
-    ImportFlowSheet({
-      onClose: () => {
-        this.showImportSheet = false;
-      },
-      onRequestConfirm: (req: ConfirmDialogRequest) => {
-        this.requestConfirm(req);
-      },
+    Column() {
+      ImportFlowSheet({
+        onClose: () => {
+          this.showImportSheet = false;
+        },
+        onRequestConfirm: (req: ConfirmDialogRequest) => {
+          this.requestConfirm(req);
+        },
+      })
+    }
+    .width('100%')
+    .onTouch(() => {
+      vaultStore.recordUserActivity();
     })
   }
 

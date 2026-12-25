@@ -162,14 +162,39 @@ fn atomic_write_bytes(file_path: &Path, bytes: &[u8]) -> Result<(), String> {
     tmp_name.push(".tmp");
     let tmp_path = file_path.with_file_name(tmp_name);
 
-    let mut file = File::create(&tmp_path).map_err(|e| format!("ERR_TMP_CREATE: {}", e))?;
-    file.write_all(bytes)
-        .map_err(|e| format!("ERR_TMP_WRITE: {}", e))?;
-    file.flush().map_err(|e| format!("ERR_FLUSH: {}", e))?;
-    file.sync_all().map_err(|e| format!("ERR_SYNC: {}", e))?;
+    let mut opts = fs::OpenOptions::new();
+    opts.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let mut file = opts
+        .open(&tmp_path)
+        .map_err(|e| format!("ERR_TMP_CREATE: {}", e))?;
+    if let Err(e) = (|| -> Result<(), String> {
+        file.write_all(bytes)
+            .map_err(|e| format!("ERR_TMP_WRITE: {}", e))?;
+        file.flush().map_err(|e| format!("ERR_FLUSH: {}", e))?;
+        file.sync_all().map_err(|e| format!("ERR_SYNC: {}", e))?;
+        Ok(())
+    })() {
+        drop(file);
+        let _ = fs::remove_file(&tmp_path);
+        return Err(e);
+    }
     drop(file);
 
-    fs::rename(&tmp_path, file_path).map_err(|e| format!("ERR_RENAME: {}", e))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(&tmp_path, fs::Permissions::from_mode(0o600));
+    }
+
+    if let Err(e) = fs::rename(&tmp_path, file_path) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(format!("ERR_RENAME: {}", e));
+    }
     Ok(())
 }
 
@@ -546,9 +571,10 @@ pub fn export_kdbx(path: &str, items_json: &str, password: &str) -> Result<(), S
                     "有效期".into(),
                     Value::Unprotected(get_str(item, "cardExpiry")),
                 );
-                entry
-                    .fields
-                    .insert("CVV".into(), Value::Unprotected(get_str(item, "cardCvv")));
+                entry.fields.insert(
+                    "CVV".into(),
+                    Value::Protected(SecStr::from(get_str(item, "cardCvv"))),
+                );
             } else if item_type == "identity" {
                 let i_name = get_str(item, "identityName");
                 let i_email = get_str(item, "identityEmail");
@@ -595,7 +621,9 @@ pub fn export_kdbx(path: &str, items_json: &str, password: &str) -> Result<(), S
                     url_encode(&get_str(item, "title")),
                     otp
                 );
-                entry.fields.insert("otp".into(), Value::Unprotected(otp_url));
+                entry
+                    .fields
+                    .insert("otp".into(), Value::Protected(SecStr::from(otp_url)));
             }
             let expires = get_str(item, "expiresAt");
             if !expires.is_empty() {
@@ -679,12 +707,23 @@ pub fn import_kdbx_with_keyfile(
     use keepass::DatabaseKey;
     use std::collections::BTreeSet;
 
+    const MAX_KEYFILE_BYTES: u64 = 1024 * 1024;
+    let db_meta = fs::metadata(path).map_err(|e| format!("ERR_KDBX_OPEN: {}", e))?;
+    if db_meta.len() > MAX_WEBDAV_DOWNLOAD_BYTES {
+        return Err("ERR_KDBX_TOO_LARGE: KDBX 文件超过 64 MB 大小限制".into());
+    }
+
     let kf_clean = keyfile_path.map(str::trim).filter(|s| !s.is_empty());
     let mut key = DatabaseKey::new();
     if !password.is_empty() || kf_clean.is_none() {
         key = key.with_password(password);
     }
     if let Some(kf_path) = kf_clean {
+        let kf_meta =
+            fs::metadata(kf_path).map_err(|e| format!("ERR_KDBX_KEYFILE_OPEN: {}", e))?;
+        if kf_meta.len() > MAX_KEYFILE_BYTES {
+            return Err("ERR_KDBX_KEYFILE_TOO_LARGE: KeePass 密钥文件超过 1 MB 大小限制".into());
+        }
         let mut kf_file =
             File::open(kf_path).map_err(|e| format!("ERR_KDBX_KEYFILE_OPEN: {}", e))?;
         key = key

@@ -508,14 +508,22 @@ fun UnlockScreen(
 
     val triggerBiometric: (Boolean) -> Unit = { _ ->
         if (!bioAuthenticating) {
+            val useBioCrypto = vm.hasBioBoundKey()
+            val crypto = if (useBioCrypto) vm.prepareBiometricUnlockCrypto() else null
+            if (useBioCrypto && crypto == null) {
+                unlockMode = "password"
+                vm.showToast(t("生物识别密钥已变更，请使用主密码重新解锁"), true)
+                return@triggerBiometric
+            }
             bioAuthenticating = true
             bioError = ""
-            BiometricAndKeystoreManager.authenticate(
+            BiometricAndKeystoreManager.authenticateWithCrypto(
                 activity = activity,
+                cryptoObject = crypto,
                 negativeButtonText = if (hasGesture) t("使用手势密码") else t("使用主密码"),
-                onSuccess = {
+                onSuccess = { authResult ->
                     bioAuthenticating = false
-                    if (!vm.unlockWithBiometricSuccess()) {
+                    if (!vm.unlockWithBiometricSuccess(authResult.cryptoObject)) {
                         unlockMode = "password"
                     }
                 },
@@ -1058,10 +1066,22 @@ fun GestureSetupSheet(
                     accentColor = p.brand,
                     onPatternComplete = { pat ->
                         if (!verifiedOld) {
+                        if (vm.isGestureLockedOut) {
+                            vm.showToast(t("手势错误次数过多，请先用主密码解锁"), true)
+                            onDismiss()
+                            return@GesturePad
+                        }
                         if (vm.verifyGesturePattern(pat)) {
+                            vm.resetGestureFailCount()
                             verifiedOld = true
                         } else {
-                            vm.showToast(t("原手势密码不正确，请重试"), true)
+                            val lockedOut = vm.recordGestureFailure()
+                            if (lockedOut) {
+                                vm.showToast(t("手势错误次数过多，请使用主密码验证"), true)
+                                onDismiss()
+                            } else {
+                                vm.showToast(t("原手势密码不正确，请重试"), true)
+                            }
                         }
                         return@GesturePad
                     }

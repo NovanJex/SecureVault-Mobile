@@ -7,7 +7,6 @@ struct WebDavSheet: View {
     @ObservedObject var store: VaultStore
     let isOnboardingRestore: Bool
     @Environment(\.dismiss) private var dismiss
-    @Environment(\.openURL) private var openURL
 
     @State private var preset: WebDavPreset = .generic
     @State private var guideOpen = false
@@ -16,7 +15,6 @@ struct WebDavSheet: View {
     @State private var passInput = ""
     @State private var masterPwdInput = ""
     @State private var confirmDisconnect = false
-    @State private var externalLinkTarget: (title: String, url: String)? = nil
 
     private var normalizedPreview: String {
         SecureVaultCore.normalizeWebDavUrl(urlInput)
@@ -449,47 +447,6 @@ struct WebDavSheet: View {
                                 .disabled(isBusy)
                             }
                         }
-
-                        // 底部单行配套桌面端轻提示条
-                        HStack(spacing: 10) {
-                            Image(systemName: "laptopcomputer")
-                                .font(.system(size: 13, weight: .medium))
-                                .foregroundColor(AppTheme.brand)
-                            Text(t("电脑端同步 · Win / macOS / Linux / 鸿蒙"))
-                                .font(.system(size: 12))
-                                .foregroundColor(.primary.opacity(0.65))
-                                .lineLimit(1)
-                                .minimumScaleFactor(0.85)
-                            Spacer(minLength: 4)
-                            Button {
-                                let url = AppI18n.isChinese
-                                    ? "https://novanjex.github.io/SecureVault/"
-                                    : "https://novanjex.github.io/SecureVault/en/"
-                                externalLinkTarget = (t("桌面端官网"), url)
-                            } label: {
-                                Text(t("获取桌面端"))
-                                    .font(.system(size: 12, weight: .semibold))
-                                    .foregroundColor(AppTheme.brand)
-                                    .padding(.horizontal, 10)
-                                    .padding(.vertical, 5)
-                                    .background(AppTheme.cardBackground(store.isDark))
-                                    .cornerRadius(8)
-                                    .overlay(
-                                        RoundedRectangle(cornerRadius: 8)
-                                            .stroke(AppTheme.borderColor(store.isDark), lineWidth: 0.8)
-                                    )
-                            }
-                            .buttonStyle(.plain)
-                        }
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 9)
-                        .background(AppTheme.subtleFill(store.isDark))
-                        .cornerRadius(12)
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 12)
-                                .stroke(AppTheme.borderColor(store.isDark), lineWidth: 0.6)
-                        )
-                        .padding(.top, 4)
                     }
                 }
                 .padding(16)
@@ -517,26 +474,6 @@ struct WebDavSheet: View {
             }
         } message: {
             Text(t("将清除本机保存的服务器地址与密码，不会删除你本机或云端已有的备份数据。"))
-        }
-        .alert(
-            externalLinkTarget.map {
-                AppI18n.isChinese ? "将在浏览器中打开\($0.title)" : "Open \($0.title) in Browser"
-            } ?? "",
-            isPresented: Binding(
-                get: { externalLinkTarget != nil },
-                set: { if !$0 { externalLinkTarget = nil } }
-            )
-        ) {
-            Button(t("取消"), role: .cancel) { externalLinkTarget = nil }
-            Button(t("前往打开")) {
-                if let urlStr = externalLinkTarget?.url, let url = URL(string: urlStr) {
-                    openURL(url)
-                    store.showToast(t("已在浏览器打开"))
-                }
-                externalLinkTarget = nil
-            }
-        } message: {
-            Text(externalLinkTarget?.url ?? "")
         }
         .sheet(
             isPresented: Binding(

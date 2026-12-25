@@ -147,6 +147,12 @@ struct RootContainerView: View {
                 store.updateSheetVisibility(opened: opened)
             }
         }
+        .onReceive(NotificationCenter.default.publisher(for: .svUserActivity)) { _ in
+            store.recordUserActivity()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIScreen.capturedDidChangeNotification)) { _ in
+            updatePrivacyOverlay(phase: scenePhase)
+        }
         .onChange(of: scenePhase) { newPhase in
             store.handleScenePhaseChange(newPhase)
             updatePrivacyOverlay(phase: newPhase)
@@ -173,9 +179,9 @@ struct RootContainerView: View {
     }
 
     private func updatePrivacyOverlay(phase: ScenePhase) {
+        let isCaptured = UIScreen.main.isCaptured
         let shouldShow = store.privacyMask
-            && store.screen == .home
-            && phase != .active
+            && (phase != .active || isCaptured)
             && !KeychainAndBiometrics.isAuthenticating
             && !store.bioAuthenticating
         PrivacyOverlayWindowManager.shared.setVisible(shouldShow, isDark: store.isDark)

@@ -115,9 +115,7 @@ fun SuoxiaRootApp(activity: FragmentActivity, vm: VaultViewModel) {
         if (vm.screen == AppScreen.HOME && vm.requireUnlock) {
             while (true) {
                 delay(1000L)
-                if (!showWebDavSheet && !showImportSheet && !vm.hasActiveModalSheet) {
-                    vm.checkForegroundIdleLock()
-                }
+                vm.checkForegroundIdleLock()
             }
         }
     }
@@ -143,6 +141,9 @@ fun SuoxiaRootApp(activity: FragmentActivity, vm: VaultViewModel) {
             showExportFormatSheet = false
             showKdbxPwdDialog = false
             pendingKdbxPassword = ""
+            importPreview = null
+            stagedFileName = ""
+            stagedBadge = ""
         }
     }
 
@@ -221,7 +222,10 @@ fun SuoxiaRootApp(activity: FragmentActivity, vm: VaultViewModel) {
         }
     }
 
-    CompositionLocalProvider(LocalSvToastState provides SvToastState(vm.toastMsg, vm.toastWarn, vm.toastError)) {
+    CompositionLocalProvider(
+        LocalSvToastState provides SvToastState(vm.toastMsg, vm.toastWarn, vm.toastError),
+        LocalUserActivityPing provides { vm.recordUserActivity() }
+    ) {
         Box(modifier = Modifier.fillMaxSize().background(p.bg)) {
             AnimatedContent(
                 targetState = vm.screen,

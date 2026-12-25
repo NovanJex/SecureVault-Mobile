@@ -60,6 +60,18 @@ fn read_varint(buf: &[u8], pos: &mut usize) -> Option<u64> {
     None
 }
 
+fn read_len_delimited<'a>(buf: &'a [u8], pos: &mut usize) -> Option<&'a [u8]> {
+    let raw_len = read_varint(buf, pos)?;
+    let len = usize::try_from(raw_len).ok()?;
+    let end = pos.checked_add(len)?;
+    if end > buf.len() {
+        return None;
+    }
+    let slice = &buf[*pos..end];
+    *pos = end;
+    Some(slice)
+}
+
 fn skip_wire_field(buf: &[u8], pos: &mut usize, wire_type: u64) -> Option<()> {
     match wire_type {
         0 => {
@@ -67,25 +79,23 @@ fn skip_wire_field(buf: &[u8], pos: &mut usize, wire_type: u64) -> Option<()> {
             Some(())
         }
         1 => {
-            if *pos + 8 > buf.len() {
+            let end = pos.checked_add(8)?;
+            if end > buf.len() {
                 return None;
             }
-            *pos += 8;
+            *pos = end;
             Some(())
         }
         2 => {
-            let len = read_varint(buf, pos)? as usize;
-            if *pos + len > buf.len() {
-                return None;
-            }
-            *pos += len;
+            read_len_delimited(buf, pos)?;
             Some(())
         }
         5 => {
-            if *pos + 4 > buf.len() {
+            let end = pos.checked_add(4)?;
+            if end > buf.len() {
                 return None;
             }
-            *pos += 4;
+            *pos = end;
             Some(())
         }
         _ => None,
@@ -149,31 +159,25 @@ fn decode_ga_otp_params(
         let wire_type = tag & 0x07;
         match (field_num, wire_type) {
             (1, 2) => {
-                let len = read_varint(buf, &mut pos)? as usize;
-                if pos + len > buf.len() {
+                let Some(slice) = read_len_delimited(buf, &mut pos) else {
                     *skipped_invalid += 1;
                     return None;
-                }
-                secret_bytes = buf[pos..pos + len].to_vec();
-                pos += len;
+                };
+                secret_bytes = slice.to_vec();
             }
             (2, 2) => {
-                let len = read_varint(buf, &mut pos)? as usize;
-                if pos + len > buf.len() {
+                let Some(slice) = read_len_delimited(buf, &mut pos) else {
                     *skipped_invalid += 1;
                     return None;
-                }
-                name = String::from_utf8_lossy(&buf[pos..pos + len]).into_owned();
-                pos += len;
+                };
+                name = String::from_utf8_lossy(slice).into_owned();
             }
             (3, 2) => {
-                let len = read_varint(buf, &mut pos)? as usize;
-                if pos + len > buf.len() {
+                let Some(slice) = read_len_delimited(buf, &mut pos) else {
                     *skipped_invalid += 1;
                     return None;
-                }
-                issuer = String::from_utf8_lossy(&buf[pos..pos + len]).into_owned();
-                pos += len;
+                };
+                issuer = String::from_utf8_lossy(slice).into_owned();
             }
             (4, 0) => {
                 algorithm = read_varint(buf, &mut pos)?;
@@ -304,20 +308,12 @@ fn parse_ga_migration_uri_into(
         let field_num = tag >> 3;
         let wire_type = tag & 0x07;
         if field_num == 1 && wire_type == 2 {
-            let Some(len) = read_varint(&payload, &mut pos).map(|v| v as usize) else {
+            let Some(slice) = read_len_delimited(&payload, &mut pos) else {
                 break;
             };
-            if pos + len > payload.len() {
-                break;
-            }
-            if let Some(tok) = decode_ga_otp_params(
-                &payload[pos..pos + len],
-                skipped_hotp,
-                skipped_invalid,
-            ) {
+            if let Some(tok) = decode_ga_otp_params(slice, skipped_hotp, skipped_invalid) {
                 tokens.push(tok);
             }
-            pos += len;
         } else if skip_wire_field(&payload, &mut pos, wire_type).is_none() {
             break;
         }
@@ -872,5 +868,17 @@ mod tests {
         assert!(parse_batch_totp_import(encrypted_aegis)
             .unwrap_err()
             .contains("ERR_TOTP_ENCRYPTED"));
+    }
+
+    #[test]
+    fn test_google_migration_malformed_varint_length_no_panic() {
+        // Craft a payload with field 1 wire_type 2 and length = u64::MAX (0xFF..0x01)
+        let mut malformed = Vec::new();
+        malformed.push((1 << 3) | 2);
+        encode_varint(u64::MAX, &mut malformed);
+        malformed.extend_from_slice(b"abc");
+        let b64 = base64::engine::general_purpose::STANDARD.encode(&malformed);
+        let uri = format!("otpauth-migration://offline?data={}", b64);
+        assert!(parse_batch_totp_import(&uri).is_err());
     }
 }

@@ -553,6 +553,8 @@ struct PreferencesView: View {
             contentType: exportContentType,
             defaultFilename: exportFileName
         ) { result in
+            exportDocument = nil
+            kdbxExportPassword = ""
             switch result {
             case .success(let url):
                 let name = url.lastPathComponent
@@ -948,11 +950,14 @@ struct AboutSheet: View {
                             .buttonStyle(.plain)
 
                             Button {
-                                let urlStr = target.url
+                                let rawUrl = target.url
+                                let safeUrl = rawUrl.hasPrefix("https://github.com/NovanJex/SecureVault-Mobile/")
+                                    ? rawUrl
+                                    : "https://github.com/NovanJex/SecureVault-Mobile/releases"
                                 withAnimation(.easeOut(duration: 0.16)) {
                                     updateAvailableTarget = nil
                                 }
-                                if let url = URL(string: urlStr) {
+                                if let url = URL(string: safeUrl) {
                                     openURL(url)
                                     store.showToast(t("已在浏览器打开"))
                                 }
@@ -1081,6 +1086,7 @@ struct AboutSheet: View {
                             .font(.system(size: 11))
                         Text(t("官方网站"))
                     }
+                    .foregroundColor(.primary.opacity(0.65))
                 }
                 .buttonStyle(.plain)
                 Text("·")
@@ -1092,6 +1098,7 @@ struct AboutSheet: View {
                             .font(.system(size: 11))
                         Text(t("开源地址"))
                     }
+                    .foregroundColor(.primary.opacity(0.65))
                 }
                 .buttonStyle(.plain)
             }
@@ -1225,14 +1232,14 @@ struct AboutSheet: View {
             readingCard(
                 AppI18n.isChinese ? "三、应用锁与防窥保护" : "3. App Lock & Privacy Shield",
                 body: AppI18n.isChinese
-                    ? "你可以在「首选项」中按需开启应用锁，支持系统面容、指纹与手势密码快速验证，并可设置切出后台或前台无操作后自动锁定。同时建议保持隐私保护开启，防止切后台或截屏时泄露敏感信息。"
-                    : "Enable App Lock in Preferences with Face ID, Touch ID, or Pattern Lock, and keep Background Privacy Shield on."
+                    ? "你可以在「首选项」中按需开启应用锁，支持系统面容、指纹与手势密码快速验证，并可设置切出后台或前台无操作后自动锁定。若设备录入或变更面容、指纹，原快捷解锁将自动失效并需重新验证主密码。同时建议保持隐私保护开启，防止切后台或截屏时泄露敏感信息。"
+                    : "Enable App Lock in Preferences with Face ID, Touch ID, or Pattern Lock. Biometric unlock is bound to system security—if enrolled biometrics change, re-verification with your master password is required. Keep Background Privacy Shield on."
             )
             readingCard(
                 AppI18n.isChinese ? "四、多端加密同步" : "4. Multi-Device Encrypted Sync",
                 body: AppI18n.isChinese
-                    ? "开启 WebDAV 同步后，应用仅向你指定的个人网盘或 NAS 传输已加密的备份文件，且全程采用加密连接。网盘服务商无法读取其中的密码内容。手机端与电脑端连接同一地址并使用相同主密码即可双向同步。"
-                    : "WebDAV syncs only your encrypted vault file over HTTPS to your own cloud drive or NAS."
+                    ? "开启 WebDAV 同步后，应用仅向你指定的个人网盘或 NAS 传输已加密的备份文件，且全程采用加密连接。网盘服务商无法读取其中的密码内容。手机端与电脑端连接同一地址并使用相同主密码，即可进行条目级智能合并与双向同步。"
+                    : "WebDAV syncs only your encrypted vault file over HTTPS to your own cloud drive or NAS, supporting entry-level smart merge and two-way sync across phone and desktop."
             )
             readingCard(
                 AppI18n.isChinese ? "五、换机与卸载前请先备份" : "5. Back Up Before Uninstalling",
@@ -1243,8 +1250,8 @@ struct AboutSheet: View {
             readingCard(
                 AppI18n.isChinese ? "六、日常使用建议" : "6. Best Practices",
                 body: AppI18n.isChinese
-                    ? "1. 及时清理明文文件：从浏览器导出的 CSV 密码表属于未加密明文，导入完成后请及时从手机或电脑中彻底删除。\n2. 保护好设备环境：尽量避免在已 Root 或越狱的设备上存放高敏感金融与核心账号。\n3. 定期更新重要密码：可借助「生成器」为重要账号生成高强度随机密码，避免多平台共用同一密码。"
-                    : "1. Delete plaintext CSV exports right after importing.\n2. Avoid storing sensitive vaults on jailbroken devices.\n3. Use the Generator to create unique strong passwords."
+                    ? "1. 及时清理明文文件：从浏览器导出的 CSV 密码表或未加密的 2FA 导出文件属于明文，导入完成后请及时从手机或电脑中彻底删除。\n2. 保护好设备环境：尽量避免在已 Root 或越狱的设备上存放高敏感金融与核心账号。\n3. 定期更新重要密码：可借助「生成器」为重要账号生成高强度随机密码，避免多平台共用同一密码。"
+                    : "1. Delete plaintext CSV or unencrypted 2FA export files right after importing.\n2. Avoid storing sensitive vaults on jailbroken devices.\n3. Use the Generator to create unique strong passwords."
             )
         }
         .padding(16)
@@ -1400,7 +1407,27 @@ private struct KdbxExportPasswordSheet: View {
     @ObservedObject var store: VaultStore
     @Environment(\.dismiss) private var dismiss
     @Binding var password: String
+    @State private var confirmPassword: String = ""
     let onConfirm: (String) async -> Bool
+
+    private func submitExport() {
+        guard !store.isBusy else { return }
+        let pwd = password
+        if pwd.count < 8 {
+            store.showToast(t("请输入至少 8 位导出密码"), warn: true)
+            return
+        }
+        if pwd != confirmPassword {
+            store.showToast(t("两次输入的导出密码不一致"), warn: true)
+            return
+        }
+        Task {
+            if await onConfirm(pwd) {
+                confirmPassword = ""
+                dismiss()
+            }
+        }
+    }
 
     var body: some View {
         VStack(spacing: 14) {
@@ -1416,30 +1443,31 @@ private struct KdbxExportPasswordSheet: View {
 
             FormTextFieldBox(
                 label: t("导出密码"),
-                placeholder: t("输入用于保护 .kdbx 文件的密码"),
+                placeholder: t("至少 8 位字符"),
                 text: $password,
                 isDark: store.isDark,
                 isSecure: true,
                 showEyeToggle: true,
+                submitLabel: .next,
+                onSubmit: {}
+            )
+            .padding(.horizontal, 16)
+
+            FormTextFieldBox(
+                label: t("确认导出密码"),
+                placeholder: t("再次输入导出密码"),
+                text: $confirmPassword,
+                isDark: store.isDark,
+                isSecure: true,
+                showEyeToggle: true,
                 submitLabel: .done,
-                onSubmit: {
-                    guard !store.isBusy else { return }
-                    let pwd = password
-                    if pwd.count < 4 {
-                        store.showToast(t("请输入至少 4 位导出密码"), warn: true)
-                        return
-                    }
-                    Task {
-                        if await onConfirm(pwd) {
-                            dismiss()
-                        }
-                    }
-                }
+                onSubmit: { submitExport() }
             )
             .padding(.horizontal, 16)
 
             HStack(spacing: 10) {
                 Button {
+                    confirmPassword = ""
                     dismiss()
                 } label: {
                     Text(t("取消"))
@@ -1454,16 +1482,7 @@ private struct KdbxExportPasswordSheet: View {
                 .disabled(store.isBusy)
 
                 Button {
-                    let pwd = password
-                    if pwd.count < 4 {
-                        store.showToast(t("请输入至少 4 位导出密码"), warn: true)
-                        return
-                    }
-                    Task {
-                        if await onConfirm(pwd) {
-                            dismiss()
-                        }
-                    }
+                    submitExport()
                 } label: {
                     HStack(spacing: 6) {
                         if store.isBusy {

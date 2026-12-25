@@ -658,7 +658,7 @@ fun VerifyPasswordSheet(
 ) {
     var pwd by remember { mutableStateOf("") }
     var useGesture by remember(allowGestureVerify) {
-        mutableStateOf(allowGestureVerify && vm.gestureOn && vm.gesturePattern.length >= 4)
+        mutableStateOf(allowGestureVerify && vm.gestureOn && vm.gesturePattern.length >= 4 && !vm.isGestureLockedOut)
     }
     SvActionSheet(p = p, onDismiss = onDismiss, disableDragDismiss = useGesture) {
         Text(
@@ -684,9 +684,16 @@ fun VerifyPasswordSheet(
                     accentColor = p.brand,
                     onPatternComplete = { pat ->
                         if (vm.verifyGesturePattern(pat)) {
+                            vm.resetGestureFailCount()
                             onVerified()
                         } else {
-                            vm.showToast(t("手势图案错误，请重试"), true)
+                            val lockedOut = vm.recordGestureFailure()
+                            if (lockedOut) {
+                                useGesture = false
+                                vm.showToast(t("手势错误次数过多，请改用主密码验证"), true)
+                            } else {
+                                vm.showToast(t("手势图案错误，请重试"), true)
+                            }
                         }
                     }
                 )
@@ -1016,14 +1023,14 @@ fun AboutSheet(
                     ReadingCard(
                         p,
                         if (zh) "三、应用锁与防窥保护" else "3. App Lock & Privacy Shield",
-                        if (zh) "你可以在「首选项」中按需开启应用锁，支持系统面容、指纹与手势密码快速验证，并可设置切出后台或前台无操作后自动锁定。同时建议保持隐私保护开启，防止切后台或截屏时泄露敏感信息。"
-                        else "Enable App Lock in Preferences with Face, Fingerprint, or Pattern Lock, and keep Screenshot & Privacy Protection on."
+                        if (zh) "你可以在「首选项」中按需开启应用锁，支持系统面容、指纹与手势密码快速验证，并可设置切出后台或前台无操作后自动锁定。若设备录入或变更面容、指纹，原快捷解锁将自动失效并需重新验证主密码。同时建议保持隐私保护开启，防止切后台或截屏时泄露敏感信息。"
+                        else "Enable App Lock in Preferences with Face, Fingerprint, or Pattern Lock. Biometric unlock is bound to system security—if enrolled biometrics change, re-verification with your master password is required. Keep Screenshot & Privacy Protection on."
                     )
                     ReadingCard(
                         p,
                         if (zh) "四、多端加密同步" else "4. Multi-Device Encrypted Sync",
-                        if (zh) "开启 WebDAV 同步后，应用仅向你指定的个人网盘或 NAS 传输已加密的备份文件，且全程采用加密连接。网盘服务商无法读取其中的密码内容。手机端与电脑端连接同一地址并使用相同主密码即可双向同步。"
-                        else "WebDAV syncs only your encrypted vault file over HTTPS to your own cloud drive or NAS."
+                        if (zh) "开启 WebDAV 同步后，应用仅向你指定的个人网盘或 NAS 传输已加密的备份文件，且全程采用加密连接。网盘服务商无法读取其中的密码内容。手机端与电脑端连接同一地址并使用相同主密码，即可进行条目级智能合并与双向同步。"
+                        else "WebDAV syncs only your encrypted vault file over HTTPS to your own cloud drive or NAS, supporting entry-level smart merge and two-way sync across phone and desktop."
                     )
                     ReadingCard(
                         p,
@@ -1034,8 +1041,8 @@ fun AboutSheet(
                     ReadingCard(
                         p,
                         if (zh) "六、日常使用建议" else "6. Best Practices",
-                        if (zh) "1. 及时清理明文文件：从浏览器导出的 CSV 密码表属于未加密明文，导入完成后请及时从手机或电脑中彻底删除。\n2. 保护好设备环境：尽量避免在已 Root 或越狱的设备上存放高敏感金融与核心账号。\n3. 定期更新重要密码：可借助「生成器」为重要账号生成高强度随机密码，避免多平台共用同一密码。"
-                        else "1. Delete plaintext CSV exports right after importing.\n2. Avoid storing sensitive vaults on rooted devices.\n3. Use the Generator to create unique strong passwords."
+                        if (zh) "1. 及时清理明文文件：从浏览器导出的 CSV 密码表或未加密的 2FA 导出文件属于明文，导入完成后请及时从手机或电脑中彻底删除。\n2. 保护好设备环境：尽量避免在已 Root 或越狱的设备上存放高敏感金融与核心账号。\n3. 定期更新重要密码：可借助「生成器」为重要账号生成高强度随机密码，避免多平台共用同一密码。"
+                        else "1. Delete plaintext CSV or unencrypted 2FA export files right after importing.\n2. Avoid storing sensitive vaults on rooted devices.\n3. Use the Generator to create unique strong passwords."
                     )
                 }
 
@@ -1213,11 +1220,11 @@ fun AboutSheet(
                     // Footer
                     Row(
                         modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
-                        horizontalArrangement = Arrangement.Center,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(tf("版本 v%s", appVersion), fontSize = 11.sp, color = p.fg.copy(alpha = 0.55f))
-                        Text("  ·  ", fontSize = 11.sp, color = p.fg.copy(alpha = 0.55f))
+                        Text("·", fontSize = 11.sp, color = p.fg.copy(alpha = 0.55f))
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -1225,10 +1232,10 @@ fun AboutSheet(
                                 externalLinkTarget = t("官方网站") to t(MOBILE_WEBSITE_URL)
                             }
                         ) {
-                            Icon(Icons.Outlined.Language, null, tint = p.fg.copy(alpha = 0.65f), modifier = Modifier.size(14.dp))
+                            Icon(Icons.Outlined.Language, null, tint = p.fg.copy(alpha = 0.65f), modifier = Modifier.size(12.dp))
                             Text(t("官方网站"), fontSize = 11.sp, color = p.fg.copy(alpha = 0.65f))
                         }
-                        Text("  ·  ", fontSize = 11.sp, color = p.fg.copy(alpha = 0.55f))
+                        Text("·", fontSize = 11.sp, color = p.fg.copy(alpha = 0.55f))
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -1236,7 +1243,7 @@ fun AboutSheet(
                                 externalLinkTarget = t("开源仓库") to MOBILE_REPO_URL
                             }
                         ) {
-                            Icon(Icons.Outlined.Code, null, tint = p.fg.copy(alpha = 0.65f), modifier = Modifier.size(14.dp))
+                            Icon(Icons.Outlined.Code, null, tint = p.fg.copy(alpha = 0.65f), modifier = Modifier.size(12.dp))
                             Text(t("开源地址"), fontSize = 11.sp, color = p.fg.copy(alpha = 0.65f))
                         }
                     }
@@ -1344,8 +1351,13 @@ fun AboutSheet(
                                 .height(42.dp)
                                 .clickable {
                                     updateAvailableTarget = null
+                                    val safeUrl = if (url.startsWith("https://github.com/NovanJex/SecureVault-Mobile/")) {
+                                        url
+                                    } else {
+                                        "https://github.com/NovanJex/SecureVault-Mobile/releases"
+                                    }
                                     runCatching {
-                                        ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                                        ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(safeUrl)))
                                     }
                                 }
                         ) {

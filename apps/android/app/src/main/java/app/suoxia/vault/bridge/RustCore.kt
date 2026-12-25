@@ -53,11 +53,17 @@ object RustCore {
 
     fun invoke(cmd: String, args: Map<String, Any?> = emptyMap()): Any? {
         val jsonArgs = JSONObject(args).toString()
-        val rawBytes = svInvokeBytes(
-            cmd.toByteArray(Charsets.UTF_8),
-            jsonArgs.toByteArray(Charsets.UTF_8)
-        )
-        val raw = String(rawBytes, Charsets.UTF_8)
+        val cmdBytes = cmd.toByteArray(Charsets.UTF_8)
+        val argsBytes = jsonArgs.toByteArray(Charsets.UTF_8)
+        var rawBytes: ByteArray? = null
+        val raw = try {
+            rawBytes = svInvokeBytes(cmdBytes, argsBytes)
+            String(rawBytes, Charsets.UTF_8)
+        } finally {
+            cmdBytes.fill(0)
+            argsBytes.fill(0)
+            rawBytes?.fill(0)
+        }
         val env = JSONObject(raw)
         if (!env.optBoolean("ok", false)) {
             throw IllegalStateException(env.optString("error", "ERR_RUST_CORE"))

@@ -10,6 +10,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.PersistableBundle
 import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyPermanentlyInvalidatedException
 import android.security.keystore.KeyProperties
 import android.util.Base64
 import android.view.WindowManager
@@ -18,18 +19,117 @@ import androidx.biometric.BiometricPrompt
 import androidx.core.content.ContextCompat
 import androidx.fragment.app.FragmentActivity
 import app.suoxia.vault.i18n.t
+import java.security.KeyPairGenerator
 import java.security.KeyStore
 import java.security.MessageDigest
+import java.security.PrivateKey
 import java.security.SecureRandom
+import java.security.spec.MGF1ParameterSpec
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
+import javax.crypto.spec.OAEPParameterSpec
+import javax.crypto.spec.PSource
 
 object BiometricAndKeystoreManager {
     private const val ANDROID_KEYSTORE = "AndroidKeyStore"
     private const val WRAP_KEY_ALIAS = "suoxia_master_wrap_key_v1"
+    private const val BIO_WRAP_KEY_ALIAS = "suoxia_master_bio_wrap_key_v1"
     private const val AES_GCM_TRANSFORMATION = "AES/GCM/NoPadding"
+    private const val RSA_OAEP_TRANSFORMATION = "RSA/ECB/OAEPWithSHA-256AndMGF1Padding"
+    private val OAEP_SPEC = OAEPParameterSpec(
+        "SHA-256",
+        "MGF1",
+        MGF1ParameterSpec.SHA1,
+        PSource.PSpecified.DEFAULT
+    )
+
+    fun hasStrongBiometric(context: Context): Boolean {
+        val bm = BiometricManager.from(context)
+        return bm.canAuthenticate(BiometricManager.Authenticators.BIOMETRIC_STRONG) ==
+            BiometricManager.BIOMETRIC_SUCCESS
+    }
+
+    private fun getOrCreateBioKeyPair(): KeyStore {
+        val ks = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
+        if (ks.containsAlias(BIO_WRAP_KEY_ALIAS)) {
+            return ks
+        }
+        val kpg = KeyPairGenerator.getInstance(KeyProperties.KEY_ALGORITHM_RSA, ANDROID_KEYSTORE)
+        val builder = KeyGenParameterSpec.Builder(
+            BIO_WRAP_KEY_ALIAS,
+            KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
+        )
+            .setKeySize(2048)
+            .setDigests(KeyProperties.DIGEST_SHA256, KeyProperties.DIGEST_SHA1)
+            .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_RSA_OAEP)
+            .setUserAuthenticationRequired(true)
+            .setInvalidatedByBiometricEnrollment(true)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            builder.setUserAuthenticationParameters(0, KeyProperties.AUTH_BIOMETRIC_STRONG)
+        } else {
+            @Suppress("DEPRECATION")
+            builder.setUserAuthenticationValidityDurationSeconds(-1)
+        }
+        kpg.initialize(builder.build())
+        kpg.generateKeyPair()
+        ks.load(null)
+        return ks
+    }
+
+    fun deleteBiometricWrapKey() {
+        runCatching {
+            val ks = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
+            if (ks.containsAlias(BIO_WRAP_KEY_ALIAS)) {
+                ks.deleteEntry(BIO_WRAP_KEY_ALIAS)
+            }
+        }
+    }
+
+    /** Public-key OAEP wrap does not require biometric auth; private-key unwrap does. */
+    fun wrapKeyForBiometric(context: Context, masterKeyB64: String): String {
+        if (masterKeyB64.isEmpty() || !hasStrongBiometric(context)) return ""
+        return runCatching {
+            val ks = getOrCreateBioKeyPair()
+            val pubKey = ks.getCertificate(BIO_WRAP_KEY_ALIAS)?.publicKey ?: return@runCatching ""
+            val cipher = Cipher.getInstance(RSA_OAEP_TRANSFORMATION)
+            cipher.init(Cipher.ENCRYPT_MODE, pubKey, OAEP_SPEC)
+            val encrypted = cipher.doFinal(masterKeyB64.toByteArray(Charsets.UTF_8))
+            Base64.encodeToString(encrypted, Base64.NO_WRAP)
+        }.getOrDefault("")
+    }
+
+    /** Returns a hardware-locked Cipher for BiometricPrompt.CryptoObject, or null if invalidated/unavailable. */
+    fun createBiometricDecryptCipher(context: Context): Cipher? {
+        if (!hasStrongBiometric(context)) return null
+        return try {
+            val ks = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
+            if (!ks.containsAlias(BIO_WRAP_KEY_ALIAS)) return null
+            val privKey = ks.getKey(BIO_WRAP_KEY_ALIAS, null) as? PrivateKey ?: return null
+            val cipher = Cipher.getInstance(RSA_OAEP_TRANSFORMATION)
+            cipher.init(Cipher.DECRYPT_MODE, privKey, OAEP_SPEC)
+            cipher
+        } catch (_: KeyPermanentlyInvalidatedException) {
+            deleteBiometricWrapKey()
+            null
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    fun unwrapKeyWithCipher(cipher: Cipher?, bioWrappedB64: String): String? {
+        if (cipher == null || bioWrappedB64.isBlank()) return null
+        return runCatching {
+            val encrypted = Base64.decode(bioWrappedB64, Base64.NO_WRAP)
+            val plainBytes = cipher.doFinal(encrypted)
+            try {
+                String(plainBytes, Charsets.UTF_8)
+            } finally {
+                plainBytes.fill(0)
+            }
+        }.getOrNull()
+    }
 
     private fun getOrCreateWrapKey(): SecretKey {
         val ks = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
@@ -164,6 +264,13 @@ object BiometricAndKeystoreManager {
         clipboardHandler.postDelayed(clearTask, 60_000L)
     }
 
+    fun clearSensitiveClipboardIfPending(context: Context) {
+        pendingClipboardClear?.let { task ->
+            clipboardHandler.removeCallbacks(task)
+            task.run()
+        }
+    }
+
     fun authenticate(
         activity: FragmentActivity,
         title: String = t("验证身份以解锁锁匣"),
@@ -174,13 +281,37 @@ object BiometricAndKeystoreManager {
         onNegativeFallback: (() -> Unit)? = null,
         onError: (String) -> Unit
     ) {
+        authenticateWithCrypto(
+            activity = activity,
+            cryptoObject = null,
+            title = title,
+            subtitle = subtitle,
+            negativeButtonText = negativeButtonText,
+            onSuccess = { onSuccess() },
+            onCancelled = onCancelled,
+            onNegativeFallback = onNegativeFallback,
+            onError = onError
+        )
+    }
+
+    fun authenticateWithCrypto(
+        activity: FragmentActivity,
+        cryptoObject: BiometricPrompt.CryptoObject?,
+        title: String = t("验证身份以解锁锁匣"),
+        subtitle: String = t("优先使用面容或指纹识别"),
+        negativeButtonText: String = t("取消"),
+        onSuccess: (BiometricPrompt.AuthenticationResult) -> Unit,
+        onCancelled: () -> Unit = {},
+        onNegativeFallback: (() -> Unit)? = null,
+        onError: (String) -> Unit
+    ) {
         val executor = ContextCompat.getMainExecutor(activity)
         val prompt = BiometricPrompt(
             activity,
             executor,
             object : BiometricPrompt.AuthenticationCallback() {
                 override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
-                    onSuccess()
+                    onSuccess(result)
                 }
                 override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
                     when (errorCode) {
@@ -196,11 +327,8 @@ object BiometricAndKeystoreManager {
                 }
             }
         )
-        val bm = BiometricManager.from(activity)
-        val hasStrong = bm.canAuthenticate(BiometricManager.Authenticators.BIOMETRIC_STRONG) ==
-            BiometricManager.BIOMETRIC_SUCCESS
-        // Prefer BIOMETRIC_STRONG (fingerprint / 3D face); only allow BIOMETRIC_WEAK on devices without strong biometrics.
-        val allowedAuthenticators = if (hasStrong) {
+        val hasStrong = hasStrongBiometric(activity)
+        val allowedAuthenticators = if (cryptoObject != null || hasStrong) {
             BiometricManager.Authenticators.BIOMETRIC_STRONG
         } else {
             BiometricManager.Authenticators.BIOMETRIC_STRONG or BiometricManager.Authenticators.BIOMETRIC_WEAK
@@ -211,6 +339,10 @@ object BiometricAndKeystoreManager {
             .setAllowedAuthenticators(allowedAuthenticators)
             .setNegativeButtonText(negativeButtonText)
             .build()
-        prompt.authenticate(info)
+        if (cryptoObject != null) {
+            prompt.authenticate(info, cryptoObject)
+        } else {
+            prompt.authenticate(info)
+        }
     }
 }

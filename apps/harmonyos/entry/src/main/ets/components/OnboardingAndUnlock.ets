@@ -574,6 +574,31 @@ export struct UnlockView {
     const hasGesture = this.hasGesture();
     const customFallbackLabel = hasGesture ? t('使用手势密码') : t('使用主密码');
     try {
+      if (vaultStore.hasBioBoundKey()) {
+        const bioRes = await SecurityService.authenticateAndUnwrapBioHuks(
+          vaultStore.getBioWrappedKeyB64(),
+          vaultStore.bioFaceOn,
+          vaultStore.bioFingerOn,
+          customFallbackLabel
+        );
+        if (bioRes.outcome === 'success') {
+          const authElapsed = Date.now() - authStartedAt;
+          const revealDelayMs = authElapsed >= 1800 ? 520 : 260;
+          const unlocked = await vaultStore.unlockWithBioHuksKey(bioRes.key, revealDelayMs);
+          if (!unlocked) {
+            this.unlockMode = 'password';
+          }
+        } else if (bioRes.outcome === 'switch_custom') {
+          this.unlockMode = hasGesture ? 'gesture' : 'password';
+        } else if (bioRes.outcome === 'failed') {
+          this.unlockMode = hasGesture ? 'gesture' : 'password';
+          vaultStore.showToast(
+            hasGesture ? t('生物识别未通过，已切换手势密码') : t('生物识别密钥已变更或暂不可用，请使用主密码解锁'),
+            true
+          );
+        }
+        return;
+      }
       const outcome = await SecurityService.authenticateBiometricDetailed(
         vaultStore.bioFaceOn,
         vaultStore.bioFingerOn,
@@ -1114,10 +1139,21 @@ export struct GestureSetupSheet {
           GesturePad({
             onPatternComplete: (pat: string) => {
               if (!this.verifiedOld) {
+                if (vaultStore.isGestureLockedOut()) {
+                  vaultStore.showToast(t('手势错误次数过多，请改用主密码验证'), true);
+                  this.useMasterPwd = true;
+                  return;
+                }
                 if (vaultStore.verifyGesturePattern(pat)) {
+                  vaultStore.resetGestureFailCount();
                   this.verifiedOld = true;
                 } else {
-                  vaultStore.showToast(t('原手势密码不正确，请重试'), true);
+                  if (vaultStore.recordGestureFailure()) {
+                    vaultStore.showToast(t('手势错误次数过多，请改用主密码验证'), true);
+                    this.useMasterPwd = true;
+                  } else {
+                    vaultStore.showToast(t('原手势密码不正确，请重试'), true);
+                  }
                 }
                 return;
               }

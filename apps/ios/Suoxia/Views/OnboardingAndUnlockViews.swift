@@ -897,10 +897,21 @@ struct GestureSetupSheet: View {
 
                     GesturePadView { pat in
                         if !verifiedOld {
+                            if store.isGestureLockedOut {
+                                store.showToast(t("手势错误次数过多，请改用主密码验证"), warn: true)
+                                useMasterPwd = true
+                                return
+                            }
                             if store.verifyGesturePattern(pat) {
+                                store.resetGestureFailCount()
                                 verifiedOld = true
                             } else {
-                                store.showToast(t("原手势密码不正确，请重试"), warn: true)
+                                if store.recordGestureFailure() {
+                                    store.showToast(t("手势错误次数过多，请改用主密码验证"), warn: true)
+                                    useMasterPwd = true
+                                } else {
+                                    store.showToast(t("原手势密码不正确，请重试"), warn: true)
+                                }
                             }
                             return
                         }
@@ -984,10 +995,16 @@ struct VerifyMasterPasswordSheet: View {
             if useGesture {
                 GesturePadView { pattern in
                     if store.verifyGesturePattern(pattern) {
+                        store.resetGestureFailCount()
                         onVerified()
                         dismiss()
                     } else {
-                        store.showToast(t("手势图案错误，请重试"), warn: true)
+                        if store.recordGestureFailure() {
+                            useGesture = false
+                            store.showToast(t("手势错误次数过多，请改用主密码验证"), warn: true)
+                        } else {
+                            store.showToast(t("手势图案错误，请重试"), warn: true)
+                        }
                     }
                 }
 
@@ -1083,7 +1100,7 @@ struct VerifyMasterPasswordSheet: View {
         .padding(.horizontal, 20)
         .svSheetMeasurePart()
         .onAppear {
-            useGesture = allowGestureVerify && store.gestureOn && !store.gesturePattern.isEmpty
+            useGesture = allowGestureVerify && store.gestureOn && !store.gesturePattern.isEmpty && !store.isGestureLockedOut
         }
         .background(AppTheme.pageBackground(store.isDark).ignoresSafeArea())
         .svToastOverlay(store: store)

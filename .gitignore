@@ -44,6 +44,7 @@ apps/ios/build/
 
 # HarmonyOS NEXT build artifacts & local DevEco state
 apps/harmonyos/.hvigor/
+apps/harmonyos/.sign/
 apps/harmonyos/.clangd
 apps/harmonyos/.clang-tidy
 apps/harmonyos/build/
@@ -54,6 +55,10 @@ apps/harmonyos/entry/.cxx/
 apps/harmonyos/entry/oh_modules/
 apps/harmonyos/entry/oh-package-lock.json5
 apps/harmonyos/entry/libs/
+*.p12
+*.p7b
+*.cer
+*.csr
 
 # VitePress docs site
 docs/node_modules/

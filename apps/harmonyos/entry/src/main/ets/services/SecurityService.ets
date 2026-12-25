@@ -13,10 +13,21 @@ import { t } from '../i18n/AppI18n';
 import { PickedFileInfo } from '../models/VaultModels';
 
 const HUKS_KEY_ALIAS = 'suoxia_master_wrap_key';
+const HUKS_BIO_KEY_ALIAS = 'suoxia_master_bio_wrap_key_v1';
 const HUKS_AAD_BYTES: Uint8Array = new Uint8Array([83, 85, 79, 88, 73, 65]); // "SUOXIA"
 const HUKS_GCM_TAG_LEN = 16;
 
 export type BiometricAuthOutcome = 'success' | 'switch_custom' | 'cancelled' | 'failed';
+
+export interface BioUnwrapResult {
+  outcome: BiometricAuthOutcome;
+  key: string;
+}
+
+interface ChallengeAuthResult {
+  outcome: BiometricAuthOutcome;
+  token: Uint8Array | null;
+}
 
 export interface UpdateCheckResult {
   status: 'update_available' | 'up_to_date' | 'error';
@@ -121,6 +132,8 @@ export class SecurityService {
   }
 
   private static clipboardClearTimer: number = -1;
+  private static lastSensitiveCopyAt: number = 0;
+  private static lastSensitiveChangeCount: number = -1;
 
   static copySensitive(text: string): void {
     if (SecurityService.clipboardClearTimer >= 0) {
@@ -136,25 +149,50 @@ export class SecurityService {
       } catch (_) {
         expectedCount = -1;
       }
+      SecurityService.lastSensitiveCopyAt = Date.now();
+      SecurityService.lastSensitiveChangeCount = expectedCount;
       SecurityService.clipboardClearTimer = setTimeout(() => {
         SecurityService.clipboardClearTimer = -1;
-        try {
-          if (expectedCount < 0 || pb.getChangeCount() === expectedCount) {
-            pb.clearData().catch(() => {});
-          }
-        } catch (_) {
-          // Ignore pasteboard clear failures when app is suspended
-        }
+        SecurityService.clearSensitiveClipboardIfPending(false);
       }, 60000);
     }).catch(() => {});
   }
 
+  static clearSensitiveClipboardIfPending(onlyIfExpired: boolean = false): void {
+    if (SecurityService.lastSensitiveCopyAt <= 0) {
+      return;
+    }
+    if (onlyIfExpired && Date.now() - SecurityService.lastSensitiveCopyAt < 60000) {
+      return;
+    }
+    if (SecurityService.clipboardClearTimer >= 0) {
+      clearTimeout(SecurityService.clipboardClearTimer);
+      SecurityService.clipboardClearTimer = -1;
+    }
+    const expectedCount = SecurityService.lastSensitiveChangeCount;
+    SecurityService.lastSensitiveCopyAt = 0;
+    SecurityService.lastSensitiveChangeCount = -1;
+    try {
+      const pb = pasteboard.getSystemPasteboard();
+      if (expectedCount < 0 || pb.getChangeCount() === expectedCount) {
+        pb.clearData().catch(() => {});
+      }
+    } catch (_) {
+      // Ignore pasteboard clear failures when app is suspended
+    }
+  }
+
   static openExternalUrl(context: common.UIAbilityContext, url: string): boolean {
+    const trimmed = url.trim();
+    const lower = trimmed.toLowerCase();
+    if (!lower.startsWith('https://') && !lower.startsWith('http://')) {
+      return false;
+    }
     try {
       const want: Want = {
         action: 'ohos.want.action.viewData',
         entities: ['entity.system.browsable'],
-        uri: url,
+        uri: trimmed,
       };
       context.startAbility(want).catch(() => {});
       return true;
@@ -212,7 +250,10 @@ export class SecurityService {
       const rawText = typeof resp.result === 'string' ? resp.result : `${resp.result}`;
       const json = JSON.parse(rawText) as Record<string, Object>;
       const tag = typeof json['tag_name'] === 'string' ? (json['tag_name'] as string).trim() : '';
-      const htmlUrl = typeof json['html_url'] === 'string' ? (json['html_url'] as string).trim() : fallbackUrl;
+      const rawHtmlUrl = typeof json['html_url'] === 'string' ? (json['html_url'] as string).trim() : '';
+      const htmlUrl = rawHtmlUrl.startsWith('https://github.com/NovanJex/SecureVault-Mobile/')
+        ? rawHtmlUrl
+        : fallbackUrl;
       if (tag.length === 0) {
         return { status: 'up_to_date', latestVersion: `v${currentVersion}`, releaseUrl: htmlUrl };
       }
@@ -249,8 +290,11 @@ export class SecurityService {
   static async pickFileToTempPath(
     context: common.UIAbilityContext,
     tempPath: string,
-    fileSuffixFilters: string[]
+    fileSuffixFilters: string[],
+    maxBytes: number = 64 * 1024 * 1024
   ): Promise<PickedFileInfo | null> {
+    let srcFile: fileIo.File | null = null;
+    let dstFile: fileIo.File | null = null;
     try {
       const docPicker = new picker.DocumentViewPicker(context);
       const opts = new picker.DocumentSelectOptions();
@@ -267,25 +311,41 @@ export class SecurityService {
       const lastSlash = decoded.lastIndexOf('/');
       const fileName = lastSlash >= 0 ? decoded.slice(lastSlash + 1) : decoded;
 
-      const srcFile = fileIo.openSync(srcUri, fileIo.OpenMode.READ_ONLY);
-      const dstFile = fileIo.openSync(
+      srcFile = fileIo.openSync(srcUri, fileIo.OpenMode.READ_ONLY);
+      dstFile = fileIo.openSync(
         tempPath,
         fileIo.OpenMode.READ_WRITE | fileIo.OpenMode.CREATE | fileIo.OpenMode.TRUNC
       );
-      try {
-        const buf = new ArrayBuffer(65536);
-        let readLen = fileIo.readSync(srcFile.fd, buf);
-        while (readLen > 0) {
-          fileIo.writeSync(dstFile.fd, buf, { length: readLen });
-          readLen = fileIo.readSync(srcFile.fd, buf);
+      const buf = new ArrayBuffer(65536);
+      let totalBytes = 0;
+      let readLen = fileIo.readSync(srcFile.fd, buf);
+      while (readLen > 0) {
+        totalBytes += readLen;
+        if (totalBytes > maxBytes) {
+          throw new Error('ERR_FILE_TOO_LARGE');
         }
-      } finally {
-        fileIo.closeSync(srcFile);
-        fileIo.closeSync(dstFile);
+        fileIo.writeSync(dstFile.fd, buf, { length: readLen });
+        readLen = fileIo.readSync(srcFile.fd, buf);
       }
       return { fileName, tempPath };
     } catch (_) {
+      SecurityService.deleteTempFile(tempPath);
       return null;
+    } finally {
+      if (srcFile) {
+        try {
+          fileIo.closeSync(srcFile);
+        } catch (_) {
+          // Ignore close error
+        }
+      }
+      if (dstFile) {
+        try {
+          fileIo.closeSync(dstFile);
+        } catch (_) {
+          // Ignore close error
+        }
+      }
     }
   }
 
@@ -358,7 +418,7 @@ export class SecurityService {
     return out;
   }
 
-  private static constantTimeEqual(a: string, b: string): boolean {
+  static constantTimeEqual(a: string, b: string): boolean {
     if (a.length !== b.length) {
       return false;
     }
@@ -370,7 +430,7 @@ export class SecurityService {
   }
 
   static isHashedGesturePattern(stored: string): boolean {
-    return stored.startsWith('gh1:') || stored.startsWith('gh2:');
+    return stored.startsWith('gh1:') || stored.startsWith('gh2:') || stored.startsWith('gh3:');
   }
 
   static hashGesturePattern(rawPattern: string): string {
@@ -685,6 +745,220 @@ export class SecurityService {
       // Never downgrade hardware key wrapping to plaintext
     }
     return '';
+  }
+
+  private static async ensureBioHuksKey(): Promise<boolean> {
+    try {
+      let exists = false;
+      try {
+        exists = await huks.hasKeyItem(HUKS_BIO_KEY_ALIAS, { properties: [] });
+      } catch (_) {
+        exists = false;
+      }
+      if (exists) {
+        return true;
+      }
+      const props: huks.HuksParam[] = [
+        { tag: huks.HuksTag.HUKS_TAG_ALGORITHM, value: huks.HuksKeyAlg.HUKS_ALG_RSA },
+        { tag: huks.HuksTag.HUKS_TAG_KEY_SIZE, value: huks.HuksKeySize.HUKS_RSA_KEY_SIZE_2048 },
+        {
+          tag: huks.HuksTag.HUKS_TAG_PURPOSE,
+          value: huks.HuksKeyPurpose.HUKS_KEY_PURPOSE_ENCRYPT | huks.HuksKeyPurpose.HUKS_KEY_PURPOSE_DECRYPT,
+        },
+        { tag: huks.HuksTag.HUKS_TAG_PADDING, value: huks.HuksKeyPadding.HUKS_PADDING_OAEP },
+        { tag: huks.HuksTag.HUKS_TAG_DIGEST, value: huks.HuksKeyDigest.HUKS_DIGEST_SHA256 },
+        {
+          tag: huks.HuksTag.HUKS_TAG_USER_AUTH_TYPE,
+          value: huks.HuksUserAuthType.HUKS_USER_AUTH_TYPE_FINGERPRINT | huks.HuksUserAuthType.HUKS_USER_AUTH_TYPE_FACE,
+        },
+        {
+          tag: huks.HuksTag.HUKS_TAG_KEY_AUTH_ACCESS_TYPE,
+          value: huks.HuksAuthAccessType.HUKS_AUTH_ACCESS_INVALID_NEW_BIO_ENROLL,
+        },
+        {
+          tag: huks.HuksTag.HUKS_TAG_CHALLENGE_TYPE,
+          value: huks.HuksChallengeType.HUKS_CHALLENGE_TYPE_NORMAL,
+        },
+      ];
+      await huks.generateKeyItem(HUKS_BIO_KEY_ALIAS, { properties: props });
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /** Wrap master key using biometric-bound HUKS RSA-2048 OAEP public key (no prompt needed to wrap). */
+  static async wrapKeyWithBioHuks(plain: string): Promise<string> {
+    if (plain.length === 0) {
+      return '';
+    }
+    try {
+      const ready = await SecurityService.ensureBioHuksKey();
+      if (!ready) {
+        return '';
+      }
+      const encoder = new util.TextEncoder();
+      const plainBytes: Uint8Array = encoder.encodeInto(plain);
+      const b64Helper = new util.Base64Helper();
+      const props: huks.HuksParam[] = [
+        { tag: huks.HuksTag.HUKS_TAG_ALGORITHM, value: huks.HuksKeyAlg.HUKS_ALG_RSA },
+        { tag: huks.HuksTag.HUKS_TAG_KEY_SIZE, value: huks.HuksKeySize.HUKS_RSA_KEY_SIZE_2048 },
+        { tag: huks.HuksTag.HUKS_TAG_PURPOSE, value: huks.HuksKeyPurpose.HUKS_KEY_PURPOSE_ENCRYPT },
+        { tag: huks.HuksTag.HUKS_TAG_PADDING, value: huks.HuksKeyPadding.HUKS_PADDING_OAEP },
+        { tag: huks.HuksTag.HUKS_TAG_DIGEST, value: huks.HuksKeyDigest.HUKS_DIGEST_SHA256 },
+      ];
+      const initRes = await huks.initSession(HUKS_BIO_KEY_ALIAS, { properties: props });
+      const finishRes = await huks.finishSession(initRes.handle, {
+        properties: props,
+        inData: plainBytes,
+      });
+      if (finishRes.outData && finishRes.outData.length > 0) {
+        return `huksbio1:${b64Helper.encodeToStringSync(finishRes.outData)}`;
+      }
+    } catch (_) {
+      // Device may not support biometric-bound HUKS RSA; caller will fall back to standard HUKS key
+    }
+    return '';
+  }
+
+  private static runSingleAuthWithChallenge(
+    authType: userAuth.UserAuthType,
+    challenge: Uint8Array,
+    navigationButtonText: string,
+    promptTitle: string
+  ): Promise<ChallengeAuthResult> {
+    return new Promise<ChallengeAuthResult>((resolve) => {
+      try {
+        const authParam: userAuth.AuthParam = {
+          challenge,
+          authType: [authType],
+          authTrustLevel: userAuth.AuthTrustLevel.ATL2,
+        };
+        const widgetParam: userAuth.WidgetParam = {
+          title: promptTitle,
+          navigationButtonText,
+        };
+        const instance = userAuth.getUserAuthInstance(authParam, widgetParam);
+        let settled = false;
+        SecurityService.biometricBusyCount += 1;
+        const finish = (outcome: BiometricAuthOutcome, token: Uint8Array | null): void => {
+          SecurityService.biometricBusyCount = Math.max(0, SecurityService.biometricBusyCount - 1);
+          resolve({ outcome, token });
+        };
+        instance.on('result', {
+          onResult(result: userAuth.UserAuthResult) {
+            try {
+              instance.off('result');
+            } catch (_) {
+              // Ignore cleanup error
+            }
+            if (settled) {
+              return;
+            }
+            settled = true;
+            if (result.result === userAuth.UserAuthResultCode.SUCCESS && result.token && result.token.length > 0) {
+              finish('success', result.token);
+            } else if (result.result === userAuth.UserAuthResultCode.CANCELED_FROM_WIDGET) {
+              finish('switch_custom', null);
+            } else if (result.result === userAuth.UserAuthResultCode.CANCELED) {
+              finish('cancelled', null);
+            } else {
+              finish('failed', null);
+            }
+          }
+        });
+        instance.start();
+      } catch (_) {
+        SecurityService.biometricBusyCount = Math.max(0, SecurityService.biometricBusyCount - 1);
+        resolve({ outcome: 'failed', token: null });
+      }
+    });
+  }
+
+  /** TEE-enforced biometric unwrap: HUKS initSession challenge -> UserAuthKit token -> HUKS finishSession. */
+  static async authenticateAndUnwrapBioHuks(
+    wrapped: string,
+    allowFace: boolean,
+    allowFinger: boolean,
+    customFallbackLabel: string,
+    promptTitle: string = t('验证身份以解锁锁匣')
+  ): Promise<BioUnwrapResult> {
+    if (!wrapped.startsWith('huksbio1:')) {
+      return { outcome: 'failed', key: '' };
+    }
+    const authTypes: userAuth.UserAuthType[] = [];
+    if (allowFace) authTypes.push(userAuth.UserAuthType.FACE);
+    if (allowFinger) authTypes.push(userAuth.UserAuthType.FINGERPRINT);
+    if (authTypes.length === 0) {
+      return { outcome: 'failed', key: '' };
+    }
+    const b64Helper = new util.Base64Helper();
+    const decoder = util.TextDecoder.create('utf-8');
+    let handle: number = -1;
+    try {
+      const cipherBytes = b64Helper.decodeSync(wrapped.slice(9));
+      const props: huks.HuksParam[] = [
+        { tag: huks.HuksTag.HUKS_TAG_ALGORITHM, value: huks.HuksKeyAlg.HUKS_ALG_RSA },
+        { tag: huks.HuksTag.HUKS_TAG_KEY_SIZE, value: huks.HuksKeySize.HUKS_RSA_KEY_SIZE_2048 },
+        { tag: huks.HuksTag.HUKS_TAG_PURPOSE, value: huks.HuksKeyPurpose.HUKS_KEY_PURPOSE_DECRYPT },
+        { tag: huks.HuksTag.HUKS_TAG_PADDING, value: huks.HuksKeyPadding.HUKS_PADDING_OAEP },
+        { tag: huks.HuksTag.HUKS_TAG_DIGEST, value: huks.HuksKeyDigest.HUKS_DIGEST_SHA256 },
+      ];
+      let initRes: huks.HuksSessionHandle;
+      try {
+        initRes = await huks.initSession(HUKS_BIO_KEY_ALIAS, { properties: props });
+      } catch (_) {
+        // Key may have been invalidated by new biometric enrollment; remove stale alias so next master-password unlock rebinds it
+        await huks.deleteKeyItem(HUKS_BIO_KEY_ALIAS, { properties: [] }).catch(() => {});
+        return { outcome: 'failed', key: '' };
+      }
+      handle = initRes.handle;
+      const challenge = initRes.challenge;
+      if (!challenge || challenge.length === 0) {
+        await huks.abortSession(handle, { properties: [] }).catch(() => {});
+        return { outcome: 'failed', key: '' };
+      }
+      let authToken: Uint8Array | null = null;
+      let lastOutcome: BiometricAuthOutcome = 'failed';
+      for (let i = 0; i < authTypes.length; i++) {
+        const res = await SecurityService.runSingleAuthWithChallenge(
+          authTypes[i],
+          challenge,
+          customFallbackLabel,
+          promptTitle
+        );
+        lastOutcome = res.outcome;
+        if (res.outcome === 'success' && res.token) {
+          authToken = res.token;
+          break;
+        }
+        if (res.outcome === 'cancelled' || res.outcome === 'switch_custom') {
+          await huks.abortSession(handle, { properties: [] }).catch(() => {});
+          return { outcome: res.outcome, key: '' };
+        }
+      }
+      if (!authToken) {
+        await huks.abortSession(handle, { properties: [] }).catch(() => {});
+        return { outcome: lastOutcome, key: '' };
+      }
+      const finishProps: huks.HuksParam[] = props.concat([
+        { tag: huks.HuksTag.HUKS_TAG_AUTH_TOKEN, value: authToken },
+      ]);
+      const finishRes = await huks.finishSession(handle, {
+        properties: finishProps,
+        inData: cipherBytes,
+      });
+      handle = -1;
+      if (finishRes.outData && finishRes.outData.length > 0) {
+        return { outcome: 'success', key: decoder.decodeToString(finishRes.outData) };
+      }
+      return { outcome: 'failed', key: '' };
+    } catch (_) {
+      if (handle >= 0) {
+        await huks.abortSession(handle, { properties: [] }).catch(() => {});
+      }
+      return { outcome: 'failed', key: '' };
+    }
   }
 
   /**

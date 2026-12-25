@@ -530,6 +530,7 @@ private struct SvLegacyFitContentSheetModifier: ViewModifier {
 
 extension Notification.Name {
     static let svSheetVisibilityChanged = Notification.Name("SuoxiaSheetVisibilityChanged")
+    static let svUserActivity = Notification.Name("SuoxiaUserActivity")
 }
 
 extension View {
@@ -543,6 +544,12 @@ extension View {
 
     func svSheetPresentation(_ style: SvSheetStyle) -> some View {
         self.svSheetPresentationCore(style)
+            .simultaneousGesture(
+                DragGesture(minimumDistance: 0)
+                    .onChanged { _ in
+                        NotificationCenter.default.post(name: .svUserActivity, object: nil)
+                    }
+            )
             .onAppear {
                 NotificationCenter.default.post(name: .svSheetVisibilityChanged, object: true)
             }

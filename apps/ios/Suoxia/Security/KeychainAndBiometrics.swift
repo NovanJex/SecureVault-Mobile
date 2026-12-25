@@ -4,7 +4,7 @@ import LocalAuthentication
 import Security
 import UIKit
 
-enum BiometricAuthOutcome {
+enum BiometricAuthOutcome: Error {
     case success
     case cancelled
     case fallback
@@ -110,7 +110,7 @@ enum KeychainAndBiometrics {
         stored.hasPrefix("gh1:") || stored.hasPrefix("gh2:")
     }
 
-    private static func constantTimeEqual(_ a: String, _ b: String) -> Bool {
+    static func constantTimeEqual(_ a: String, _ b: String) -> Bool {
         let aBytes = Array(a.utf8)
         let bBytes = Array(b.utf8)
         guard aBytes.count == bBytes.count else { return false }
@@ -157,7 +157,8 @@ enum KeychainAndBiometrics {
         )
     }
 
-    static func saveKeychainValue(_ value: String, account: String) {
+    @discardableResult
+    static func saveKeychainValue(_ value: String, account: String) -> Bool {
         let data = Data(value.utf8)
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
@@ -168,7 +169,84 @@ enum KeychainAndBiometrics {
         var attrs = query
         attrs[kSecValueData as String] = data
         attrs[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
-        SecItemAdd(attrs as CFDictionary, nil)
+        return SecItemAdd(attrs as CFDictionary, nil) == errSecSuccess
+    }
+
+    @discardableResult
+    static func saveBiometricKeychainValue(_ value: String, account: String) -> Bool {
+        var cfError: Unmanaged<CFError>?
+        guard let access = SecAccessControlCreateWithFlags(
+            kCFAllocatorDefault,
+            kSecAttrAccessibleWhenUnlockedThisDeviceOnly,
+            .biometryCurrentSet,
+            &cfError
+        ) else {
+            return false
+        }
+        let data = Data(value.utf8)
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account
+        ]
+        SecItemDelete(query as CFDictionary)
+        var attrs = query
+        attrs[kSecValueData as String] = data
+        attrs[kSecAttrAccessControl as String] = access
+        return SecItemAdd(attrs as CFDictionary, nil) == errSecSuccess
+    }
+
+    static func hasKeychainItem(account: String) -> Bool {
+        let ctx = LAContext()
+        ctx.interactionNotAllowed = true
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account,
+            kSecMatchLimit as String: kSecMatchLimitOne,
+            kSecUseAuthenticationContext as String: ctx
+        ]
+        let status = SecItemCopyMatching(query as CFDictionary, nil)
+        return status == errSecSuccess || status == errSecInteractionNotAllowed
+    }
+
+    static func loadBiometricKeychainValue(
+        account: String,
+        reason: String = t("验证身份以解锁锁匣"),
+        completion: @escaping (Result<String, BiometricAuthOutcome>) -> Void
+    ) {
+        let ctx = LAContext()
+        ctx.localizedReason = reason
+        setAuthenticating(true)
+        DispatchQueue.global(qos: .userInitiated).async {
+            let query: [String: Any] = [
+                kSecClass as String: kSecClassGenericPassword,
+                kSecAttrService as String: service,
+                kSecAttrAccount as String: account,
+                kSecReturnData as String: true,
+                kSecMatchLimit as String: kSecMatchLimitOne,
+                kSecUseAuthenticationContext as String: ctx
+            ]
+            var result: AnyObject?
+            let status = SecItemCopyMatching(query as CFDictionary, &result)
+            DispatchQueue.main.async {
+                setAuthenticating(false)
+                if status == errSecSuccess, let data = result as? Data, let value = String(data: data, encoding: .utf8), !value.isEmpty {
+                    completion(.success(value))
+                    return
+                }
+                switch status {
+                case errSecUserCanceled:
+                    completion(.failure(.cancelled))
+                case errSecItemNotFound:
+                    completion(.failure(.unavailable))
+                case errSecAuthFailed:
+                    completion(.failure(.failed))
+                default:
+                    completion(.failure(.fallback))
+                }
+            }
+        }
     }
 
     static func loadKeychainValue(account: String) -> String? {

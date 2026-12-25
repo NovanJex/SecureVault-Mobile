@@ -57,6 +57,7 @@ interface LocalMeta {
   webdavSnapshot?: WebDavSnapshot;
   cachedKeyB64: string;
   wrappedKeyB64?: string;
+  bioWrappedKeyB64?: string;
   lastUpdateCheckAt?: number;
   latestReleaseVersion?: string;
   latestReleaseUrl?: string;
@@ -146,11 +147,29 @@ export function extractUrlHost(raw: string): string {
 
 export function isValidWebDavUrl(raw: string): boolean {
   const u = raw.trim();
-  return (
-    u.startsWith('https://') ||
-    u.startsWith('http://localhost') ||
-    u.startsWith('http://127.0.0.1')
-  );
+  if (u.length === 0) {
+    return false;
+  }
+  const lower = u.toLowerCase();
+  if (lower.startsWith('https://')) {
+    const rest = u.slice(8);
+    const slashIdx = rest.indexOf('/');
+    const authority = slashIdx >= 0 ? rest.slice(0, slashIdx) : rest;
+    return authority.length > 0 && !authority.includes('@');
+  }
+  if (lower.startsWith('http://')) {
+    const rest = lower.slice(7);
+    const slashIdx = rest.indexOf('/');
+    const authority = slashIdx >= 0 ? rest.slice(0, slashIdx) : rest;
+    if (authority.includes('@')) {
+      return false;
+    }
+    const hostOnly = authority.startsWith('[')
+      ? (authority.indexOf(']') >= 0 ? authority.slice(0, authority.indexOf(']') + 1) : authority)
+      : authority.split(':')[0];
+    return hostOnly === 'localhost' || hostOnly === '127.0.0.1' || hostOnly === '[::1]';
+  }
+  return false;
 }
 
 @ObservedV2
@@ -206,8 +225,11 @@ export class VaultStore {
   @Trace toastVisible: boolean = false;
 
   private dataDir: string = '';
+  private cacheDir: string = '';
   private masterKeyB64: string = '';
   private wrappedKeyB64: string = '';
+  private bioWrappedKeyB64: string = '';
+  private keyWrapInFlight: boolean = false;
   private saltB64: string = '';
   private kdfType: KdfType = 'argon2id';
   private folderRecords: VaultFolder[] = [];
@@ -223,8 +245,45 @@ export class VaultStore {
   private pendingRemoteStat: WebDavStat | null = null;
   private pendingOnboardingWebDav: PendingWebDavOnboarding | null = null;
 
-  init(filesDir: string): void {
+  private sanitizeReleaseUrl(raw: string): string {
+    const fallback = `${MOBILE_REPO_URL}/releases`;
+    const trimmed = raw.trim();
+    return trimmed.startsWith(`${MOBILE_REPO_URL}/`) ? trimmed : fallback;
+  }
+
+  private sweepTempFiles(): void {
+    const dirs: string[] = [];
+    if (this.cacheDir.length > 0) {
+      dirs.push(this.cacheDir);
+    }
+    if (this.dataDir.length > 0 && this.dataDir !== this.cacheDir) {
+      dirs.push(this.dataDir);
+    }
+    for (let i = 0; i < dirs.length; i++) {
+      const dir = dirs[i];
+      try {
+        const names: string[] = fileIo.listFileSync(dir);
+        for (let j = 0; j < names.length; j++) {
+          const name = names[j];
+          if (
+            name.startsWith('import_tmp_') ||
+            name.startsWith('keyfile_tmp_') ||
+            name.startsWith('totp_import_') ||
+            name.startsWith('SecureVault_')
+          ) {
+            SecurityService.deleteTempFile(`${dir}/${name}`);
+          }
+        }
+      } catch (_) {
+        // Ignore directory listing errors
+      }
+    }
+  }
+
+  init(filesDir: string, cacheDir: string = ''): void {
     this.dataDir = filesDir;
+    this.cacheDir = cacheDir.length > 0 ? cacheDir : filesDir;
+    this.sweepTempFiles();
     const meta = this.readMeta();
     if (!meta || !meta.hasVault) {
       this.hasVault = false;
@@ -235,6 +294,7 @@ export class VaultStore {
     this.saltB64 = meta.saltB64;
     this.hasVault = this.saltB64.length > 0;
     this.wrappedKeyB64 = meta.wrappedKeyB64 ?? '';
+    this.bioWrappedKeyB64 = meta.bioWrappedKeyB64 ?? '';
     this.kdfType = meta.kdfType ?? 'argon2id';
     this.requireUnlock = meta.requireUnlock;
     this.bioFaceOn = meta.bioFaceOn;
@@ -266,7 +326,7 @@ export class VaultStore {
     const cachedUrl = typeof meta.latestReleaseUrl === 'string' ? meta.latestReleaseUrl.trim() : '';
     if (cachedVer.length > 0 && SecurityService.isVersionNewer(cachedVer, SecurityService.getAppVersion())) {
       this.latestReleaseVersion = cachedVer;
-      this.latestReleaseUrl = cachedUrl.length > 0 ? cachedUrl : `${MOBILE_REPO_URL}/releases`;
+      this.latestReleaseUrl = this.sanitizeReleaseUrl(cachedUrl);
     } else {
       this.latestReleaseVersion = '';
       this.latestReleaseUrl = '';
@@ -337,7 +397,8 @@ export class VaultStore {
   }
 
   getTempPath(fileName: string): string {
-    return `${this.dataDir}/${fileName}`;
+    const baseDir = this.cacheDir.length > 0 ? this.cacheDir : this.dataDir;
+    return `${baseDir}/${fileName}`;
   }
 
   private syncWebDavMetaFromRustConfig(): void {
@@ -391,7 +452,7 @@ export class VaultStore {
           ? res.latestVersion
           : `v${res.latestVersion}`;
         this.latestReleaseVersion = displayVer;
-        this.latestReleaseUrl = res.releaseUrl;
+        this.latestReleaseUrl = this.sanitizeReleaseUrl(res.releaseUrl);
         this.lastUpdateCheckAt = Date.now();
         this.saveMeta();
       } else if (res.status === 'up_to_date') {
@@ -411,6 +472,11 @@ export class VaultStore {
       return;
     }
     this.hasVault = this.saltB64.length > 0;
+    const needsQuickUnlockKey = !this.requireUnlock || this.gestureOn || this.bioFaceOn || this.bioFingerOn;
+    if (!needsQuickUnlockKey) {
+      this.wrappedKeyB64 = '';
+      this.bioWrappedKeyB64 = '';
+    }
     const meta: LocalMeta = {
       hasVault: this.hasVault,
       saltB64: this.saltB64,
@@ -435,6 +501,7 @@ export class VaultStore {
       webdavSnapshot: this.webdavSnapshot,
       cachedKeyB64: '',
       wrappedKeyB64: this.wrappedKeyB64,
+      bioWrappedKeyB64: this.bioWrappedKeyB64,
       lastUpdateCheckAt: this.lastUpdateCheckAt,
       latestReleaseVersion: this.latestReleaseVersion,
       latestReleaseUrl: this.latestReleaseUrl,
@@ -451,17 +518,85 @@ export class VaultStore {
       fileIo.closeSync(file);
     }
     fileIo.renameSync(tmpPath, this.metaPath());
+    const useBioBoundOnly = this.requireUnlock && !this.gestureOn && (this.bioFaceOn || this.bioFingerOn);
+    if (needsQuickUnlockKey && this.masterKeyB64.length > 0 && !this.keyWrapInFlight) {
+      if ((useBioBoundOnly && this.bioWrappedKeyB64.length === 0) || (!useBioBoundOnly && this.wrappedKeyB64.length === 0)) {
+        void this.persistWrappedMasterKey();
+      }
+    }
   }
 
   private async persistWrappedMasterKey(): Promise<void> {
-    if (this.masterKeyB64.length === 0) {
+    if (this.keyWrapInFlight) {
       return;
     }
-    const wrapped = await SecurityService.wrapKeyWithHuks(this.masterKeyB64);
-    if (wrapped.length > 0) {
-      this.wrappedKeyB64 = wrapped;
+    this.keyWrapInFlight = true;
+    try {
+      const needsQuickUnlockKey = !this.requireUnlock || this.gestureOn || this.bioFaceOn || this.bioFingerOn;
+      if (!needsQuickUnlockKey) {
+        this.wrappedKeyB64 = '';
+        this.bioWrappedKeyB64 = '';
+        this.saveMeta();
+        return;
+      }
+      if (this.masterKeyB64.length === 0) {
+        this.saveMeta();
+        return;
+      }
+      const useBioBoundOnly = this.requireUnlock && !this.gestureOn && (this.bioFaceOn || this.bioFingerOn);
+      if (useBioBoundOnly) {
+        const bioWrapped = await SecurityService.wrapKeyWithBioHuks(this.masterKeyB64);
+        if (bioWrapped.length > 0) {
+          this.bioWrappedKeyB64 = bioWrapped;
+          this.wrappedKeyB64 = '';
+          this.saveMeta();
+          return;
+        }
+      }
+      const wrapped = await SecurityService.wrapKeyWithHuks(this.masterKeyB64);
+      if (wrapped.length > 0) {
+        this.wrappedKeyB64 = wrapped;
+      }
+      this.bioWrappedKeyB64 = '';
+      this.saveMeta();
+    } finally {
+      this.keyWrapInFlight = false;
     }
-    this.saveMeta();
+  }
+
+  hasBioBoundKey(): boolean {
+    return this.bioWrappedKeyB64.startsWith('huksbio1:');
+  }
+
+  getBioWrappedKeyB64(): string {
+    return this.bioWrappedKeyB64;
+  }
+
+  async unlockWithBioHuksKey(unwrappedKey: string, minRevealDelayMs: number = 260): Promise<boolean> {
+    const startedAt = Date.now();
+    if (unwrappedKey.length === 0) {
+      this.showToast(t('生物识别密钥已失效，请使用主密码解锁'), true);
+      return false;
+    }
+    this.masterKeyB64 = unwrappedKey;
+    try {
+      this.loadAndDecryptVault();
+    } catch (_) {
+      this.masterKeyB64 = '';
+      this.showToast(t('快捷解锁密钥已失效，请使用主密码解锁'), true);
+      return false;
+    }
+    const remainMs = minRevealDelayMs - (Date.now() - startedAt);
+    if (remainMs > 0) {
+      await new Promise<void>((resolve) => setTimeout(resolve, remainMs));
+    }
+    if (this.screen !== 'unlock') {
+      return true;
+    }
+    this.resetGestureFailCount();
+    this.screen = 'home';
+    this.onVaultUnlocked();
+    return true;
   }
 
   private async unwrapAndLoadForQuickUnlock(): Promise<boolean> {
@@ -657,12 +792,13 @@ export class VaultStore {
     return true;
   }
 
-  private hashGestureStrong(rawPattern: string): string {
-    if (this.saltB64.length > 0) {
+  private hashGestureStrong(rawPattern: string, explicitSaltB64: string = ''): string {
+    const salt = explicitSaltB64.length > 0 ? explicitSaltB64 : RustCoreBridge.generateSalt();
+    if (salt.length > 0) {
       try {
-        const derived = RustCoreBridge.deriveMasterKey(`sv_gesture:${rawPattern}`, this.saltB64, 'pbkdf2');
+        const derived = RustCoreBridge.deriveMasterKey(`sv_gesture:${rawPattern}`, salt, 'pbkdf2');
         if (derived.length > 0) {
-          return `gh2:${derived}`;
+          return `gh3:${salt}:${derived}`;
         }
       } catch (_) {
         // Fallback to SHA-256 helper
@@ -692,8 +828,36 @@ export class VaultStore {
     if (this.gesturePattern.length < 4) {
       return false;
     }
+    if (this.gesturePattern.startsWith('gh3:')) {
+      const rest = this.gesturePattern.slice(4);
+      const sep = rest.indexOf(':');
+      if (sep <= 0) {
+        return false;
+      }
+      const salt = rest.slice(0, sep);
+      const expected = rest.slice(sep + 1);
+      try {
+        const actual = RustCoreBridge.deriveMasterKey(`sv_gesture:${input}`, salt, 'pbkdf2');
+        return SecurityService.constantTimeEqual(actual, expected);
+      } catch (_) {
+        return false;
+      }
+    }
     if (this.gesturePattern.startsWith('gh2:')) {
-      return this.hashGestureStrong(input) === this.gesturePattern;
+      if (this.saltB64.length === 0) {
+        return false;
+      }
+      try {
+        const actual = RustCoreBridge.deriveMasterKey(`sv_gesture:${input}`, this.saltB64, 'pbkdf2');
+        const matched = SecurityService.constantTimeEqual(`gh2:${actual}`, this.gesturePattern);
+        if (matched) {
+          this.gesturePattern = this.hashGestureStrong(input);
+          this.saveMeta();
+        }
+        return matched;
+      } catch (_) {
+        return false;
+      }
     }
     const matched = SecurityService.verifyGesturePattern(input, this.gesturePattern);
     if (matched) {
@@ -1598,6 +1762,8 @@ export class VaultStore {
     this.pendingRemoteStat = null;
     this.genRandomHistory = [];
     this.genBip39History = [];
+    SecurityService.clearSensitiveClipboardIfPending(false);
+    this.sweepTempFiles();
     if (this.onLockListener) {
       this.onLockListener();
     }
@@ -1635,6 +1801,7 @@ export class VaultStore {
   }
 
   handleForegroundResume(elapsedMs: number): void {
+    SecurityService.clearSensitiveClipboardIfPending(true);
     if (this.screen !== 'home') {
       return;
     }

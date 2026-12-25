@@ -29,6 +29,8 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
@@ -51,6 +53,8 @@ import androidx.compose.ui.window.DialogProperties
 import app.suoxia.vault.i18n.t
 import app.suoxia.vault.model.ItemType
 import app.suoxia.vault.model.VaultItem
+
+val LocalUserActivityPing = staticCompositionLocalOf<() -> Unit> { {} }
 
 val SvIndigo = Color(0xFF4F46E5)
 val SvViolet = Color(0xFF7C3AED)
@@ -521,6 +525,7 @@ fun SvPageSheet(
     )
     val maxHeight = (LocalConfiguration.current.screenHeightDp * 0.89f).dp
 
+    val onUserActivity = LocalUserActivityPing.current
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
@@ -541,7 +546,18 @@ fun SvPageSheet(
             }
         }
     ) {
-        Box(modifier = Modifier.fillMaxWidth()) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .pointerInput(Unit) {
+                    awaitPointerEventScope {
+                        while (true) {
+                            awaitPointerEvent(PointerEventPass.Initial)
+                            onUserActivity()
+                        }
+                    }
+                }
+        ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -617,6 +633,7 @@ fun SvActionSheet(
         skipPartiallyExpanded = true,
         confirmValueChange = { if (disableDragDismiss) it != SheetValue.Hidden else true }
     )
+    val onUserActivity = LocalUserActivityPing.current
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
@@ -637,7 +654,18 @@ fun SvActionSheet(
             }
         }
     ) {
-        Box(modifier = Modifier.fillMaxWidth()) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .pointerInput(Unit) {
+                    awaitPointerEventScope {
+                        while (true) {
+                            awaitPointerEvent(PointerEventPass.Initial)
+                            onUserActivity()
+                        }
+                    }
+                }
+        ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()

@@ -195,5 +195,15 @@ fun normalizeWebDavUrlPreview(raw: String): String {
 
 fun isValidWebDavUrl(raw: String): Boolean {
     val u = raw.trim()
-    return u.startsWith("https://") || u.startsWith("http://localhost") || u.startsWith("http://127.0.0.1")
+    if (u.isEmpty()) return false
+    val uri = runCatching { java.net.URI(u) }.getOrNull() ?: return false
+    if (!uri.userInfo.isNullOrEmpty()) return false
+    val scheme = uri.scheme?.lowercase(Locale.ROOT) ?: return false
+    val host = uri.host?.lowercase(Locale.ROOT)?.trim() ?: return false
+    if (host.isEmpty()) return false
+    return when (scheme) {
+        "https" -> true
+        "http" -> host == "localhost" || host == "127.0.0.1" || host == "::1" || host == "[::1]"
+        else -> false
+    }
 }

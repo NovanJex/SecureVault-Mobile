@@ -1,7 +1,5 @@
 package app.suoxia.vault.ui
 
-import android.content.Intent
-import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -17,14 +15,12 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
-import androidx.compose.material.icons.outlined.Computer
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -425,9 +421,6 @@ fun WebDavSheet(
                     }
                 }
 
-                val ctx = LocalContext.current
-                var externalLinkTarget by remember { mutableStateOf<Pair<String, String>?>(null) }
-
                 if (vm.webdavConfigured) {
                     Box(modifier = Modifier.fillMaxWidth().padding(top = 4.dp), contentAlignment = Alignment.CenterEnd) {
                         Text(
@@ -438,69 +431,6 @@ fun WebDavSheet(
                             modifier = Modifier.clickable(enabled = !busy) { showDisconnectConfirm = true }.padding(4.dp)
                         )
                     }
-                }
-
-                // 底部单行配套桌面端轻提示条
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(top = 6.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(p.subtle)
-                        .border(1.dp, p.border, RoundedCornerShape(12.dp))
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Icon(
-                        Icons.Outlined.Computer,
-                        contentDescription = null,
-                        tint = p.brand,
-                        modifier = Modifier.size(15.dp)
-                    )
-                    Text(
-                        t("电脑端同步 · Win / macOS / Linux / 鸿蒙"),
-                        fontSize = 12.sp,
-                        color = p.fg.copy(alpha = 0.68f),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f)
-                    )
-                    Surface(
-                        shape = RoundedCornerShape(8.dp),
-                        color = p.card,
-                        border = BorderStroke(1.dp, p.border),
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(8.dp))
-                            .clickable {
-                                externalLinkTarget = t("桌面端官网") to t("https://novanjex.github.io/SecureVault/")
-                            }
-                    ) {
-                        Text(
-                            t("获取桌面端"),
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = p.brand,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
-                        )
-                    }
-                }
-
-                externalLinkTarget?.let { (label, targetUrl) ->
-                    SvConfirmDialog(
-                        p = p,
-                        title = tf("将在浏览器中打开%s", label),
-                        message = targetUrl,
-                        confirmText = t("前往打开"),
-                        isDestructive = false,
-                        onDismiss = { externalLinkTarget = null },
-                        onConfirm = {
-                            externalLinkTarget = null
-                            runCatching {
-                                ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(targetUrl)))
-                            }
-                        }
-                    )
                 }
             }
         }

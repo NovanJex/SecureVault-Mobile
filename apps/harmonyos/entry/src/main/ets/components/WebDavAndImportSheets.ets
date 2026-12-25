@@ -4,7 +4,6 @@ import {
   BatchTotpImportResult,
   ConfirmDialogRequest,
   evaluatePasswordStrength,
-  ExternalLinkRequest,
   ImportSourceKey,
   ImportStep,
   ImportStrategy,
@@ -18,7 +17,7 @@ import {
 import { SecurityService } from '../services/SecurityService';
 import { normalizeWebDavUrlPreview, vaultStore } from '../state/VaultStore';
 import { GesturePad } from './GesturePad';
-import { DESKTOP_WEBSITE_URL, getPalette, sheetScrollMaxHeight, ThemePalette } from './UiTheme';
+import { getPalette, sheetScrollMaxHeight, ThemePalette } from './UiTheme';
 
 const WEBDAV_PRESETS: WebDavPreset[] = [
   {
@@ -52,7 +51,6 @@ export struct WebDavSheet {
   @Param isOnboardingRestore: boolean = false;
   @Param onClose: () => void = () => {};
   @Param onRequestConfirm: (req: ConfirmDialogRequest) => void = () => {};
-  @Param onOpenExternalLink: (req: ExternalLinkRequest) => void = () => {};
 
   @Local preset: WebDavPresetKey = 'generic';
   @Local guideOpen: boolean = false;
@@ -542,38 +540,6 @@ export struct WebDavSheet {
                   })
               }
             }.width('100%')
-
-            // 底部单行配套桌面端轻提示条
-            Row({ space: 10 }) {
-              Text(t('电脑端同步 · Win / macOS / Linux / 鸿蒙'))
-                .fontSize(12)
-                .fontColor(this.p().fgMain)
-                .opacity(0.68)
-                .maxLines(1)
-                .textOverflow({ overflow: TextOverflow.Ellipsis })
-                .layoutWeight(1)
-              Button(t('获取桌面端'), { type: ButtonType.Normal })
-                .height(30)
-                .padding({ left: 10, right: 10 })
-                .borderRadius(8)
-                .fontSize(12)
-                .fontWeight(FontWeight.Medium)
-                .fontColor(this.p().brand)
-                .backgroundColor(this.p().bgCard)
-                .border({ width: 1, color: this.p().border })
-                .onClick(() => {
-                  this.onOpenExternalLink({
-                    title: t('桌面端官网'),
-                    url: t(DESKTOP_WEBSITE_URL),
-                  });
-                })
-            }
-            .width('100%')
-            .padding({ left: 12, right: 10, top: 8, bottom: 8 })
-            .margin({ top: 4 })
-            .borderRadius(12)
-            .backgroundColor(this.p().bgSub)
-            .border({ width: 1, color: this.p().border })
           }
         }
         .padding({ left: 16, right: 16, top: 16, bottom: 16 })
@@ -1875,7 +1841,10 @@ export struct VerifyPwdSheet {
 
   aboutToAppear(): void {
     this.useGesture =
-      this.allowGestureVerify && vaultStore.gestureOn && vaultStore.gesturePattern.length >= 4;
+      this.allowGestureVerify &&
+      vaultStore.gestureOn &&
+      vaultStore.gesturePattern.length >= 4 &&
+      !vaultStore.isGestureLockedOut();
   }
 
   build() {
@@ -1898,9 +1867,15 @@ export struct VerifyPwdSheet {
         GesturePad({
           onPatternComplete: (pat: string) => {
             if (vaultStore.verifyGesturePattern(pat)) {
+              vaultStore.resetGestureFailCount();
               this.onVerified();
             } else {
-              vaultStore.showToast(t('手势图案错误'), true);
+              if (vaultStore.recordGestureFailure()) {
+                this.useGesture = false;
+                vaultStore.showToast(t('手势错误次数过多，请改用主密码验证'), true);
+              } else {
+                vaultStore.showToast(t('手势图案错误'), true);
+              }
             }
           },
         })

@@ -4,11 +4,15 @@ import android.app.Application
 import android.content.ContentResolver
 import android.net.Uri
 import android.provider.OpenableColumns
+import androidx.biometric.BiometricPrompt
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import java.io.ByteArrayOutputStream
+import java.io.InputStream
+import java.security.MessageDigest
 import app.suoxia.vault.bridge.MergeConflict
 import app.suoxia.vault.bridge.MergeStats
 import app.suoxia.vault.bridge.RustCore
@@ -111,7 +115,7 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
                         val body = conn.inputStream.bufferedReader().use { it.readText() }
                         val obj = org.json.JSONObject(body)
                         val tag = obj.optString("tag_name", "").trim()
-                        val url = obj.optString("html_url", fallbackUrl).trim().ifEmpty { fallbackUrl }
+                        val url = sanitizeReleaseUrl(obj.optString("html_url", fallbackUrl))
                         val newer = tag.isNotEmpty() && isRemoteVersionNewer(tag, appVersion)
                         Triple(if (newer) "UPDATE" else "UP_TO_DATE", tag, url)
                     } finally {
@@ -186,6 +190,62 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
 
     private var saltB64 = ""
     private var masterKeyB64 = ""
+    private fun sanitizeReleaseUrl(raw: String): String {
+        val fallback = "https://github.com/NovanJex/SecureVault-Mobile/releases"
+        val trimmed = raw.trim()
+        return if (trimmed.startsWith("https://github.com/NovanJex/SecureVault-Mobile/")) trimmed else fallback
+    }
+
+    private fun copyInputBounded(input: InputStream, dest: File, maxBytes: Long, tooLargeMsg: String) {
+        var total = 0L
+        val buf = ByteArray(8192)
+        try {
+            dest.outputStream().use { out ->
+                while (true) {
+                    val n = input.read(buf)
+                    if (n <= 0) break
+                    total += n
+                    if (total > maxBytes) {
+                        throw IllegalStateException(tooLargeMsg)
+                    }
+                    out.write(buf, 0, n)
+                }
+            }
+        } catch (e: Exception) {
+            dest.delete()
+            throw e
+        }
+    }
+
+    private fun readInputBounded(input: InputStream, maxBytes: Long, tooLargeMsg: String): ByteArray {
+        val baos = ByteArrayOutputStream()
+        val buf = ByteArray(8192)
+        var total = 0L
+        while (true) {
+            val n = input.read(buf)
+            if (n <= 0) break
+            total += n
+            if (total > maxBytes) {
+                throw IllegalStateException(tooLargeMsg)
+            }
+            baos.write(buf, 0, n)
+        }
+        return baos.toByteArray()
+    }
+
+    private fun sweepStagedTempFiles() {
+        runCatching {
+            cacheDir.listFiles()?.forEach { f ->
+                val name = f.name
+                if (f.isFile && (name.startsWith("import_") || name.startsWith("keyfile_") || name.startsWith("export_"))) {
+                    f.delete()
+                }
+            }
+        }
+    }
+
+    private var bioWrappedKeyB64 = ""
+
     private var wrappedKeyB64 = ""
     private var rawRootJson: JSONObject = JSONObject()
     private var tombstones: MutableMap<String, String> = mutableMapOf()
@@ -209,6 +269,7 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
     private var pendingMergedJson: String = ""
 
     init {
+        sweepStagedTempFiles()
         loadInitialState()
     }
 
@@ -250,7 +311,7 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
             val cachedUrl = meta.optString("latestReleaseUrl", "").trim()
             if (cachedVer.isNotEmpty() && isRemoteVersionNewer(cachedVer, currentAppVersion())) {
                 latestReleaseVersion = cachedVer
-                latestReleaseUrl = cachedUrl.ifEmpty { "https://github.com/NovanJex/SecureVault-Mobile/releases" }
+                latestReleaseUrl = sanitizeReleaseUrl(cachedUrl)
             } else {
                 latestReleaseVersion = ""
                 latestReleaseUrl = ""
@@ -268,6 +329,7 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
             loadWebDavConfigMeta()
 
             wrappedKeyB64 = meta.optString("wrappedKeyB64", "")
+            bioWrappedKeyB64 = meta.optString("bioWrappedKeyB64", "")
             val legacyCachedKey = meta.optString("cachedKeyB64", "")
             val unwrappedKey = if (wrappedKeyB64.isNotEmpty()) {
                 BiometricAndKeystoreManager.unwrapKey(appCtx, wrappedKeyB64).orEmpty()
@@ -329,10 +391,29 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun saveMeta() {
-        if (masterKeyB64.isNotEmpty()) {
-            val wrapped = BiometricAndKeystoreManager.wrapKey(appCtx, masterKeyB64)
-            if (wrapped.isNotEmpty()) {
-                wrappedKeyB64 = wrapped
+        val needsQuickUnlockKey = !requireUnlock || gestureOn || bioFaceOn || bioFingerOn
+        val useBioBoundOnly = requireUnlock && !gestureOn && (bioFaceOn || bioFingerOn) &&
+            BiometricAndKeystoreManager.hasStrongBiometric(appCtx)
+        if (!needsQuickUnlockKey) {
+            wrappedKeyB64 = ""
+            bioWrappedKeyB64 = ""
+        } else if (masterKeyB64.isNotEmpty()) {
+            if (useBioBoundOnly) {
+                val bioWrapped = BiometricAndKeystoreManager.wrapKeyForBiometric(appCtx, masterKeyB64)
+                if (bioWrapped.isNotEmpty()) {
+                    bioWrappedKeyB64 = bioWrapped
+                    wrappedKeyB64 = ""
+                } else {
+                    val wrapped = BiometricAndKeystoreManager.wrapKey(appCtx, masterKeyB64)
+                    if (wrapped.isNotEmpty()) wrappedKeyB64 = wrapped
+                    bioWrappedKeyB64 = ""
+                }
+            } else {
+                val wrapped = BiometricAndKeystoreManager.wrapKey(appCtx, masterKeyB64)
+                if (wrapped.isNotEmpty()) {
+                    wrappedKeyB64 = wrapped
+                }
+                bioWrappedKeyB64 = ""
             }
         }
         val obj = JSONObject().apply {
@@ -365,6 +446,7 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
                 })
             }
             put("wrappedKeyB64", wrappedKeyB64)
+            put("bioWrappedKeyB64", bioWrappedKeyB64)
             put("cachedKeyB64", "")
         }
         val tmpFile = File(metaFile.parentFile, "${metaFile.name}.tmp")
@@ -460,6 +542,8 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
         pendingConflictMode = false
         genRandomHistory = emptyList()
         genBip39History = emptyList()
+        BiometricAndKeystoreManager.clearSensitiveClipboardIfPending(appCtx)
+        sweepStagedTempFiles()
         screen = AppScreen.UNLOCK
         if (toastMsg != null) {
             showToast(toastMsg)
@@ -609,9 +693,29 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
         return true
     }
 
-    fun unlockWithBiometricSuccess(): Boolean {
+    fun hasBioBoundKey(): Boolean = bioWrappedKeyB64.isNotEmpty()
+
+    fun prepareBiometricUnlockCrypto(): BiometricPrompt.CryptoObject? {
+        if (bioWrappedKeyB64.isEmpty()) return null
+        val cipher = BiometricAndKeystoreManager.createBiometricDecryptCipher(appCtx)
+        if (cipher == null) {
+            bioWrappedKeyB64 = ""
+            saveMeta()
+            return null
+        }
+        return BiometricPrompt.CryptoObject(cipher)
+    }
+
+    fun unlockWithBiometricSuccess(cryptoObject: BiometricPrompt.CryptoObject? = null): Boolean {
         val startedAt = System.currentTimeMillis()
-        if (!tryRecoverMasterKeyForColdStart() || masterKeyB64.isEmpty()) {
+        if (bioWrappedKeyB64.isNotEmpty()) {
+            val unwrapped = BiometricAndKeystoreManager.unwrapKeyWithCipher(cryptoObject?.cipher, bioWrappedKeyB64)
+            if (unwrapped.isNullOrEmpty()) {
+                showToast(t("生物识别密钥已失效，请使用主密码解锁"), true)
+                return false
+            }
+            masterKeyB64 = unwrapped
+        } else if (!tryRecoverMasterKeyForColdStart() || masterKeyB64.isEmpty()) {
             showToast(t("无法恢复密钥，请使用主密码解锁"), true)
             return false
         }
@@ -659,7 +763,10 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
     fun verifyGesturePattern(input: String): Boolean {
         if (gesturePattern.isEmpty()) return false
         if (gesturePattern.startsWith("gh2:")) {
-            return hashGestureStrong(input) == gesturePattern
+            return MessageDigest.isEqual(
+                hashGestureStrong(input).toByteArray(Charsets.UTF_8),
+                gesturePattern.toByteArray(Charsets.UTF_8)
+            )
         }
         val matched = BiometricAndKeystoreManager.verifyGesturePattern(input, gesturePattern)
         if (matched) {
@@ -1274,7 +1381,7 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
                     val fileName = resolveDisplayName(uri, resolver).ifBlank { "keyfile.keyx" }
                     val cacheFile = File(getApplication<Application>().cacheDir, "keyfile_${System.currentTimeMillis()}.tmp")
                     resolver.openInputStream(uri)?.use { input ->
-                        cacheFile.outputStream().use { out -> input.copyTo(out) }
+                        copyInputBounded(input, cacheFile, 1L * 1024 * 1024, t("KeePass 密钥文件超过 1 MB 限制"))
                     } ?: throw IllegalStateException("ERR_OPEN_KEYFILE")
                     cacheFile.absolutePath to fileName
                 }
@@ -1292,8 +1399,9 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             val res = withContext(Dispatchers.IO) {
                 runCatching {
-                    val bytes = resolver.openInputStream(uri)?.use { it.readBytes() }
-                        ?: throw IllegalStateException(t("无法读取所选文件"))
+                    val bytes = resolver.openInputStream(uri)?.use {
+                        readInputBounded(it, 16L * 1024 * 1024, t("导入文件超过 16 MB 限制"))
+                    } ?: throw IllegalStateException(t("无法读取所选文件"))
                     val content = String(bytes, Charsets.UTF_8)
                     RustCore.parseBatchTotpImport(content)
                 }
@@ -2128,10 +2236,11 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
             val displayName = withContext(Dispatchers.IO) { resolveDisplayName(uri, resolver) }
             val staged = withContext(Dispatchers.IO) {
                 runCatching {
-                    val ext = displayName.substringAfterLast('.', "tmp")
+                    val rawExt = displayName.substringAfterLast('.', "tmp")
+                    val ext = rawExt.filter { it.isLetterOrDigit() }.take(8).ifEmpty { "tmp" }
                     val tmp = File(cacheDir, "import_${System.currentTimeMillis()}.$ext")
                     val ins = resolver.openInputStream(uri) ?: throw IllegalStateException("ERR_OPEN_INPUT")
-                    ins.use { i -> tmp.outputStream().use { o -> i.copyTo(o) } }
+                    ins.use { i -> copyInputBounded(i, tmp, 64L * 1024 * 1024, t("导入文件超过 64 MB 限制")) }
                     tmp
                 }
             }
@@ -2324,6 +2433,9 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
             }
             res.onSuccess { preview ->
                 File(cachedPath).delete()
+                if (!keyfilePath.isNullOrBlank()) {
+                    File(keyfilePath).delete()
+                }
                 if (preview.items.isEmpty() && preview.standaloneTotps.isEmpty()) {
                     showToast(t("未在文件中识别到有效凭证"), true)
                 } else {

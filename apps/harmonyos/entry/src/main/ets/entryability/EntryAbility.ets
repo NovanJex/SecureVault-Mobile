@@ -10,7 +10,7 @@ export default class EntryAbility extends UIAbility {
   onCreate(want: Want, launchParam: AbilityConstant.LaunchParam): void {
     void want;
     void launchParam;
-    vaultStore.init(this.context.filesDir);
+    vaultStore.init(this.context.filesDir, this.context.cacheDir);
     vaultStore.setSystemDarkMode(
       this.context.config.colorMode === ConfigurationConstant.ColorMode.COLOR_MODE_DARK
     );

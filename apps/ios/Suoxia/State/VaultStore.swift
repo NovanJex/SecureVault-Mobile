@@ -99,7 +99,7 @@ final class VaultStore: ObservableObject {
             }
             let tag = ((obj["tag_name"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             let rawHtmlUrl = ((obj["html_url"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            let htmlUrl = rawHtmlUrl.isEmpty ? fallbackUrl : rawHtmlUrl
+            let htmlUrl = sanitizeReleaseUrl(rawHtmlUrl)
             if !tag.isEmpty && isRemoteVersionNewer(tag, currentVersion) {
                 let displayVer = (tag.hasPrefix("v") || tag.hasPrefix("V")) ? tag : "v\(tag)"
                 latestReleaseVersion = displayVer
@@ -193,11 +193,21 @@ final class VaultStore: ObservableObject {
     private var toastToken: UUID = UUID()
 
     private let keychainMasterKeyAccount = "suoxia.masterKey.v1"
+    private let keychainBioMasterKeyAccount = "suoxia.masterKey.bio.v1"
+
+    private func sanitizeReleaseUrl(_ raw: String) -> String {
+        let fallback = "https://github.com/NovanJex/SecureVault-Mobile/releases"
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.hasPrefix("https://github.com/NovanJex/SecureVault-Mobile/") ? trimmed : fallback
+    }
 
     init() {
-        let docs = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+        var docs = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? FileManager.default.temporaryDirectory
         try? FileManager.default.createDirectory(at: docs, withIntermediateDirectories: true)
+        var dirValues = URLResourceValues()
+        dirValues.isExcludedFromBackup = true
+        try? docs.setResourceValues(dirValues)
         self.dataDir = docs.path
         loadInitialState()
     }
@@ -298,7 +308,7 @@ final class VaultStore: ObservableObject {
         let cachedUrl = ((meta["latestReleaseUrl"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         if !cachedVer.isEmpty && isRemoteVersionNewer(cachedVer, currentAppVersion()) {
             latestReleaseVersion = cachedVer
-            latestReleaseUrl = cachedUrl.isEmpty ? "https://github.com/NovanJex/SecureVault-Mobile/releases" : cachedUrl
+            latestReleaseUrl = sanitizeReleaseUrl(cachedUrl)
         } else {
             latestReleaseVersion = ""
             latestReleaseUrl = ""
@@ -322,15 +332,15 @@ final class VaultStore: ObservableObject {
         let keychainKey = KeychainAndBiometrics.loadKeychainValue(account: keychainMasterKeyAccount) ?? ""
         let availableKey = !keychainKey.isEmpty ? keychainKey : legacyCachedKey
 
-        if upgradedLegacyGesture {
+        if upgradedLegacyGesture || !legacyCachedKey.isEmpty {
+            if keychainKey.isEmpty && !legacyCachedKey.isEmpty {
+                KeychainAndBiometrics.saveKeychainValue(legacyCachedKey, account: keychainMasterKeyAccount)
+            }
             saveMeta()
         }
 
         if !requireUnlock && !availableKey.isEmpty {
             masterKeyB64 = availableKey
-            if keychainKey.isEmpty && !legacyCachedKey.isEmpty {
-                KeychainAndBiometrics.saveKeychainValue(legacyCachedKey, account: keychainMasterKeyAccount)
-            }
             if decryptLocalVault() {
                 screen = .home
                 Task { await self.syncWebDavOnActive() }
@@ -384,9 +394,23 @@ final class VaultStore: ObservableObject {
             meta["syncSnapshot"] = sDict
         }
 
-        // Keep master key in Keychain when unlocked so Face ID / Gesture / direct open can decrypt
-        if !masterKeyB64.isEmpty {
-            KeychainAndBiometrics.saveKeychainValue(masterKeyB64, account: keychainMasterKeyAccount)
+        let needsQuickUnlockKey = !requireUnlock || gestureOn || bioFaceOn || bioFingerOn
+        let useBioBoundOnly = requireUnlock && !gestureOn && (bioFaceOn || bioFingerOn)
+        if !needsQuickUnlockKey {
+            KeychainAndBiometrics.deleteKeychainValue(account: keychainMasterKeyAccount)
+            KeychainAndBiometrics.deleteKeychainValue(account: keychainBioMasterKeyAccount)
+        } else if !masterKeyB64.isEmpty {
+            if useBioBoundOnly {
+                if KeychainAndBiometrics.saveBiometricKeychainValue(masterKeyB64, account: keychainBioMasterKeyAccount) {
+                    KeychainAndBiometrics.deleteKeychainValue(account: keychainMasterKeyAccount)
+                } else {
+                    KeychainAndBiometrics.saveKeychainValue(masterKeyB64, account: keychainMasterKeyAccount)
+                    KeychainAndBiometrics.deleteKeychainValue(account: keychainBioMasterKeyAccount)
+                }
+            } else {
+                KeychainAndBiometrics.saveKeychainValue(masterKeyB64, account: keychainMasterKeyAccount)
+                KeychainAndBiometrics.deleteKeychainValue(account: keychainBioMasterKeyAccount)
+            }
         }
 
         do {
@@ -417,7 +441,7 @@ final class VaultStore: ObservableObject {
     }
 
     func checkForegroundIdleLock() {
-        guard screen == .home, requireUnlock, openSheetCount == 0 else { return }
+        guard screen == .home, requireUnlock else { return }
         let limit = autoLock.seconds
         guard limit > 0 else { return }
         if Date().timeIntervalSince(lastActivityDate) >= limit {
@@ -455,6 +479,7 @@ final class VaultStore: ObservableObject {
 
     func lockNow(showMessage: Bool = true, customMessage: String? = nil, suppressAutoBio: Bool = true) {
         suppressNextAutoBio = suppressAutoBio
+        openSheetCount = 0
         isDetailPresented = false
         showWebdavConflictSheet = false
         pendingMergeConflicts = []
@@ -612,7 +637,7 @@ final class VaultStore: ObservableObject {
         guard !gesturePattern.isEmpty else { return false }
         if gesturePattern.hasPrefix("gh2:") {
             let candidate = hashGestureStrong(input)
-            return candidate == gesturePattern
+            return KeychainAndBiometrics.constantTimeEqual(candidate, gesturePattern)
         }
         let matched = KeychainAndBiometrics.verifyGesturePattern(input, stored: gesturePattern)
         if matched {
@@ -648,6 +673,35 @@ final class VaultStore: ObservableObject {
     ) {
         guard !bioAuthenticating else { return }
         bioAuthenticating = true
+        if KeychainAndBiometrics.hasKeychainItem(account: keychainBioMasterKeyAccount) {
+            KeychainAndBiometrics.loadBiometricKeychainValue(
+                account: keychainBioMasterKeyAccount,
+                reason: t("验证身份以解锁锁匣")
+            ) { [weak self] result in
+                guard let self else { return }
+                Task { @MainActor in
+                    self.bioAuthenticating = false
+                    switch result {
+                    case .success(let key):
+                        self.masterKeyB64 = key
+                        self.resetGestureFailCount()
+                        if !self.unlockUsingStoredKey() {
+                            onKeyUnavailable?()
+                        }
+                    case .failure(.cancelled):
+                        break
+                    case .failure(.fallback):
+                        onFallback?()
+                    case .failure(.lockedOut), .failure(.unavailable):
+                        self.showToast(t("生物识别密钥已变更或暂不可用，请使用主密码解锁"), warn: true)
+                        onFallback?()
+                    case .failure(.failed), .failure(.success):
+                        self.showToast(t("验证未通过，可重试或切换其他方式"), warn: true)
+                    }
+                }
+            }
+            return
+        }
         KeychainAndBiometrics.authenticateDetailed(reason: t("验证身份以解锁锁匣")) { [weak self] outcome in
             guard let self else { return }
             Task { @MainActor in
@@ -1269,7 +1323,19 @@ final class VaultStore: ObservableObject {
 
     private func isValidWebDavUrl(_ url: String) -> Bool {
         let u = url.trimmingCharacters(in: .whitespacesAndNewlines)
-        return u.hasPrefix("https://") || u.hasPrefix("http://localhost") || u.hasPrefix("http://127.0.0.1")
+        guard !u.isEmpty, let comps = URLComponents(string: u),
+              comps.user == nil, comps.password == nil,
+              let scheme = comps.scheme?.lowercased(),
+              let host = comps.host?.lowercased(), !host.isEmpty else {
+            return false
+        }
+        if scheme == "https" {
+            return true
+        }
+        if scheme == "http" {
+            return host == "localhost" || host == "127.0.0.1" || host == "::1" || host == "[::1]"
+        }
+        return false
     }
 
     private func decryptSavedWebDavPassword() -> String? {
