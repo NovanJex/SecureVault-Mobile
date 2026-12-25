@@ -74,6 +74,7 @@ export default defineConfig({
   },
 
   head: [
+    ['meta', { name: 'google-site-verification', content: 'oPx82KEtfIKjN_Qig2tjmX1rewfpQSQECjsO_9ekY34' }],
     ['link', { rel: 'icon', type: 'image/svg+xml', href: `${BASE}logo.svg` }],
     ['meta', { name: 'theme-color', content: '#5b4cf0' }],
     ['meta', { property: 'og:type', content: 'website' }],
