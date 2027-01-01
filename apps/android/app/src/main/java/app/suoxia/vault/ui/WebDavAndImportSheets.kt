@@ -917,10 +917,13 @@ fun ImportFlowSheet(
                 val dupCount = dupFlags.count { it }
                 val newCount = data.items.size - dupCount
                 val existingTotpSecrets = remember(vm.standaloneTotps) {
-                    vm.standaloneTotps.map { it.secret.trim().uppercase(java.util.Locale.ROOT) }.toSet()
+                    vm.existingTotpDedupKeys()
                 }
                 val newTotpCount = remember(data, existingTotpSecrets) {
-                    data.standaloneTotps.count { it.secret.trim().uppercase(java.util.Locale.ROOT) !in existingTotpSecrets }
+                    data.standaloneTotps.count {
+                        val k = vm.totpDedupKey(it.secret)
+                        k.isNotEmpty() && k !in existingTotpSecrets
+                    }
                 }
                 val finalCount = if (strategy == ImportStrategy.SKIP_DUPLICATES) newCount else data.items.size
                 val isNoOpSkip = strategy == ImportStrategy.SKIP_DUPLICATES && newCount == 0 && newTotpCount == 0

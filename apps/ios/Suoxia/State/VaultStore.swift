@@ -187,10 +187,19 @@ final class VaultStore: ObservableObject {
     private var debounceUploadTask: Task<Void, Never>? = nil
     private var pendingRemoteDownload: WebDavDownload? = nil
     private var pendingWebdavPassForRemote: String? = nil
+    private var pendingRemoteNeedsMerge: Bool = false
     private var pendingMergedJson: String = ""
-    private var pendingMergeRemoteStat: WebDavStat? = nil
+    private var sessionEpoch: Int = 0
+    private var lastKeychainSyncSig: String = ""
     private var lastBackgroundDate: Date? = nil
     private var toastToken: UUID = UUID()
+
+    enum GestureUnlockResult {
+        case unlocked
+        case wrongPattern
+        case keyUnavailable
+        case lockedOut
+    }
 
     private let keychainMasterKeyAccount = "suoxia.masterKey.v1"
     private let keychainBioMasterKeyAccount = "suoxia.masterKey.bio.v1"
@@ -394,22 +403,31 @@ final class VaultStore: ObservableObject {
             meta["syncSnapshot"] = sDict
         }
 
-        let needsQuickUnlockKey = !requireUnlock || gestureOn || bioFaceOn || bioFingerOn
-        let useBioBoundOnly = requireUnlock && !gestureOn && (bioFaceOn || bioFingerOn)
-        if !needsQuickUnlockKey {
-            KeychainAndBiometrics.deleteKeychainValue(account: keychainMasterKeyAccount)
-            KeychainAndBiometrics.deleteKeychainValue(account: keychainBioMasterKeyAccount)
-        } else if !masterKeyB64.isEmpty {
-            if useBioBoundOnly {
-                if KeychainAndBiometrics.saveBiometricKeychainValue(masterKeyB64, account: keychainBioMasterKeyAccount) {
-                    KeychainAndBiometrics.deleteKeychainValue(account: keychainMasterKeyAccount)
+        let needsPlainKey = !requireUnlock || gestureOn
+        let needsBioKey = requireUnlock && (bioFaceOn || bioFingerOn)
+        let kcSig = "\(needsPlainKey)|\(needsBioKey)|\(masterKeyB64)"
+        if kcSig != lastKeychainSyncSig {
+            if !needsPlainKey && !needsBioKey {
+                KeychainAndBiometrics.deleteKeychainValue(account: keychainMasterKeyAccount)
+                KeychainAndBiometrics.deleteKeychainValue(account: keychainBioMasterKeyAccount)
+                lastKeychainSyncSig = kcSig
+            } else if !masterKeyB64.isEmpty {
+                var bioSaved = false
+                if needsBioKey {
+                    bioSaved = KeychainAndBiometrics.saveBiometricKeychainValue(masterKeyB64, account: keychainBioMasterKeyAccount)
                 } else {
-                    KeychainAndBiometrics.saveKeychainValue(masterKeyB64, account: keychainMasterKeyAccount)
                     KeychainAndBiometrics.deleteKeychainValue(account: keychainBioMasterKeyAccount)
                 }
-            } else {
-                KeychainAndBiometrics.saveKeychainValue(masterKeyB64, account: keychainMasterKeyAccount)
-                KeychainAndBiometrics.deleteKeychainValue(account: keychainBioMasterKeyAccount)
+                if needsPlainKey || (needsBioKey && !bioSaved) {
+                    if KeychainAndBiometrics.saveKeychainValue(masterKeyB64, account: keychainMasterKeyAccount) {
+                        lastKeychainSyncSig = kcSig
+                    }
+                } else {
+                    KeychainAndBiometrics.deleteKeychainValue(account: keychainMasterKeyAccount)
+                    if bioSaved {
+                        lastKeychainSyncSig = kcSig
+                    }
+                }
             }
         }
 
@@ -428,16 +446,10 @@ final class VaultStore: ObservableObject {
     // MARK: - Scene Phase & Auto-Lock
 
     private var lastActivityDate = Date()
-    private var openSheetCount: Int = 0
     var suppressNextAutoBio: Bool = false
 
     func recordUserActivity() {
         lastActivityDate = Date()
-    }
-
-    func updateSheetVisibility(opened: Bool) {
-        openSheetCount = max(0, openSheetCount + (opened ? 1 : -1))
-        recordUserActivity()
     }
 
     func checkForegroundIdleLock() {
@@ -478,16 +490,16 @@ final class VaultStore: ObservableObject {
     }
 
     func lockNow(showMessage: Bool = true, customMessage: String? = nil, suppressAutoBio: Bool = true) {
+        sessionEpoch += 1
         suppressNextAutoBio = suppressAutoBio
-        openSheetCount = 0
         isDetailPresented = false
         showWebdavConflictSheet = false
         pendingMergeConflicts = []
         pendingMergedJson = ""
-        pendingMergeRemoteStat = nil
         showRemotePasswordPrompt = false
         pendingRemoteDownload = nil
         pendingWebdavPassForRemote = nil
+        pendingRemoteNeedsMerge = false
         debounceUploadTask?.cancel()
         masterKeyB64 = ""
         items = []
@@ -611,11 +623,18 @@ final class VaultStore: ObservableObject {
         return true
     }
 
-    private func hashGestureStrong(_ rawPattern: String) -> String {
-        if !saltB64.isEmpty,
-           let derived = try? SecureVaultCore.deriveMasterKey(password: "sv_gesture:\(rawPattern)", saltB64: saltB64, kdf: "pbkdf2"),
+    nonisolated private static func hashGestureStrongOffMain(_ rawPattern: String, explicitSaltB64: String? = nil) -> String {
+        let salt: String
+        if let explicit = explicitSaltB64, !explicit.isEmpty {
+            salt = explicit
+        } else if let generated = try? SecureVaultCore.generateSalt(), !generated.isEmpty {
+            salt = generated
+        } else {
+            return KeychainAndBiometrics.hashGesturePattern(rawPattern)
+        }
+        if let derived = try? SecureVaultCore.deriveMasterKey(password: "sv_gesture:\(rawPattern)", saltB64: salt, kdf: "pbkdf2"),
            !derived.isEmpty {
-            return "gh2:\(derived)"
+            return "gh3:\(salt):\(derived)"
         }
         return KeychainAndBiometrics.hashGesturePattern(rawPattern)
     }
@@ -633,38 +652,57 @@ final class VaultStore: ObservableObject {
         }
     }
 
-    func verifyGesturePattern(_ input: String) -> Bool {
-        guard !gesturePattern.isEmpty else { return false }
-        if gesturePattern.hasPrefix("gh2:") {
-            let candidate = hashGestureStrong(input)
-            return KeychainAndBiometrics.constantTimeEqual(candidate, gesturePattern)
-        }
-        let matched = KeychainAndBiometrics.verifyGesturePattern(input, stored: gesturePattern)
-        if matched {
-            gesturePattern = hashGestureStrong(input)
+    func verifyGesturePatternAsync(_ input: String) async -> Bool {
+        let stored = gesturePattern
+        let vaultSalt = saltB64
+        guard !stored.isEmpty else { return false }
+
+        let result = await Task.detached(priority: .userInitiated) { () -> (matched: Bool, migrated: String?) in
+            if stored.hasPrefix("gh3:") {
+                let rest = String(stored.dropFirst(4))
+                guard let sep = rest.firstIndex(of: ":") else { return (false, nil) }
+                let gSalt = String(rest[..<sep])
+                guard !gSalt.isEmpty else { return (false, nil) }
+                let candidate = Self.hashGestureStrongOffMain(input, explicitSaltB64: gSalt)
+                return (KeychainAndBiometrics.constantTimeEqual(candidate, stored), nil)
+            }
+            if stored.hasPrefix("gh2:") {
+                guard !vaultSalt.isEmpty,
+                      let derived = try? SecureVaultCore.deriveMasterKey(password: "sv_gesture:\(input)", saltB64: vaultSalt, kdf: "pbkdf2"),
+                      !derived.isEmpty else { return (false, nil) }
+                let matched = KeychainAndBiometrics.constantTimeEqual("gh2:\(derived)", stored)
+                return (matched, matched ? Self.hashGestureStrongOffMain(input) : nil)
+            }
+            let matched = KeychainAndBiometrics.verifyGesturePattern(input, stored: stored)
+            return (matched, matched ? Self.hashGestureStrongOffMain(input) : nil)
+        }.value
+
+        if result.matched, let upgraded = result.migrated {
+            gesturePattern = upgraded
             saveMeta()
         }
-        return matched
+        return result.matched
     }
 
     func setGesturePattern(_ rawPattern: String) {
-        gesturePattern = hashGestureStrong(rawPattern)
+        gesturePattern = Self.hashGestureStrongOffMain(rawPattern)
         gestureOn = true
         gestureFailCount = 0
         saveMeta()
     }
 
-    func unlockWithGesture(_ pattern: String) -> Bool {
+    func unlockWithGestureAsync(_ pattern: String) async -> GestureUnlockResult {
         guard !isGestureLockedOut else {
             showToast(t("手势连续错误过多，请使用主密码解锁"), warn: true)
-            return false
+            return .lockedOut
         }
-        guard verifyGesturePattern(pattern) else {
+        let matched = await verifyGesturePatternAsync(pattern)
+        guard matched else {
             showToast(t("手势图案错误，请重试"), warn: true)
-            return false
+            return .wrongPattern
         }
         resetGestureFailCount()
-        return unlockUsingStoredKey()
+        return unlockUsingStoredKey() ? .unlocked : .keyUnavailable
     }
 
     func unlockWithBiometrics(
@@ -808,6 +846,10 @@ final class VaultStore: ObservableObject {
             saltB64 = derived.salt
             masterKeyB64 = derived.key
             kdfType = "argon2id"
+            if gesturePattern.hasPrefix("gh2:") {
+                gesturePattern = ""
+                gestureOn = false
+            }
 
             // Re-encrypt saved WebDAV password under new master key
             if let wdPass = savedWdPass, !webdavUrl.isEmpty, !webdavUser.isEmpty {
@@ -815,6 +857,9 @@ final class VaultStore: ObservableObject {
                     try? SecureVaultCore.saveWebdavConfig(dataDir: dataDir, url: webdavUrl, username: webdavUser, passwordEnc: newPassEnc)
                 }
             }
+
+            // Master key rotated: invalidate old 3-way merge baseline encrypted under old key
+            try? SecureVaultCore.clearVaultBaseFile(dataDir: dataDir)
 
             persistVault(markDirty: true)
             saveMeta()
@@ -1115,10 +1160,12 @@ final class VaultStore: ObservableObject {
     }
 
     func deleteFolder(_ name: String) {
+        let now = VaultHelpers.currentUpdatedAtString()
         let affectedCount = activeItems.filter { $0.folder == name }.count
         for i in items.indices {
             if items[i].folder == name {
                 items[i].folder = VaultHelpers.defaultFolderKey
+                items[i].updatedAt = now
             }
         }
         folders.removeAll { $0.name == name }
@@ -1504,7 +1551,6 @@ final class VaultStore: ObservableObject {
         localDirty = false
         pendingMergeConflicts = []
         pendingMergedJson = ""
-        pendingMergeRemoteStat = nil
         showWebdavConflictSheet = false
         saveMeta()
         showToast(t("已断开 WebDAV 同步"))
@@ -1539,11 +1585,16 @@ final class VaultStore: ObservableObject {
         let url = webdavUrl
         let user = webdavUser
         let dir = dataDir
+        let epoch = sessionEpoch
 
         webdavSyncing = true
         let statRes = await Task.detached(priority: .utility) {
             Result { try SecureVaultCore.webdavStat(url: url, username: user, password: pass) }
         }.value
+        guard epoch == sessionEpoch, screen == .home, !masterKeyB64.isEmpty else {
+            webdavSyncing = false
+            return
+        }
 
         switch statRes {
         case .success(let stat):
@@ -1555,6 +1606,7 @@ final class VaultStore: ObservableObject {
                 Result { try SecureVaultCore.webdavUpload(dataDir: dir, url: url, username: user, password: pass) }
             }.value
             webdavSyncing = false
+            guard epoch == sessionEpoch, screen == .home, !masterKeyB64.isEmpty else { return }
             switch upRes {
             case .success(let newStat):
                 saveCurrentVaultAsBase()
@@ -1581,11 +1633,16 @@ final class VaultStore: ObservableObject {
         let url = webdavUrl
         let user = webdavUser
         let dir = dataDir
+        let epoch = sessionEpoch
 
         webdavSyncing = true
         let statRes = await Task.detached(priority: .userInitiated) {
             Result { try SecureVaultCore.webdavStat(url: url, username: user, password: pass) }
         }.value
+        guard epoch == sessionEpoch, screen == .home, !masterKeyB64.isEmpty else {
+            webdavSyncing = false
+            return
+        }
 
         switch statRes {
         case .failure(let err):
@@ -1601,6 +1658,7 @@ final class VaultStore: ObservableObject {
                     Result { try SecureVaultCore.webdavUpload(dataDir: dir, url: url, username: user, password: pass) }
                 }.value
                 webdavSyncing = false
+                guard epoch == sessionEpoch, screen == .home, !masterKeyB64.isEmpty else { return }
                 switch upRes {
                 case .success(let newStat):
                     saveCurrentVaultAsBase()
@@ -1619,6 +1677,7 @@ final class VaultStore: ObservableObject {
                     Result { try SecureVaultCore.webdavDownload(url: url, username: user, password: pass) }
                 }.value
                 webdavSyncing = false
+                guard epoch == sessionEpoch, screen == .home, !masterKeyB64.isEmpty else { return }
                 switch dlRes {
                 case .success(let dl):
                     applyDownloadedVault(dl, webdavPass: pass, showToastOnSuccess: manual)
@@ -1632,6 +1691,7 @@ final class VaultStore: ObservableObject {
                     Result { try SecureVaultCore.webdavUpload(dataDir: dir, url: url, username: user, password: pass) }
                 }.value
                 webdavSyncing = false
+                guard epoch == sessionEpoch, screen == .home, !masterKeyB64.isEmpty else { return }
                 switch upRes {
                 case .success(let newStat):
                     saveCurrentVaultAsBase()
@@ -1676,9 +1736,14 @@ final class VaultStore: ObservableObject {
     private func performSmartMergeWithRemote(url: String, user: String, pass: String, manual: Bool) async {
         let dir = dataDir
         let key = masterKeyB64
+        let epoch = sessionEpoch
         let dlRes = await Task.detached(priority: .userInitiated) {
             Result { try SecureVaultCore.webdavDownload(url: url, username: user, password: pass) }
         }.value
+        guard epoch == sessionEpoch, screen == .home, !masterKeyB64.isEmpty else {
+            webdavSyncing = false
+            return
+        }
 
         switch dlRes {
         case .failure(let err):
@@ -1695,6 +1760,7 @@ final class VaultStore: ObservableObject {
                 webdavSyncing = false
                 pendingRemoteDownload = dl
                 pendingWebdavPassForRemote = pass
+                pendingRemoteNeedsMerge = true
                 showRemotePasswordPrompt = true
                 return
             }
@@ -1723,6 +1789,10 @@ final class VaultStore: ObservableObject {
             let mergeRes = await Task.detached(priority: .userInitiated) {
                 Result { try SecureVaultCore.mergeVaults(localJson: localJson, remoteJson: remoteJson, baseJson: baseJson) }
             }.value
+            guard epoch == sessionEpoch, screen == .home, !masterKeyB64.isEmpty else {
+                webdavSyncing = false
+                return
+            }
 
             switch mergeRes {
             case .failure(let err):
@@ -1741,6 +1811,7 @@ final class VaultStore: ObservableObject {
                         Result { try SecureVaultCore.webdavUpload(dataDir: dir, url: url, username: user, password: pass) }
                     }.value
                     webdavSyncing = false
+                    guard epoch == sessionEpoch, screen == .home, !masterKeyB64.isEmpty else { return }
                     switch upRes {
                     case .success(let newStat):
                         saveCurrentVaultAsBase()
@@ -1758,7 +1829,6 @@ final class VaultStore: ObservableObject {
                     webdavSyncing = false
                     pendingMergedJson = merged.mergedJson
                     pendingMergeConflicts = merged.conflicts
-                    pendingMergeRemoteStat = dl.stat
                     showWebdavConflictSheet = true
                 }
             }
@@ -1782,6 +1852,7 @@ final class VaultStore: ObservableObject {
         let url = webdavUrl
         let user = webdavUser
         let dir = dataDir
+        let epoch = sessionEpoch
 
         let applyRes = await Task.detached(priority: .userInitiated) {
             Result {
@@ -1792,6 +1863,10 @@ final class VaultStore: ObservableObject {
                 )
             }
         }.value
+        guard epoch == sessionEpoch, screen == .home, !masterKeyB64.isEmpty else {
+            webdavSyncing = false
+            return
+        }
 
         switch applyRes {
         case .failure(let err):
@@ -1807,9 +1882,9 @@ final class VaultStore: ObservableObject {
                 Result { try SecureVaultCore.webdavUpload(dataDir: dir, url: url, username: user, password: pass) }
             }.value
             webdavSyncing = false
+            guard epoch == sessionEpoch, screen == .home, !masterKeyB64.isEmpty else { return }
             pendingMergeConflicts = []
             pendingMergedJson = ""
-            pendingMergeRemoteStat = nil
             switch upRes {
             case .success(let newStat):
                 saveCurrentVaultAsBase()
@@ -1828,47 +1903,6 @@ final class VaultStore: ObservableObject {
         showWebdavConflictSheet = false
         pendingMergeConflicts = []
         pendingMergedJson = ""
-        pendingMergeRemoteStat = nil
-    }
-
-    func resolveConflictKeepLocal() async {
-        showWebdavConflictSheet = false
-        guard let pass = decryptSavedWebDavPassword() else { return }
-        let url = webdavUrl
-        let user = webdavUser
-        let dir = dataDir
-        webdavSyncing = true
-        let upRes = await Task.detached(priority: .userInitiated) {
-            Result { try SecureVaultCore.webdavUpload(dataDir: dir, url: url, username: user, password: pass) }
-        }.value
-        webdavSyncing = false
-        switch upRes {
-        case .success(let newStat):
-            saveCurrentVaultAsBase()
-            localDirty = false
-            updateSnapshot(newStat)
-            showToast(t("已用本机数据覆盖云端"))
-        case .failure(let err):
-            showToast(formatWebDavError(err, isDownload: false), warn: true)
-        }
-    }
-
-    func resolveConflictUseRemote() async {
-        showWebdavConflictSheet = false
-        guard let pass = decryptSavedWebDavPassword() else { return }
-        let url = webdavUrl
-        let user = webdavUser
-        webdavSyncing = true
-        let dlRes = await Task.detached(priority: .userInitiated) {
-            Result { try SecureVaultCore.webdavDownload(url: url, username: user, password: pass) }
-        }.value
-        webdavSyncing = false
-        switch dlRes {
-        case .success(let dl):
-            applyDownloadedVault(dl, webdavPass: pass, showToastOnSuccess: true)
-        case .failure(let err):
-            showToast(formatWebDavError(err, isDownload: true), warn: true)
-        }
     }
 
     private func applyDownloadedVault(_ dl: WebDavDownload, webdavPass: String, showToastOnSuccess: Bool) {
@@ -1889,6 +1923,7 @@ final class VaultStore: ObservableObject {
         } else {
             pendingRemoteDownload = dl
             pendingWebdavPassForRemote = webdavPass
+            pendingRemoteNeedsMerge = false
             showRemotePasswordPrompt = true
         }
     }
@@ -1908,15 +1943,100 @@ final class VaultStore: ObservableObject {
 
         isBusy = true
         let cipher = parsed.cipher
+        let needsMerge = pendingRemoteNeedsMerge
+        let localSnapshotJson = needsMerge ? buildPayloadJSONString() : nil
+        let oldKey = masterKeyB64
+        let oldSalt = saltB64
+        let dir = dataDir
+        let wdPass = pendingWebdavPassForRemote
+        let epoch = sessionEpoch
+
         let result = await Task.detached(priority: .userInitiated) {
             Self.deriveAndDecryptOffMain(password: password, salt: remoteSalt, cipher: cipher)
         }.value
         isBusy = false
 
+        guard epoch == sessionEpoch, screen == .home else { return false }
         guard let result else {
             showToast(t("主密码不正确"), warn: true)
             return false
         }
+
+        if gesturePattern.hasPrefix("gh2:") && remoteSalt != oldSalt {
+            gesturePattern = ""
+            gestureOn = false
+        }
+
+        if needsMerge, let localJson = localSnapshotJson {
+            var baseJson: String? = nil
+            if let baseRaw = try? SecureVaultCore.loadVaultBaseFile(dataDir: dir), !baseRaw.isEmpty {
+                let bp = Self.splitVaultFileContent(baseRaw)
+                if (bp.salt == nil || bp.salt == oldSalt),
+                   let decBase = try? SecureVaultCore.decryptVault(ciphertextB64: bp.cipher, keyB64: oldKey) {
+                    baseJson = decBase
+                }
+            }
+            let mergeRes = await Task.detached(priority: .userInitiated) {
+                Result { try SecureVaultCore.mergeVaults(localJson: localJson, remoteJson: result.plain, baseJson: baseJson) }
+            }.value
+            guard epoch == sessionEpoch, screen == .home else { return false }
+
+            saltB64 = remoteSalt
+            masterKeyB64 = result.key
+            kdfType = result.kdf
+            if let wdPass, !webdavUrl.isEmpty, !webdavUser.isEmpty,
+               let newPassEnc = try? SecureVaultCore.encryptVault(plaintext: wdPass, keyB64: masterKeyB64) {
+                try? SecureVaultCore.saveWebdavConfig(dataDir: dir, url: webdavUrl, username: webdavUser, passwordEnc: newPassEnc)
+            }
+            pendingRemoteDownload = nil
+            pendingWebdavPassForRemote = nil
+            pendingRemoteNeedsMerge = false
+            showRemotePasswordPrompt = false
+
+            switch mergeRes {
+            case .failure(let err):
+                showToast(err.localizedDescription, warn: true)
+                return false
+            case .success(let merged):
+                if merged.conflicts.isEmpty {
+                    applyDecryptedPayloadJSON(merged.mergedJson)
+                    guard persistVault(markDirty: false) else { return false }
+                    if let wdPass, !webdavUrl.isEmpty, !webdavUser.isEmpty {
+                        let url = webdavUrl
+                        let user = webdavUser
+                        webdavSyncing = true
+                        let upRes = await Task.detached(priority: .userInitiated) {
+                            Result { try SecureVaultCore.webdavUpload(dataDir: dir, url: url, username: user, password: wdPass) }
+                        }.value
+                        webdavSyncing = false
+                        guard epoch == sessionEpoch, screen == .home else { return true }
+                        switch upRes {
+                        case .success(let newStat):
+                            saveCurrentVaultAsBase()
+                            localDirty = false
+                            updateSnapshot(newStat)
+                            showToast(formatAutoMergeToast(merged.stats))
+                        case .failure(let err):
+                            localDirty = true
+                            saveMeta()
+                            showToast(formatWebDavError(err, isDownload: false), warn: true)
+                        }
+                    } else {
+                        saveCurrentVaultAsBase()
+                        localDirty = false
+                        updateSnapshot(dl.stat)
+                        showToast(formatAutoMergeToast(merged.stats))
+                    }
+                } else {
+                    pendingMergedJson = merged.mergedJson
+                    pendingMergeConflicts = merged.conflicts
+                    showWebdavConflictSheet = true
+                    saveMeta()
+                }
+                return true
+            }
+        }
+
         do {
             try SecureVaultCore.saveVaultFile(dataDir: dataDir, ciphertextB64: dl.content)
             try? SecureVaultCore.saveVaultBaseFile(dataDir: dataDir, ciphertextB64: dl.content)
@@ -1930,13 +2050,14 @@ final class VaultStore: ObservableObject {
         applyDecryptedPayloadJSON(result.plain)
 
         // Re-encrypt WebDAV password under adopted key
-        if let wdPass = pendingWebdavPassForRemote, !webdavUrl.isEmpty, !webdavUser.isEmpty,
+        if let wdPass, !webdavUrl.isEmpty, !webdavUser.isEmpty,
            let newPassEnc = try? SecureVaultCore.encryptVault(plaintext: wdPass, keyB64: masterKeyB64) {
             try? SecureVaultCore.saveWebdavConfig(dataDir: dataDir, url: webdavUrl, username: webdavUser, passwordEnc: newPassEnc)
         }
 
         pendingRemoteDownload = nil
         pendingWebdavPassForRemote = nil
+        pendingRemoteNeedsMerge = false
         showRemotePasswordPrompt = false
         localDirty = false
         updateSnapshot(dl.stat)
@@ -1947,6 +2068,7 @@ final class VaultStore: ObservableObject {
     func cancelRemotePasswordPrompt() {
         pendingRemoteDownload = nil
         pendingWebdavPassForRemote = nil
+        pendingRemoteNeedsMerge = false
         showRemotePasswordPrompt = false
     }
 
@@ -2059,7 +2181,7 @@ final class VaultStore: ObservableObject {
 
     func buildKdbxExport(password: String) async throws -> Data {
         guard !isBusy else { throw RustCoreError.message("Busy") }
-        guard !activeItems.isEmpty || !standaloneTotps.isEmpty else {
+        guard !activeItems.isEmpty else {
             throw RustCoreError.message(t("当前保险箱暂无可导出的凭证"))
         }
         isBusy = true

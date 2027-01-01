@@ -2,6 +2,26 @@
 
 All notable changes to **SecureVault Mobile** are documented in this file.
 
+## v1.1.1 - 2027-01-01
+
+> 🎉 **Happy New Year 2027!** Thank you to everyone who trusts and uses **SecureVault**. Wishing you a peaceful, healthy, and joyful year ahead—may SecureVault continue quietly safeguarding every secret and credential you care about.
+
+### 🔒 Security Hardening
+- **KDBX4 Export KDF Fix**: Fixed the Argon2id memory unit bug in `.kdbx` export from 64 KiB to the full **64 MiB**, with atomic `0o600` writes
+- **Independent-Salt Pattern Hash (`gh3:`)**: Upgraded iOS and Android gesture hashes to independent random-salt `gh3:` (matching HarmonyOS, with seamless migration from `gh2:`) so changing the master password or adopting a remote-salt vault no longer breaks pattern unlock
+- **Hardware-Bound Biometrics with Pattern Enabled**: Fixed iOS and Android downgrading hardware biometric key binding when both Biometrics and Pattern Lock are enabled
+- **Memory & Clipboard Hardening**: Zeroized Rust FFI return buffers before freeing; switched export file writes to atomic `0o600`; fixed Android 10+ background 60s sensitive clipboard auto-clear being silently skipped
+
+### 🐛 Sync & Cross-Platform Fixes
+- **WebDAV Remote-Salt Merge & Baseline Consistency**: Fixed all three platforms silently overwriting unsynced local edits when syncing a remote vault with a rotated master password/salt (now runs smart merge after decrypting); cleared stale `vault.base.enc` after master password change across all three platforms; refreshed `updatedAt` on items moved by folder deletion across all three platforms; restored pruned folders when resolving merge conflicts; fell back to `PUT` `ETag`/`Last-Modified` headers when post-upload `HEAD` fails; fixed Nextcloud email-username directory URL normalization
+- **KDBX Export 2FA Fix**: Fixed double-wrapping of Steam (`steam://`) and non-default (`SHA256` / 8-digit / 60s) `otpauth://` secrets during KDBX export
+- **iOS**: Fixed launch crash on non-Chinese locales caused by duplicate keys in `AppI18n` and added missing English translations; added `sessionEpoch` guards to prevent in-flight WebDAV syncs from repopulating items after lock; prevented immediate auto-lock from triggering Face ID in the background; paused hidden floating-tab TOTP timers and serialized QR camera session start/stop
+- **Android**: Fixed `changeMasterPassword` write ordering and background-thread state mutations; added `isBusy` guards for remote-salt and import decryption; removed biometric unlock delay race; offloaded gallery QR decoding off the main thread and completed missing English translations
+- **HarmonyOS**: Fixed biometric HUKS unwrap availability checks, Face → Fingerprint fallback, and `BUSY` retries; prevented immediate auto-lock from aborting QR scan and system file pickers; added HUKS `abortSession` cleanup, tombstones for 30-day trash auto-purge, per-second TOTP caching on Detail view, and missing English translations
+- **Performance & CI**: Switched pattern unlock across all three platforms to single off-main async PBKDF2 verification; added Rust Core CI on `main`/PRs and enforced `--locked` builds plus version/changelog checks in the release workflow
+
+---
+
 ## v1.1.0 - 2026-12-25
 
 ### 🆕 New Features

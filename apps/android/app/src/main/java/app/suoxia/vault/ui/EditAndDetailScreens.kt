@@ -1368,7 +1368,7 @@ fun QuickGenSheet(
     onDismiss: () -> Unit,
     onUse: (String) -> Unit
 ) {
-    var pwd by remember { mutableStateOf(RustCore.generatePassword(18, true, true, true, true, true)) }
+    var pwd by remember { mutableStateOf(runCatching { RustCore.generatePassword(18, true, true, true, true, true) }.getOrDefault("")) }
 
     SvActionSheet(p = p, onDismiss = onDismiss) {
         Row(
@@ -1383,7 +1383,7 @@ fun QuickGenSheet(
                 fontWeight = FontWeight.SemiBold,
                 color = p.brand,
                 modifier = Modifier.clickable {
-                    pwd = RustCore.generatePassword(18, true, true, true, true, true)
+                    pwd = runCatching { RustCore.generatePassword(18, true, true, true, true, true) }.getOrDefault("")
                 }
             )
         }

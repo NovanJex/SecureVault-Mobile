@@ -683,16 +683,18 @@ fun VerifyPasswordSheet(
                 GesturePad(
                     accentColor = p.brand,
                     onPatternComplete = { pat ->
-                        if (vm.verifyGesturePattern(pat)) {
-                            vm.resetGestureFailCount()
-                            onVerified()
-                        } else {
-                            val lockedOut = vm.recordGestureFailure()
-                            if (lockedOut) {
-                                useGesture = false
-                                vm.showToast(t("手势错误次数过多，请改用主密码验证"), true)
+                        vm.verifyGesturePatternAsync(pat) { matched ->
+                            if (matched) {
+                                vm.resetGestureFailCount()
+                                onVerified()
                             } else {
-                                vm.showToast(t("手势图案错误，请重试"), true)
+                                val lockedOut = vm.recordGestureFailure()
+                                if (lockedOut) {
+                                    useGesture = false
+                                    vm.showToast(t("手势错误次数过多，请改用主密码验证"), true)
+                                } else {
+                                    vm.showToast(t("手势图案错误，请重试"), true)
+                                }
                             }
                         }
                     }

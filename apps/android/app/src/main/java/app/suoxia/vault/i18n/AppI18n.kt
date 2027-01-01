@@ -675,7 +675,6 @@ object AppI18n {
         "添加 2FA 验证器" to "Add 2FA Authenticator",
         "扫码添加" to "Scan QR Code",
         "支持单条二维码与 Google 批量迁移码" to "Supports single QR and Google Authenticator migration QR",
-        "手动输入密钥" to "Enter Key Manually",
         "从文件批量导入" to "Batch Import from File",
         "Aegis / 2FAS / Ente Auth (.json / .2fas / .txt)" to "Aegis / 2FAS / Ente Auth (.json / .2fas / .txt)",
         "批量导入 2FA 令牌" to "Batch Import 2FA Tokens",
@@ -688,7 +687,6 @@ object AppI18n {
         "将新增导入" to "New to Import",
         "重复已跳过" to "Duplicates Skipped",
         "已存在" to "Exists",
-        "新增" to "New",
         "确认导入 %d 个令牌" to "Import %d Tokens",
         "所有令牌均已存在" to "All Tokens Already Exist",
         "所有令牌均已存在，无需重复导入" to "All tokens already exist, nothing to import",
@@ -702,7 +700,17 @@ object AppI18n {
         "已附加密钥文件" to "Keyfile attached",
         "清除" to "Clear",
         "无法读取所选密钥文件" to "Unable to read selected keyfile",
-        "无法读取所选文件" to "Unable to read selected file"
+        "无法读取所选文件" to "Unable to read selected file",
+        "生物识别密钥已失效，请使用主密码解锁" to "Biometric key invalidated. Please unlock with master password",
+        "生物识别密钥已变更，请使用主密码重新解锁" to "Biometric key changed. Please unlock again with master password",
+        "手势错误次数过多，请先用主密码解锁" to "Too many gesture attempts. Please unlock with master password first",
+        "手势错误次数过多，请使用主密码验证" to "Too many gesture attempts. Please verify with master password",
+        "手势错误次数过多，请改用主密码验证" to "Too many gesture attempts. Please verify with master password",
+        "KeePass 密钥文件超过 1 MB 限制" to "KeePass keyfile exceeds the 1 MB limit",
+        "导入文件超过 16 MB 限制" to "Import file exceeds the 16 MB limit",
+        "导入文件超过 64 MB 限制" to "Import file exceeds the 64 MB limit",
+        "两步验证" to "2FA",
+        "同步失败" to "Sync failed"
     )
 }
 

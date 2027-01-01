@@ -66,25 +66,29 @@ fun QrScannerScreen(
         contract = ActivityResultContracts.GetContent()
     ) { uri ->
         if (uri != null && !disposed.get()) {
-            runCatching { InputImage.fromFilePath(ctx, uri) }
-                .onSuccess { img ->
-                    scanner.process(img)
-                        .addOnSuccessListener { codes ->
-                            val hit = codes.firstOrNull()?.rawValue
-                            if (disposed.get() || handled.get()) return@addOnSuccessListener
-                            if (!hit.isNullOrBlank() && handled.compareAndSet(false, true)) {
-                                onScanned(hit)
-                            } else if (hit.isNullOrBlank()) {
+            executor.execute {
+                if (disposed.get()) return@execute
+                runCatching { InputImage.fromFilePath(ctx, uri) }
+                    .onSuccess { img ->
+                        if (disposed.get()) return@onSuccess
+                        scanner.process(img)
+                            .addOnSuccessListener { codes ->
+                                val hit = codes.firstOrNull()?.rawValue
+                                if (disposed.get() || handled.get()) return@addOnSuccessListener
+                                if (!hit.isNullOrBlank() && handled.compareAndSet(false, true)) {
+                                    onScanned(hit)
+                                } else if (hit.isNullOrBlank()) {
+                                    onToast(t("未在图片中识别到有效二维码"))
+                                }
+                            }
+                            .addOnFailureListener {
                                 onToast(t("未在图片中识别到有效二维码"))
                             }
-                        }
-                        .addOnFailureListener {
-                            onToast(t("未在图片中识别到有效二维码"))
-                        }
-                }
-                .onFailure {
-                    onToast(t("无法读取所选图片"))
-                }
+                    }
+                    .onFailure {
+                        onToast(t("无法读取所选图片"))
+                    }
+            }
         }
     }
 
@@ -95,8 +99,12 @@ fun QrScannerScreen(
             runCatching { cameraProviderRef.value?.unbindAll() }
             cameraRef.value = null
             cameraProviderRef.value = null
-            executor.shutdownNow()
-            runCatching { scanner.close() }
+            runCatching {
+                executor.execute { runCatching { scanner.close() } }
+            }.onFailure {
+                runCatching { scanner.close() }
+            }
+            executor.shutdown()
         }
     }
 

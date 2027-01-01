@@ -630,6 +630,11 @@ const EN_PAIRS: Array<[string, string]> = [
   ['已附加密钥文件', 'Keyfile attached'],
   ['清除', 'Clear'],
   ['无法读取所选密钥文件', 'Unable to read selected keyfile'],
+  ['生物识别密钥已变更或暂不可用，请使用主密码解锁', 'Biometric key changed or unavailable. Please unlock with master password'],
+  ['手势错误次数过多，请改用主密码验证', 'Too many gesture attempts. Please verify with master password'],
+  ['两步验证', '2FA'],
+  ['文件解析失败', 'Failed to parse file'],
+  ['生物识别密钥已失效，请使用主密码解锁', 'Biometric key invalidated. Please unlock with master password'],
 ];
 
 const EN_DICT: Map<string, string> = new Map<string, string>(EN_PAIRS);

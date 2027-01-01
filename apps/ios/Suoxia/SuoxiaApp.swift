@@ -142,10 +142,8 @@ struct RootContainerView: View {
         .onReceive(NotificationCenter.default.publisher(for: KeychainAndBiometrics.authStateChangedNotification)) { _ in
             updatePrivacyOverlay(phase: scenePhase)
         }
-        .onReceive(NotificationCenter.default.publisher(for: .svSheetVisibilityChanged)) { note in
-            if let opened = note.object as? Bool {
-                store.updateSheetVisibility(opened: opened)
-            }
+        .onReceive(NotificationCenter.default.publisher(for: .svSheetVisibilityChanged)) { _ in
+            store.recordUserActivity()
         }
         .onReceive(NotificationCenter.default.publisher(for: .svUserActivity)) { _ in
             store.recordUserActivity()
@@ -200,10 +198,10 @@ struct MainTabView: View {
                         .allowsHitTesting(store.activeTab == .vault)
                         .zIndex(store.activeTab == .vault ? 1 : 0)
 
-                    TotpListView(store: store)
-                        .opacity(store.activeTab == .totp ? 1 : 0)
-                        .allowsHitTesting(store.activeTab == .totp)
-                        .zIndex(store.activeTab == .totp ? 1 : 0)
+                    if store.activeTab == .totp {
+                        TotpListView(store: store)
+                            .zIndex(1)
+                    }
 
                     GeneratorView(store: store)
                         .opacity(store.activeTab == .generator ? 1 : 0)

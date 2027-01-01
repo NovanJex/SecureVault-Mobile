@@ -35,10 +35,12 @@ export default class EntryAbility extends UIAbility {
             vaultStore.setPrivacyOverlayVisible(true);
           }
         } else if (eventType === window.WindowStageEventType.HIDDEN) {
-          vaultStore.setPrivacyOverlayVisible(true);
-          vaultStore.handleBackgroundEnter();
-          if (this.backgroundAt === 0) {
-            this.backgroundAt = Date.now();
+          if (!SecurityService.isExternalActivityInProgress()) {
+            vaultStore.setPrivacyOverlayVisible(true);
+            vaultStore.handleBackgroundEnter();
+            if (this.backgroundAt === 0) {
+              this.backgroundAt = Date.now();
+            }
           }
         } else if (
           eventType === window.WindowStageEventType.RESUMED ||
@@ -70,6 +72,9 @@ export default class EntryAbility extends UIAbility {
   }
 
   onBackground(): void {
+    if (SecurityService.isExternalActivityInProgress()) {
+      return;
+    }
     vaultStore.setPrivacyOverlayVisible(true);
     vaultStore.handleBackgroundEnter();
     if (this.backgroundAt === 0) {

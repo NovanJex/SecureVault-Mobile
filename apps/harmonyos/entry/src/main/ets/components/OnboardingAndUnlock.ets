@@ -795,13 +795,10 @@ export struct UnlockView {
                 Column({ space: 0 }) {
                   GesturePad({
                     onPatternComplete: async (pat: string) => {
-                      const patternMatched = vaultStore.verifyGesturePattern(pat);
-                      const ok = await vaultStore.unlockWithGesture(pat);
-                      if (ok) {
+                      const res = await vaultStore.unlockWithGestureDetailed(pat);
+                      if (res === 'unlocked') {
                         // Unlocked and fail count cleared inside vaultStore
-                      } else if (patternMatched) {
-                        // Pattern matched but HUKS key unwrap failed: switch directly to master password
-                        vaultStore.resetGestureFailCount();
+                      } else if (res === 'key_unavailable' || res === 'locked_out') {
                         this.unlockMode = 'password';
                       } else if (vaultStore.recordGestureFailure()) {
                         this.unlockMode = 'password';

@@ -265,8 +265,12 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
 
     private var pendingRemoteContent: String? = null
     private var pendingRemoteStat: WebDavStat? = null
-    private var pendingConflictMode: Boolean = false
+    private var pendingRemoteNeedsMerge: Boolean = false
     private var pendingMergedJson: String = ""
+
+    enum class GestureUnlockResult {
+        UNLOCKED, WRONG_PATTERN, KEY_UNAVAILABLE, LOCKED_OUT
+    }
 
     init {
         sweepStagedTempFiles()
@@ -391,29 +395,24 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun saveMeta() {
-        val needsQuickUnlockKey = !requireUnlock || gestureOn || bioFaceOn || bioFingerOn
-        val useBioBoundOnly = requireUnlock && !gestureOn && (bioFaceOn || bioFingerOn) &&
+        val needsPlainKey = !requireUnlock || gestureOn
+        val needsBioKey = requireUnlock && (bioFaceOn || bioFingerOn) &&
             BiometricAndKeystoreManager.hasStrongBiometric(appCtx)
-        if (!needsQuickUnlockKey) {
+        if (!needsPlainKey && !needsBioKey) {
             wrappedKeyB64 = ""
             bioWrappedKeyB64 = ""
         } else if (masterKeyB64.isNotEmpty()) {
-            if (useBioBoundOnly) {
+            if (needsBioKey) {
                 val bioWrapped = BiometricAndKeystoreManager.wrapKeyForBiometric(appCtx, masterKeyB64)
-                if (bioWrapped.isNotEmpty()) {
-                    bioWrappedKeyB64 = bioWrapped
-                    wrappedKeyB64 = ""
-                } else {
-                    val wrapped = BiometricAndKeystoreManager.wrapKey(appCtx, masterKeyB64)
-                    if (wrapped.isNotEmpty()) wrappedKeyB64 = wrapped
-                    bioWrappedKeyB64 = ""
-                }
+                bioWrappedKeyB64 = bioWrapped
             } else {
-                val wrapped = BiometricAndKeystoreManager.wrapKey(appCtx, masterKeyB64)
-                if (wrapped.isNotEmpty()) {
-                    wrappedKeyB64 = wrapped
-                }
                 bioWrappedKeyB64 = ""
+            }
+            if (needsPlainKey || (needsBioKey && bioWrappedKeyB64.isEmpty()) || (!needsBioKey && (bioFaceOn || bioFingerOn))) {
+                val wrapped = BiometricAndKeystoreManager.wrapKey(appCtx, masterKeyB64)
+                if (wrapped.isNotEmpty()) wrappedKeyB64 = wrapped
+            } else {
+                wrappedKeyB64 = ""
             }
         }
         val obj = JSONObject().apply {
@@ -725,24 +724,23 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
             showToast(t("密钥解密失败，请使用主密码解锁"), true)
             return false
         }
-        viewModelScope.launch {
-            val remainMs = 260L - (System.currentTimeMillis() - startedAt)
-            if (remainMs > 0) delay(remainMs)
-            if (screen == AppScreen.UNLOCK) {
-                resetGestureFailCount()
-                screen = AppScreen.HOME
-                onUnlockedTriggerSync()
-            }
+        if (screen == AppScreen.UNLOCK) {
+            resetGestureFailCount()
+            screen = AppScreen.HOME
+            onUnlockedTriggerSync()
         }
         return true
     }
 
-    private fun hashGestureStrong(rawPattern: String): String {
-        if (saltB64.isNotEmpty()) {
+    private fun hashGestureStrong(rawPattern: String, explicitSaltB64: String = ""): String {
+        val gSalt = explicitSaltB64.ifEmpty {
+            runCatching { RustCore.generateSalt() }.getOrDefault("")
+        }
+        if (gSalt.isNotEmpty()) {
             val derived = runCatching {
-                RustCore.deriveMasterKey("sv_gesture:$rawPattern", saltB64, "pbkdf2")
+                RustCore.deriveMasterKey("sv_gesture:$rawPattern", gSalt, "pbkdf2")
             }.getOrNull()
-            if (!derived.isNullOrEmpty()) return "gh2:$derived"
+            if (!derived.isNullOrEmpty()) return "gh3:$gSalt:$derived"
         }
         return BiometricAndKeystoreManager.hashGesturePattern(rawPattern)
     }
@@ -760,20 +758,47 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun verifyGesturePattern(input: String): Boolean {
-        if (gesturePattern.isEmpty()) return false
-        if (gesturePattern.startsWith("gh2:")) {
+    private fun verifyGesturePatternOffMain(input: String, stored: String, vaultSalt: String): Pair<Boolean, String?> {
+        if (stored.isEmpty()) return false to null
+        if (stored.startsWith("gh3:")) {
+            val rest = stored.substring(4)
+            val sep = rest.indexOf(':')
+            if (sep <= 0) return false to null
+            val gSalt = rest.substring(0, sep)
+            val candidate = hashGestureStrong(input, gSalt)
             return MessageDigest.isEqual(
-                hashGestureStrong(input).toByteArray(Charsets.UTF_8),
-                gesturePattern.toByteArray(Charsets.UTF_8)
+                candidate.toByteArray(Charsets.UTF_8),
+                stored.toByteArray(Charsets.UTF_8)
+            ) to null
+        }
+        if (stored.startsWith("gh2:")) {
+            if (vaultSalt.isEmpty()) return false to null
+            val derived = runCatching {
+                RustCore.deriveMasterKey("sv_gesture:$input", vaultSalt, "pbkdf2")
+            }.getOrNull() ?: return false to null
+            val matched = MessageDigest.isEqual(
+                "gh2:$derived".toByteArray(Charsets.UTF_8),
+                stored.toByteArray(Charsets.UTF_8)
             )
+            return matched to (if (matched) hashGestureStrong(input) else null)
         }
-        val matched = BiometricAndKeystoreManager.verifyGesturePattern(input, gesturePattern)
-        if (matched) {
-            gesturePattern = hashGestureStrong(input)
-            saveMeta()
+        val matched = BiometricAndKeystoreManager.verifyGesturePattern(input, stored)
+        return matched to (if (matched) hashGestureStrong(input) else null)
+    }
+
+    fun verifyGesturePatternAsync(input: String, onResult: (Boolean) -> Unit) {
+        val stored = gesturePattern
+        val vaultSalt = saltB64
+        viewModelScope.launch {
+            val (matched, migrated) = withContext(Dispatchers.Default) {
+                verifyGesturePatternOffMain(input, stored, vaultSalt)
+            }
+            if (matched && migrated != null) {
+                gesturePattern = migrated
+                saveMeta()
+            }
+            onResult(matched)
         }
-        return matched
     }
 
     @JvmName("updateGesturePattern")
@@ -784,29 +809,43 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
         saveMeta()
     }
 
-    fun unlockWithGesture(pattern: String): Boolean {
+    fun unlockWithGestureAsync(pattern: String, onResult: (GestureUnlockResult) -> Unit) {
         if (isGestureLockedOut) {
             showToast(t("手势连续错误过多，请使用主密码解锁"), true)
-            return false
+            onResult(GestureUnlockResult.LOCKED_OUT)
+            return
         }
-        if (!verifyGesturePattern(pattern)) {
-            showToast(t("手势图案错误，请重试"), true)
-            return false
+        val stored = gesturePattern
+        val vaultSalt = saltB64
+        viewModelScope.launch {
+            val (matched, migrated) = withContext(Dispatchers.Default) {
+                verifyGesturePatternOffMain(pattern, stored, vaultSalt)
+            }
+            if (!matched) {
+                showToast(t("手势图案错误，请重试"), true)
+                onResult(GestureUnlockResult.WRONG_PATTERN)
+                return@launch
+            }
+            if (migrated != null) {
+                gesturePattern = migrated
+            }
+            if (!tryRecoverMasterKeyForColdStart() || masterKeyB64.isEmpty()) {
+                showToast(t("无法恢复密钥，请使用主密码解锁"), true)
+                onResult(GestureUnlockResult.KEY_UNAVAILABLE)
+                return@launch
+            }
+            val decrypted = runCatching { decryptLocalVault() }.isSuccess
+            if (!decrypted) {
+                masterKeyB64 = ""
+                showToast(t("密钥解密失败，请使用主密码解锁"), true)
+                onResult(GestureUnlockResult.KEY_UNAVAILABLE)
+                return@launch
+            }
+            resetGestureFailCount()
+            screen = AppScreen.HOME
+            onUnlockedTriggerSync()
+            onResult(GestureUnlockResult.UNLOCKED)
         }
-        if (!tryRecoverMasterKeyForColdStart() || masterKeyB64.isEmpty()) {
-            showToast(t("无法恢复密钥，请使用主密码解锁"), true)
-            return false
-        }
-        val decrypted = runCatching { decryptLocalVault() }.isSuccess
-        if (!decrypted) {
-            masterKeyB64 = ""
-            showToast(t("密钥解密失败，请使用主密码解锁"), true)
-            return false
-        }
-        resetGestureFailCount()
-        screen = AppScreen.HOME
-        onUnlockedTriggerSync()
-        return true
     }
 
     private fun verifyMasterPasswordSync(password: String): Boolean {
@@ -858,38 +897,48 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
         }
         isBusy = true
         val oldKeySnapshot = masterKeyB64
+        val payloadSnapshot = buildPayloadJsonString()
         viewModelScope.launch {
-            val result = withContext(Dispatchers.Default) {
-                if (!verifyMasterPasswordSync(oldPwd)) return@withContext null
-                val oldWdCfg = runCatching { RustCore.getWebdavConfig(dataDir) }.getOrNull()
-                val oldWdPass = if (oldWdCfg != null && oldWdCfg.passwordEnc.isNotEmpty() && oldKeySnapshot.isNotEmpty()) {
-                    runCatching { RustCore.decryptVault(oldWdCfg.passwordEnc, oldKeySnapshot) }.getOrNull()
-                } else null
+            var ok = false
+            try {
+                val res = withContext(Dispatchers.IO) {
+                    runCatching {
+                        if (!verifyMasterPasswordSync(oldPwd)) return@runCatching null
+                        val oldWdCfg = runCatching { RustCore.getWebdavConfig(dataDir) }.getOrNull()
+                        val oldWdPass = if (oldWdCfg != null && oldWdCfg.passwordEnc.isNotEmpty() && oldKeySnapshot.isNotEmpty()) {
+                            runCatching { RustCore.decryptVault(oldWdCfg.passwordEnc, oldKeySnapshot) }.getOrNull()
+                        } else null
 
-                val newSalt = RustCore.generateSalt()
-                val newKey = RustCore.deriveMasterKey(newPwd, newSalt, "argon2id")
+                        val newSalt = RustCore.generateSalt()
+                        val newKey = RustCore.deriveMasterKey(newPwd, newSalt, "argon2id")
+                        val newCipher = RustCore.encryptVault(payloadSnapshot, newKey)
+                        RustCore.saveVaultFile(dataDir, "$newSalt:$newCipher")
+                        // Master key rotated: invalidate old 3-way merge baseline encrypted under old key
+                        runCatching { RustCore.clearVaultBaseFile(dataDir) }
 
-                if (oldWdCfg != null && oldWdPass != null) {
-                    val newEnc = RustCore.encryptVault(oldWdPass, newKey)
-                    RustCore.saveWebdavConfig(dataDir, oldWdCfg.url, oldWdCfg.username, newEnc)
+                        if (oldWdCfg != null && oldWdPass != null) {
+                            val newEnc = RustCore.encryptVault(oldWdPass, newKey)
+                            RustCore.saveWebdavConfig(dataDir, oldWdCfg.url, oldWdCfg.username, newEnc)
+                        }
+                        newSalt to newKey
+                    }
                 }
-                newSalt to newKey
-            }
-            val ok = if (result != null) {
-                saltB64 = result.first
-                kdfType = "argon2id"
-                masterKeyB64 = result.second
-                val rewrapped = BiometricAndKeystoreManager.wrapKey(appCtx, masterKeyB64)
-                wrappedKeyB64 = rewrapped
-                withContext(Dispatchers.Default) {
-                    persistVaultInternal(markDirty = true)
+                val derived = res.getOrNull()
+                if (derived != null) {
+                    saltB64 = derived.first
+                    kdfType = "argon2id"
+                    masterKeyB64 = derived.second
+                    if (gesturePattern.startsWith("gh2:")) {
+                        gesturePattern = ""
+                        gestureOn = false
+                    }
+                    localDirty = true
+                    saveMeta()
+                    ok = true
                 }
-                saveMeta()
-                true
-            } else {
-                false
+            } finally {
+                isBusy = false
             }
-            isBusy = false
             if (ok) {
                 showToast(t("主密码已更新，下次解锁请使用新密码"))
                 scheduleDebouncedUpload()
@@ -1302,8 +1351,9 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
 
     fun deleteFolder(name: String) {
         if (normalizeFolderName(name) == DEFAULT_FOLDER) return
+        val now = nowUpdatedAt()
         val movedCount = items.count { it.deletedAt == null && normalizeFolderName(it.folder) == name }
-        items = items.map { if (normalizeFolderName(it.folder) == name) it.copy(folder = DEFAULT_FOLDER) else it }
+        items = items.map { if (normalizeFolderName(it.folder) == name) it.copy(folder = DEFAULT_FOLDER, updatedAt = now) else it }
         folderRecords.removeAll { it.name == name }
         folders = folderRecords.map { it.name }
         if (activeFolder == name) activeFolder = ALL_FOLDERS
@@ -1855,6 +1905,7 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
                 webdavSyncing = false
                 pendingRemoteContent = dl.content
                 pendingRemoteStat = dl.stat
+                pendingRemoteNeedsMerge = true
                 showRemoteSaltPwdDialog = true
                 return@launch
             }
@@ -1898,7 +1949,6 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
                     webdavSyncing = false
                     pendingMergedJson = merged.mergedJson
                     pendingMergeConflicts = merged.conflicts
-                    pendingConflictMode = true
                     showWebdavConflictSheet = true
                 }
             }
@@ -1934,7 +1984,6 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
                 webdavSyncing = false
                 pendingMergeConflicts = emptyList()
                 pendingMergedJson = ""
-                pendingConflictMode = false
                 upRes.onSuccess { newStat ->
                     saveCurrentVaultAsBase()
                     updateSnapshotAndSyncTime(newStat)
@@ -1952,43 +2001,6 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
         showWebdavConflictSheet = false
         pendingMergeConflicts = emptyList()
         pendingMergedJson = ""
-        pendingConflictMode = false
-    }
-
-    fun resolveConflictUseLocal() {
-        showWebdavConflictSheet = false
-        val creds = resolveWebDavCredentials() ?: return
-        webdavSyncing = true
-        viewModelScope.launch {
-            val res = withContext(Dispatchers.IO) {
-                runCatching { RustCore.webdavUpload(dataDir, creds.first, creds.second, creds.third) }
-            }
-            webdavSyncing = false
-            res.onSuccess { stat ->
-                saveCurrentVaultAsBase()
-                updateSnapshotAndSyncTime(stat)
-                showToast(t("已用本机数据覆盖云端"))
-            }.onFailure { err ->
-                showToast(formatWebDavError(err, false), true)
-            }
-        }
-    }
-
-    fun resolveConflictUseRemote() {
-        showWebdavConflictSheet = false
-        val creds = resolveWebDavCredentials() ?: return
-        webdavSyncing = true
-        viewModelScope.launch {
-            val res = withContext(Dispatchers.IO) {
-                runCatching { RustCore.webdavDownload(creds.first, creds.second, creds.third) }
-            }
-            webdavSyncing = false
-            res.onSuccess { dl ->
-                applyDownloadedVault(dl.content, dl.stat, manual = true, isConflictOverride = true)
-            }.onFailure { err ->
-                showToast(formatWebDavError(err, true), true)
-            }
-        }
     }
 
     private fun applyDownloadedVault(
@@ -2014,47 +2026,111 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
         }
         pendingRemoteContent = content
         pendingRemoteStat = stat
+        pendingRemoteNeedsMerge = false
         showRemoteSaltPwdDialog = true
     }
 
     fun submitRemoteSaltPassword(password: String) {
+        if (isBusy) return
         val content = pendingRemoteContent ?: return
         val stat = pendingRemoteStat ?: return
         if (password.isEmpty()) {
             showToast(t("输入主密码"), true)
             return
         }
+        isBusy = true
+        val needsMerge = pendingRemoteNeedsMerge
+        val localJson = if (needsMerge) buildPayloadJsonString() else ""
+        val oldKey = masterKeyB64
+        val oldSalt = saltB64
         viewModelScope.launch {
-            val res = withContext(Dispatchers.Default) {
-                runCatching {
-                    val (remoteSalt, cipher) = parseVaultFileContent(content)
-                    val (newKey, plain) = deriveAndDecryptWithFallback(password, remoteSalt, cipher)
-                    Triple(remoteSalt, newKey, plain)
+            try {
+                val res = withContext(Dispatchers.Default) {
+                    runCatching {
+                        val (remoteSalt, cipher) = parseVaultFileContent(content)
+                        val (newKey, plain) = deriveAndDecryptWithFallback(password, remoteSalt, cipher)
+                        Triple(remoteSalt, newKey, plain)
+                    }
                 }
-            }
-            res.onSuccess { (remoteSalt, newKey, plain) ->
-                val oldKey = masterKeyB64
-                val oldWdCfg = runCatching { RustCore.getWebdavConfig(dataDir) }.getOrNull()
-                val oldWdPass = if (oldWdCfg != null && oldWdCfg.passwordEnc.isNotEmpty() && oldKey.isNotEmpty()) {
-                    runCatching { RustCore.decryptVault(oldWdCfg.passwordEnc, oldKey) }.getOrNull()
-                } else null
+                res.onSuccess { (remoteSalt, newKey, plain) ->
+                    val oldWdCfg = runCatching { RustCore.getWebdavConfig(dataDir) }.getOrNull()
+                    val oldWdPass = if (oldWdCfg != null && oldWdCfg.passwordEnc.isNotEmpty() && oldKey.isNotEmpty()) {
+                        runCatching { RustCore.decryptVault(oldWdCfg.passwordEnc, oldKey) }.getOrNull()
+                    } else null
 
-                saltB64 = remoteSalt
-                masterKeyB64 = newKey
-                if (oldWdCfg != null && oldWdPass != null) {
-                    val newEnc = RustCore.encryptVault(oldWdPass, newKey)
-                    runCatching { RustCore.saveWebdavConfig(dataDir, oldWdCfg.url, oldWdCfg.username, newEnc) }
+                    if (gesturePattern.startsWith("gh2:") && remoteSalt != oldSalt) {
+                        gesturePattern = ""
+                        gestureOn = false
+                    }
+
+                    saltB64 = remoteSalt
+                    masterKeyB64 = newKey
+                    if (oldWdCfg != null && oldWdPass != null) {
+                        val newEnc = RustCore.encryptVault(oldWdPass, newKey)
+                        runCatching { RustCore.saveWebdavConfig(dataDir, oldWdCfg.url, oldWdCfg.username, newEnc) }
+                    }
+                    pendingRemoteContent = null
+                    pendingRemoteStat = null
+                    pendingRemoteNeedsMerge = false
+                    showRemoteSaltPwdDialog = false
+
+                    if (needsMerge && localJson.isNotEmpty()) {
+                        val mergeRes = withContext(Dispatchers.IO) {
+                            runCatching {
+                                val baseRaw = runCatching { RustCore.loadVaultBaseFile(dataDir) }.getOrDefault("")
+                                val baseJson = if (baseRaw.isNotBlank()) {
+                                    val (bSalt, bCipher) = parseVaultFileContent(baseRaw)
+                                    if (bSalt.isEmpty() || bSalt == oldSalt) {
+                                        runCatching { RustCore.decryptVault(bCipher, oldKey) }.getOrNull()
+                                    } else null
+                                } else null
+                                RustCore.mergeVaults(localJson, plain, baseJson)
+                            }
+                        }
+                        mergeRes.onSuccess { merged ->
+                            if (merged.conflicts.isEmpty()) {
+                                applyDecryptedPayload(merged.mergedJson)
+                                persistVaultInternal(markDirty = false)
+                                val creds = resolveWebDavCredentials()
+                                if (creds != null) {
+                                    val upRes = withContext(Dispatchers.IO) {
+                                        runCatching { RustCore.webdavUpload(dataDir, creds.first, creds.second, creds.third) }
+                                    }
+                                    upRes.onSuccess { newStat ->
+                                        saveCurrentVaultAsBase()
+                                        updateSnapshotAndSyncTime(newStat)
+                                        showToast(formatAutoMergeToast(merged.stats))
+                                    }.onFailure { err ->
+                                        localDirty = true
+                                        saveMeta()
+                                        showToast(formatWebDavError(err, false), true)
+                                    }
+                                } else {
+                                    saveCurrentVaultAsBase()
+                                    updateSnapshotAndSyncTime(stat)
+                                    showToast(formatAutoMergeToast(merged.stats))
+                                }
+                            } else {
+                                pendingMergedJson = merged.mergedJson
+                                pendingMergeConflicts = merged.conflicts
+                                showWebdavConflictSheet = true
+                                saveMeta()
+                            }
+                        }.onFailure { err ->
+                            showToast(err.message ?: t("同步失败"), true)
+                        }
+                    } else {
+                        applyDecryptedPayload(plain)
+                        RustCore.saveVaultFile(dataDir, content.trim())
+                        runCatching { RustCore.saveVaultBaseFile(dataDir, content.trim()) }
+                        updateSnapshotAndSyncTime(stat)
+                        showToast(t("已从云端更新"))
+                    }
+                }.onFailure {
+                    showToast(t("主密码不正确"), true)
                 }
-                applyDecryptedPayload(plain)
-                RustCore.saveVaultFile(dataDir, content.trim())
-                runCatching { RustCore.saveVaultBaseFile(dataDir, content.trim()) }
-                updateSnapshotAndSyncTime(stat)
-                pendingRemoteContent = null
-                pendingRemoteStat = null
-                showRemoteSaltPwdDialog = false
-                showToast(t("已从云端更新"))
-            }.onFailure {
-                showToast(t("主密码不正确"), true)
+            } finally {
+                isBusy = false
             }
         }
     }
@@ -2063,6 +2139,7 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
         showRemoteSaltPwdDialog = false
         pendingRemoteContent = null
         pendingRemoteStat = null
+        pendingRemoteNeedsMerge = false
     }
 
     fun restoreFromWebDavOnboarding(
@@ -2089,7 +2166,11 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
                     val dl = RustCore.webdavDownload(u, usr, pass)
                     val (remoteSalt, cipher) = parseVaultFileContent(dl.content)
                     if (remoteSalt.isEmpty()) throw IllegalStateException("ERR_SALT_MISSING")
-                    val (derivedKey, plain) = deriveAndDecryptWithFallback(masterPassword, remoteSalt, cipher)
+                    val (derivedKey, plain) = try {
+                        deriveAndDecryptWithFallback(masterPassword, remoteSalt, cipher)
+                    } catch (_: Exception) {
+                        throw IllegalStateException("ERR_MASTER_PWD_WRONG")
+                    }
                     val passEnc = RustCore.encryptVault(pass, derivedKey)
                     val normalized = normalizeWebDavUrlPreview(u)
                     RustCore.saveWebdavConfig(dataDir, normalized, usr, passEnc)
@@ -2115,7 +2196,11 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
                 showToast(t("已从云端更新"))
                 onSuccess()
             }.onFailure { err ->
-                showToast(formatWebDavError(err, isDownload = true), error = true)
+                if (err.message == "ERR_MASTER_PWD_WRONG") {
+                    showToast(t("主密码不正确"), error = true)
+                } else {
+                    showToast(formatWebDavError(err, isDownload = true), error = true)
+                }
             }
         }
     }
@@ -2126,10 +2211,15 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
 
     fun exportJsonToUri(uri: Uri, resolver: ContentResolver, fileName: String) {
         val activeItems = items.filter { it.deletedAt == null }
-        if (activeItems.isEmpty() && standaloneTotps.isEmpty()) {
+        val totpsSnapshot = standaloneTotps.toList()
+        if (activeItems.isEmpty() && totpsSnapshot.isEmpty()) {
             showToast(t("当前保险箱暂无可导出的凭证"), true)
             return
         }
+        val foldersJsonSnapshot = buildFoldersJsonArray()
+        val keySnapshot = masterKeyB64
+        val kdfSnapshot = kdfType
+        val saltSnapshot = saltB64
         viewModelScope.launch {
             val res = withContext(Dispatchers.IO) {
                 runCatching {
@@ -2139,12 +2229,12 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
                     val plainObj = JSONObject().apply {
                         put("version", "1.0.0")
                         put("exportedAt", isoFmt.format(Date()))
-                        put("folders", buildFoldersJsonArray())
+                        put("folders", foldersJsonSnapshot)
                         val iArr = JSONArray()
                         activeItems.forEach { iArr.put(serializeVaultItem(it)) }
                         put("vaultItems", iArr)
                         val tArr = JSONArray()
-                        standaloneTotps.forEach { tp ->
+                        totpsSnapshot.forEach { tp ->
                             tArr.put(JSONObject().apply {
                                 put("id", tp.id)
                                 put("issuer", tp.issuer)
@@ -2156,12 +2246,12 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
                     }
                     val plainStr = plainObj.toString()
                     val checksum = RustCore.computeSha256(plainStr)
-                    val encPayload = RustCore.encryptVault(plainStr, masterKeyB64)
+                    val encPayload = RustCore.encryptVault(plainStr, keySnapshot)
                     val backupObj = JSONObject().apply {
                         put("isEncrypted", true)
                         put("version", "1.0.0")
-                        put("kdf", kdfType)
-                        put("salt", saltB64)
+                        put("kdf", kdfSnapshot)
+                        put("salt", saltSnapshot)
                         put("checksum", checksum)
                         put("encryptedPayload", encPayload)
                         put("hint", "SecureVault Encrypted Backup")
@@ -2298,13 +2388,16 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
         keyfilePath: String? = null,
         onPreviewReady: (ImportPreviewData) -> Unit
     ) {
+        if (isBusy) return
         val isKdbx = sourceType == ImportSourceType.KDBX || fileName.lowercase(Locale.ROOT).endsWith(".kdbx")
         if (password.isEmpty() && !(isKdbx && !keyfilePath.isNullOrBlank())) {
             showToast(t("请输入备份文件解密密码"), true)
             return
         }
+        isBusy = true
         viewModelScope.launch {
-            val res = withContext(Dispatchers.Default) {
+            val res = try {
+                withContext(Dispatchers.Default) {
                 runCatching {
                     if (isKdbx) {
                         val jsonStr = RustCore.importKdbx(cachedPath, password, keyfilePath)
@@ -2430,6 +2523,8 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
                         )
                     }
                 }
+            } finally {
+                isBusy = false
             }
             res.onSuccess { preview ->
                 File(cachedPath).delete()

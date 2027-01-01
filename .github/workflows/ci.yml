@@ -1,0 +1,21 @@
+name: Rust Core CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  rust-core-test:
+    name: Rust Core Tests
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: core/rust
+      - run: cargo test --locked --manifest-path core/rust/Cargo.toml

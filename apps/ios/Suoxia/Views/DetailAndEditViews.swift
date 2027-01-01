@@ -181,7 +181,7 @@ struct CredentialDetailView: View {
                                                 Text("••••••••••••")
                                                     .font(.system(size: 14, design: .monospaced))
                                             }
-                                            Text(hist.changedAt)
+                                            Text(VaultHelpers.displayUpdatedAt(hist.changedAt))
                                                 .font(.system(size: 11))
                                                 .foregroundColor(.primary.opacity(0.5))
                                         }

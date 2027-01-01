@@ -123,6 +123,8 @@ final class QrScannerViewController: UIViewController {
     private var captureSession: AVCaptureSession?
     private var previewLayer: AVCaptureVideoPreviewLayer?
     private var fallbackStack: UIStackView?
+    private let sessionQueue = DispatchQueue(label: "app.suoxia.qr.session")
+    private var isStopped = false
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -148,6 +150,7 @@ final class QrScannerViewController: UIViewController {
         let targetMode: AVCaptureDevice.TorchMode = on ? .on : .off
         guard let device = AVCaptureDevice.default(for: .video),
               device.hasTorch,
+              device.torchMode != targetMode,
               device.isTorchModeSupported(targetMode),
               (try? device.lockForConfiguration()) != nil else { return }
         defer { device.unlockForConfiguration() }
@@ -156,9 +159,10 @@ final class QrScannerViewController: UIViewController {
 
     func stopSession() {
         setTorch(false)
-        guard let session = captureSession else { return }
-        if session.isRunning {
-            DispatchQueue.global(qos: .userInitiated).async {
+        let session = captureSession
+        sessionQueue.async { [weak self] in
+            self?.isStopped = true
+            if let session, session.isRunning {
                 session.stopRunning()
             }
         }
@@ -229,7 +233,8 @@ final class QrScannerViewController: UIViewController {
         self.captureSession = session
         self.previewLayer = preview
 
-        DispatchQueue.global(qos: .userInitiated).async {
+        sessionQueue.async { [weak self] in
+            guard let self, !self.isStopped else { return }
             session.startRunning()
         }
     }

@@ -226,10 +226,14 @@ object BiometricAndKeystoreManager {
 
     private val clipboardHandler = Handler(Looper.getMainLooper())
     private var pendingClipboardClear: Runnable? = null
+    private var pendingClipListener: ClipboardManager.OnPrimaryClipChangedListener? = null
+    private var pendingClipManager: ClipboardManager? = null
 
     fun copySensitive(context: Context, label: String, text: String) {
         val appCtx = context.applicationContext
         val cm = appCtx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        clearPendingClipboardHooks()
+
         val clip = ClipData.newPlainText(label, text)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             clip.description.extras = PersistableBundle().apply {
@@ -240,15 +244,33 @@ object BiometricAndKeystoreManager {
         val copiedTs = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             cm.primaryClipDescription?.timestamp ?: 0L
         } else 0L
-        pendingClipboardClear?.let { clipboardHandler.removeCallbacks(it) }
+
+        var overwrittenByOther = false
+        var ignoreInitialCallback = true
+        val listener = ClipboardManager.OnPrimaryClipChangedListener {
+            if (ignoreInitialCallback) {
+                ignoreInitialCallback = false
+                return@OnPrimaryClipChangedListener
+            }
+            overwrittenByOther = true
+        }
+        runCatching { cm.addPrimaryClipChangedListener(listener) }
+        clipboardHandler.post { ignoreInitialCallback = false }
+        pendingClipListener = listener
+        pendingClipManager = cm
+
         val clearTask = Runnable {
             runCatching {
-                val shouldClear = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && copiedTs > 0L) {
-                    // Android 10+ blocks reading clip text in background, so match by timestamp metadata
-                    cm.primaryClipDescription?.timestamp == copiedTs
+                val shouldClear = if (overwrittenByOther) {
+                    false
+                } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && copiedTs > 0L) {
+                    val currentDesc = cm.primaryClipDescription
+                    // Android 10+ returns null for primaryClipDescription in background;
+                    // rely on OnPrimaryClipChangedListener when backgrounded.
+                    currentDesc == null || currentDesc.timestamp == copiedTs
                 } else {
                     val current = cm.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.text?.toString()
-                    current == text
+                    current == null || current == text
                 }
                 if (shouldClear) {
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
@@ -258,10 +280,22 @@ object BiometricAndKeystoreManager {
                     }
                 }
             }
-            pendingClipboardClear = null
+            clearPendingClipboardHooks()
         }
         pendingClipboardClear = clearTask
         clipboardHandler.postDelayed(clearTask, 60_000L)
+    }
+
+    private fun clearPendingClipboardHooks() {
+        pendingClipboardClear?.let { clipboardHandler.removeCallbacks(it) }
+        pendingClipboardClear = null
+        val listener = pendingClipListener
+        val cm = pendingClipManager
+        if (listener != null && cm != null) {
+            runCatching { cm.removePrimaryClipChangedListener(listener) }
+        }
+        pendingClipListener = null
+        pendingClipManager = null
     }
 
     fun clearSensitiveClipboardIfPending(context: Context) {

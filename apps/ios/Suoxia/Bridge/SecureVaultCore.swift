@@ -207,10 +207,6 @@ final class SecureVaultCore {
 
     // MARK: - File Import / Export & KDBX
 
-    static func writeExportFile(path: String, content: String) throws {
-        _ = try invoke("write_export_file", args: ["path": path, "content": content])
-    }
-
     static func readExportFile(path: String) throws -> String {
         (try invoke("read_export_file", args: ["path": path]) as? String) ?? ""
     }

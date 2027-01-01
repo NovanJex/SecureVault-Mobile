@@ -134,6 +134,11 @@ export class SecurityService {
   private static clipboardClearTimer: number = -1;
   private static lastSensitiveCopyAt: number = 0;
   private static lastSensitiveChangeCount: number = -1;
+  private static externalActivityBusyCount: number = 0;
+
+  static isExternalActivityInProgress(): boolean {
+    return SecurityService.externalActivityBusyCount > 0;
+  }
 
   static copySensitive(text: string): void {
     if (SecurityService.clipboardClearTimer >= 0) {
@@ -143,6 +148,10 @@ export class SecurityService {
     const pb = pasteboard.getSystemPasteboard();
     const data = pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, text);
     pb.setData(data).then(() => {
+      if (SecurityService.clipboardClearTimer >= 0) {
+        clearTimeout(SecurityService.clipboardClearTimer);
+        SecurityService.clipboardClearTimer = -1;
+      }
       let expectedCount = -1;
       try {
         expectedCount = pb.getChangeCount();
@@ -295,6 +304,7 @@ export class SecurityService {
   ): Promise<PickedFileInfo | null> {
     let srcFile: fileIo.File | null = null;
     let dstFile: fileIo.File | null = null;
+    SecurityService.externalActivityBusyCount += 1;
     try {
       const docPicker = new picker.DocumentViewPicker(context);
       const opts = new picker.DocumentSelectOptions();
@@ -328,10 +338,14 @@ export class SecurityService {
         readLen = fileIo.readSync(srcFile.fd, buf);
       }
       return { fileName, tempPath };
-    } catch (_) {
+    } catch (e) {
       SecurityService.deleteTempFile(tempPath);
+      if (e instanceof Error && e.message === 'ERR_FILE_TOO_LARGE') {
+        throw e;
+      }
       return null;
     } finally {
+      SecurityService.externalActivityBusyCount = Math.max(0, SecurityService.externalActivityBusyCount - 1);
       if (srcFile) {
         try {
           fileIo.closeSync(srcFile);
@@ -361,11 +375,14 @@ export class SecurityService {
     const opts = new picker.DocumentSaveOptions();
     opts.newFileNames = [suggestedFileName];
     let uris: string[];
+    SecurityService.externalActivityBusyCount += 1;
     try {
       uris = await docPicker.save(opts);
     } catch (e) {
       const errMsg = e instanceof Error ? e.message : String(e);
       throw new Error(errMsg.length > 0 ? errMsg : t('导出失败'));
+    } finally {
+      SecurityService.externalActivityBusyCount = Math.max(0, SecurityService.externalActivityBusyCount - 1);
     }
     if (!uris || uris.length === 0) {
       return null;
@@ -664,6 +681,7 @@ export class SecurityService {
   }
 
   static async scanQrCode(context: common.UIAbilityContext): Promise<string | null> {
+    SecurityService.externalActivityBusyCount += 1;
     try {
       const options: scanBarcode.ScanOptions = {
         scanTypes: [scanCore.ScanType.QR_CODE],
@@ -674,6 +692,8 @@ export class SecurityService {
       return result?.originalValue ?? null;
     } catch (_) {
       return null;
+    } finally {
+      SecurityService.externalActivityBusyCount = Math.max(0, SecurityService.externalActivityBusyCount - 1);
     }
   }
 
@@ -716,6 +736,7 @@ export class SecurityService {
     const encoder = new util.TextEncoder();
     const plainBytes: Uint8Array = encoder.encodeInto(plain);
     const b64Helper = new util.Base64Helper();
+    let handle: number = -1;
     try {
       const ready = await SecurityService.ensureHuksKey();
       if (!ready) {
@@ -732,16 +753,21 @@ export class SecurityService {
         { tag: huks.HuksTag.HUKS_TAG_ASSOCIATED_DATA, value: HUKS_AAD_BYTES },
       ];
       const initRes = await huks.initSession(HUKS_KEY_ALIAS, { properties: props });
-      const finishRes = await huks.finishSession(initRes.handle, {
+      handle = initRes.handle;
+      const finishRes = await huks.finishSession(handle, {
         properties: props,
         inData: plainBytes,
       });
+      handle = -1;
       if (finishRes.outData && finishRes.outData.length > HUKS_GCM_TAG_LEN) {
         const nonceB64 = b64Helper.encodeToStringSync(nonce);
         const cipherB64 = b64Helper.encodeToStringSync(finishRes.outData);
         return `huks1:${nonceB64}:${cipherB64}`;
       }
     } catch (_) {
+      if (handle >= 0) {
+        await huks.abortSession(handle, { properties: [] }).catch(() => {});
+      }
       // Never downgrade hardware key wrapping to plaintext
     }
     return '';
@@ -792,6 +818,7 @@ export class SecurityService {
     if (plain.length === 0) {
       return '';
     }
+    let handle: number = -1;
     try {
       const ready = await SecurityService.ensureBioHuksKey();
       if (!ready) {
@@ -808,14 +835,19 @@ export class SecurityService {
         { tag: huks.HuksTag.HUKS_TAG_DIGEST, value: huks.HuksKeyDigest.HUKS_DIGEST_SHA256 },
       ];
       const initRes = await huks.initSession(HUKS_BIO_KEY_ALIAS, { properties: props });
-      const finishRes = await huks.finishSession(initRes.handle, {
+      handle = initRes.handle;
+      const finishRes = await huks.finishSession(handle, {
         properties: props,
         inData: plainBytes,
       });
+      handle = -1;
       if (finishRes.outData && finishRes.outData.length > 0) {
         return `huksbio1:${b64Helper.encodeToStringSync(finishRes.outData)}`;
       }
     } catch (_) {
+      if (handle >= 0) {
+        await huks.abortSession(handle, { properties: [] }).catch(() => {});
+      }
       // Device may not support biometric-bound HUKS RSA; caller will fall back to standard HUKS key
     }
     return '';
@@ -825,7 +857,8 @@ export class SecurityService {
     authType: userAuth.UserAuthType,
     challenge: Uint8Array,
     navigationButtonText: string,
-    promptTitle: string
+    promptTitle: string,
+    retryOnBusy: boolean = true
   ): Promise<ChallengeAuthResult> {
     return new Promise<ChallengeAuthResult>((resolve) => {
       try {
@@ -862,6 +895,17 @@ export class SecurityService {
               finish('switch_custom', null);
             } else if (result.result === userAuth.UserAuthResultCode.CANCELED) {
               finish('cancelled', null);
+            } else if (retryOnBusy && result.result === userAuth.UserAuthResultCode.BUSY) {
+              SecurityService.biometricBusyCount = Math.max(0, SecurityService.biometricBusyCount - 1);
+              setTimeout(() => {
+                SecurityService.runSingleAuthWithChallenge(
+                  authType,
+                  challenge,
+                  navigationButtonText,
+                  promptTitle,
+                  false
+                ).then(resolve);
+              }, 120);
             } else {
               finish('failed', null);
             }
@@ -886,9 +930,18 @@ export class SecurityService {
     if (!wrapped.startsWith('huksbio1:')) {
       return { outcome: 'failed', key: '' };
     }
+    const requestedTypes: userAuth.UserAuthType[] = [];
+    if (allowFace) requestedTypes.push(userAuth.UserAuthType.FACE);
+    if (allowFinger) requestedTypes.push(userAuth.UserAuthType.FINGERPRINT);
     const authTypes: userAuth.UserAuthType[] = [];
-    if (allowFace) authTypes.push(userAuth.UserAuthType.FACE);
-    if (allowFinger) authTypes.push(userAuth.UserAuthType.FINGERPRINT);
+    for (let i = 0; i < requestedTypes.length; i++) {
+      try {
+        userAuth.getAvailableStatus(requestedTypes[i], userAuth.AuthTrustLevel.ATL2);
+        authTypes.push(requestedTypes[i]);
+      } catch (_) {
+        // Skip unsupported, unenrolled, or locked-out biometric type
+      }
+    }
     if (authTypes.length === 0) {
       return { outcome: 'failed', key: '' };
     }
@@ -921,10 +974,12 @@ export class SecurityService {
       let authToken: Uint8Array | null = null;
       let lastOutcome: BiometricAuthOutcome = 'failed';
       for (let i = 0; i < authTypes.length; i++) {
+        const hasNext = i + 1 < authTypes.length;
+        const navLabel = hasNext ? t('使用指纹解锁') : customFallbackLabel;
         const res = await SecurityService.runSingleAuthWithChallenge(
           authTypes[i],
           challenge,
-          customFallbackLabel,
+          navLabel,
           promptTitle
         );
         lastOutcome = res.outcome;
@@ -932,9 +987,16 @@ export class SecurityService {
           authToken = res.token;
           break;
         }
-        if (res.outcome === 'cancelled' || res.outcome === 'switch_custom') {
+        if (res.outcome === 'switch_custom') {
+          if (hasNext) {
+            continue;
+          }
           await huks.abortSession(handle, { properties: [] }).catch(() => {});
-          return { outcome: res.outcome, key: '' };
+          return { outcome: 'switch_custom', key: '' };
+        }
+        if (res.outcome === 'cancelled') {
+          await huks.abortSession(handle, { properties: [] }).catch(() => {});
+          return { outcome: 'cancelled', key: '' };
         }
       }
       if (!authToken) {
@@ -970,6 +1032,7 @@ export class SecurityService {
     }
     const b64Helper = new util.Base64Helper();
     const decoder = util.TextDecoder.create('utf-8');
+    let handle: number = -1;
     try {
       if (wrapped.startsWith('huks1:')) {
         const rest = wrapped.slice(6);
@@ -995,15 +1058,20 @@ export class SecurityService {
           { tag: huks.HuksTag.HUKS_TAG_AE_TAG, value: aeTag },
         ];
         const initRes = await huks.initSession(HUKS_KEY_ALIAS, { properties: props });
-        const finishRes = await huks.finishSession(initRes.handle, {
+        handle = initRes.handle;
+        const finishRes = await huks.finishSession(handle, {
           properties: props,
           inData: cipherOnly,
         });
+        handle = -1;
         if (finishRes.outData && finishRes.outData.length > 0) {
           return decoder.decodeToString(finishRes.outData);
         }
       }
     } catch (_) {
+      if (handle >= 0) {
+        await huks.abortSession(handle, { properties: [] }).catch(() => {});
+      }
       return '';
     }
     return '';

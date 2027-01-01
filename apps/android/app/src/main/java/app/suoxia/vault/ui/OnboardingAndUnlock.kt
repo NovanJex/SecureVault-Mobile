@@ -756,16 +756,20 @@ fun UnlockScreen(
                                 GesturePad(
                                     accentColor = p.brand,
                                     onPatternComplete = { pat ->
-                                        val patternMatched = vm.verifyGesturePattern(pat)
-                                        if (vm.unlockWithGesture(pat)) {
-                                            // Unlocked and fail count cleared inside vm
-                                        } else if (patternMatched) {
-                                            // Pattern matched but Keystore unwrap failed: fall back directly to master password
-                                            vm.resetGestureFailCount()
-                                            unlockMode = "password"
-                                        } else if (vm.recordGestureFailure()) {
-                                            unlockMode = "password"
-                                            vm.showToast(t("手势连续错误过多，请使用主密码解锁"), true)
+                                        vm.unlockWithGestureAsync(pat) { res ->
+                                            when (res) {
+                                                VaultViewModel.GestureUnlockResult.UNLOCKED -> Unit
+                                                VaultViewModel.GestureUnlockResult.KEY_UNAVAILABLE,
+                                                VaultViewModel.GestureUnlockResult.LOCKED_OUT -> {
+                                                    unlockMode = "password"
+                                                }
+                                                VaultViewModel.GestureUnlockResult.WRONG_PATTERN -> {
+                                                    if (vm.recordGestureFailure()) {
+                                                        unlockMode = "password"
+                                                        vm.showToast(t("手势连续错误过多，请使用主密码解锁"), true)
+                                                    }
+                                                }
+                                            }
                                         }
                                     }
                                 )
@@ -1066,38 +1070,47 @@ fun GestureSetupSheet(
                     accentColor = p.brand,
                     onPatternComplete = { pat ->
                         if (!verifiedOld) {
-                        if (vm.isGestureLockedOut) {
-                            vm.showToast(t("手势错误次数过多，请先用主密码解锁"), true)
-                            onDismiss()
-                            return@GesturePad
-                        }
-                        if (vm.verifyGesturePattern(pat)) {
-                            vm.resetGestureFailCount()
-                            verifiedOld = true
-                        } else {
-                            val lockedOut = vm.recordGestureFailure()
-                            if (lockedOut) {
-                                vm.showToast(t("手势错误次数过多，请使用主密码验证"), true)
+                            if (vm.isGestureLockedOut) {
+                                vm.showToast(t("手势错误次数过多，请先用主密码解锁"), true)
                                 onDismiss()
-                            } else {
-                                vm.showToast(t("原手势密码不正确，请重试"), true)
+                                return@GesturePad
                             }
-                        }
-                        return@GesturePad
-                    }
-                    if (pat.length < 4) {
-                        vm.showToast(t("至少连接 4 个点"), true)
-                        return@GesturePad
-                    }
-                    val first = firstPattern
-                    if (first == null) {
-                        if (isEdit && vm.verifyGesturePattern(pat)) {
-                            vm.showToast(t("新图案不能与原手势密码相同"), true)
+                            vm.verifyGesturePatternAsync(pat) { matched ->
+                                if (matched) {
+                                    vm.resetGestureFailCount()
+                                    verifiedOld = true
+                                } else {
+                                    val lockedOut = vm.recordGestureFailure()
+                                    if (lockedOut) {
+                                        vm.showToast(t("手势错误次数过多，请使用主密码验证"), true)
+                                        onDismiss()
+                                    } else {
+                                        vm.showToast(t("原手势密码不正确，请重试"), true)
+                                    }
+                                }
+                            }
                             return@GesturePad
                         }
-                        mismatchHint = false
-                        firstPattern = pat
-                    } else if (pat != first) {
+                        if (pat.length < 4) {
+                            vm.showToast(t("至少连接 4 个点"), true)
+                            return@GesturePad
+                        }
+                        val first = firstPattern
+                        if (first == null) {
+                            if (isEdit) {
+                                vm.verifyGesturePatternAsync(pat) { sameAsOld ->
+                                    if (sameAsOld) {
+                                        vm.showToast(t("新图案不能与原手势密码相同"), true)
+                                    } else {
+                                        mismatchHint = false
+                                        firstPattern = pat
+                                    }
+                                }
+                                return@GesturePad
+                            }
+                            mismatchHint = false
+                            firstPattern = pat
+                        } else if (pat != first) {
                         firstPattern = null
                         mismatchHint = true
                         vm.showToast(t("两次绘制不一致"), true)

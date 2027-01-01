@@ -5,7 +5,7 @@
 <h1 align="center">SecureVault Mobile (锁匣)</h1>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-1.1.0-4F46E5.svg" alt="version" />
+  <img src="https://img.shields.io/badge/version-1.1.1-4F46E5.svg" alt="version" />
   <img src="https://img.shields.io/badge/HarmonyOS%20NEXT-ArkUI-0A59F7" alt="HarmonyOS NEXT" />
   <img src="https://img.shields.io/badge/Android-Jetpack%20Compose-3DDC84?logo=android&logoColor=white" alt="Android" />
   <img src="https://img.shields.io/badge/iOS-SwiftUI-000000?logo=apple" alt="iOS" />
@@ -112,6 +112,7 @@ SecureVault-Mobile/
 
 | Version | Date | Highlights |
 | --- | --- | --- |
+| `v1.1.1` | 2027-01-01 | KDBX4 64 MiB KDF & Steam/non-default TOTP export fixes, iOS non-Chinese launch crash fix, `gh3:` independent-salt gesture & hardware biometric hardening, WebDAV remote-salt merge & baseline alignment, Android 10+ background clipboard clear, HarmonyOS bio HUKS fallback & immediate-lock guards, async gesture unlock & Rust CI |
 | `v1.1.0` | 2026-12-25 | WebDAV entry-level smart merge, batch 2FA import (Google Authenticator / Aegis / 2FAS / Ente Auth), KeePass keyfile support, 1Password/LastPass CSV parity, hardware-bound biometric unlock & FFI/file security hardening, bilingual official website & unified About UI |
 | `v1.0.3` | 2026-12-18 | HarmonyOS standard `layered-image` launcher icon fix & shield ratio calibration, unified light lavender-white app icons across all three platforms, and symmetric bilingual Release Notes & `SECURITY.md` layout |
 | `v1.0.2` | 2026-12-17 | Dynamic runtime version reading across all three platforms, 24h silent update checks with subtle `NEW` badges and comparison dialog, HarmonyOS lock-screen dialog cleanup, unified mobile brand icon, and iOS floating nav bar alignment |

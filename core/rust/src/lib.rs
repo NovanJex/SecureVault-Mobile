@@ -17,12 +17,13 @@ use pbkdf2::pbkdf2_hmac;
 use rand::{seq::SliceRandom, Rng, RngCore};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use zeroize::Zeroizing;
+use zeroize::{Zeroize, Zeroizing};
 use std::ffi::{CStr, CString};
 use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::os::raw::c_char;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 // ============================================================
 // 1. 核心密码学：Argon2id / PBKDF2-SHA256 + AES-256-GCM
@@ -247,10 +248,11 @@ pub fn clear_vault_base_file(data_dir: &str) -> Result<(), String> {
 }
 
 pub fn write_export_file(path: &str, content: &str) -> Result<(), String> {
-    if let Some(parent) = Path::new(path).parent() {
+    let dest = Path::new(path);
+    if let Some(parent) = dest.parent() {
         let _ = fs::create_dir_all(parent);
     }
-    fs::write(path, content).map_err(|e| format!("ERR_EXPORT_WRITE: {}", e))
+    atomic_write_bytes(dest, content.as_bytes()).map_err(|e| format!("ERR_EXPORT_WRITE: {}", e))
 }
 
 pub fn read_export_file(path: &str) -> Result<String, String> {
@@ -411,20 +413,17 @@ pub fn generate_totp(secret: &str) -> Result<TotpResponse, String> {
         .to_bytes()
         .map_err(|e| format!("ERR_TOTP_KEY: {}", e))?;
     let totp = TOTP::new_unchecked(algo, digits, 0, period, bytes);
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(|e| format!("ERR_TOTP_GEN: {}", e))?
+        .as_secs();
+    let remaining = period - (now % period);
     if is_steam {
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_err(|e| format!("ERR_TOTP_GEN: {}", e))?
-            .as_secs();
         let hmac = totp.sign(now);
         let code = generate_steam_code_from_hmac(&hmac)?;
-        let remaining = period - (now % period);
         return Ok(TotpResponse { code, remaining, period });
     }
-    let code = totp
-        .generate_current()
-        .map_err(|e| format!("ERR_TOTP_GEN: {}", e))?;
-    let remaining = totp.ttl().unwrap_or(0);
+    let code = totp.generate(now);
 
     Ok(TotpResponse { code, remaining, period })
 }
@@ -467,7 +466,7 @@ pub fn export_kdbx(path: &str, items_json: &str, password: &str) -> Result<(), S
     };
     config.kdf_config = KdfConfig::Argon2id {
         iterations: 4,
-        memory: 65_536,
+        memory: 64 * 1024 * 1024, // keepass 0.7 expects memory in bytes (64 MiB)
         parallelism: 4,
         version: default_version,
     };
@@ -614,16 +613,39 @@ pub fn export_kdbx(path: &str, items_json: &str, password: &str) -> Result<(), S
                     }
                 }
             }
-            let otp = normalize_totp_secret(&get_str(item, "otpSecret"));
-            if !otp.is_empty() {
-                let otp_url = format!(
-                    "otpauth://totp/{}?secret={}&issuer=SecureVault",
-                    url_encode(&get_str(item, "title")),
-                    otp
-                );
-                entry
-                    .fields
-                    .insert("otp".into(), Value::Protected(SecStr::from(otp_url)));
+            let raw_otp = get_str(item, "otpSecret");
+            let trimmed_otp = raw_otp.trim();
+            if !trimmed_otp.is_empty() {
+                let otp_url = if strip_prefix_ascii_ci(trimmed_otp, "otpauth://").is_some() {
+                    trimmed_otp.to_string()
+                } else if let Some(tail) = strip_prefix_ascii_ci(trimmed_otp, "steam://") {
+                    let clean = normalize_totp_secret(tail.split_once('?').map(|(s, _)| s).unwrap_or(tail));
+                    if clean.is_empty() {
+                        String::new()
+                    } else {
+                        format!(
+                            "otpauth://totp/{}?secret={}&issuer=Steam&digits=5&encoder=steam",
+                            url_encode(&get_str(item, "title")),
+                            clean
+                        )
+                    }
+                } else {
+                    let otp = normalize_totp_secret(trimmed_otp);
+                    if otp.is_empty() {
+                        String::new()
+                    } else {
+                        format!(
+                            "otpauth://totp/{}?secret={}&issuer=SecureVault",
+                            url_encode(&get_str(item, "title")),
+                            otp
+                        )
+                    }
+                };
+                if !otp_url.is_empty() {
+                    entry
+                        .fields
+                        .insert("otp".into(), Value::Protected(SecStr::from(otp_url)));
+                }
             }
             let expires = get_str(item, "expiresAt");
             if !expires.is_empty() {
@@ -673,24 +695,12 @@ pub fn export_kdbx(path: &str, items_json: &str, password: &str) -> Result<(), S
     if let Some(parent) = dest_path.parent() {
         let _ = fs::create_dir_all(parent);
     }
-    let mut tmp_name = dest_path
-        .file_name()
-        .map(|n| n.to_os_string())
-        .unwrap_or_default();
-    tmp_name.push(".tmp");
-    let tmp_path = dest_path.with_file_name(tmp_name);
 
     let key = DatabaseKey::new().with_password(password);
-    let mut file = File::create(&tmp_path).map_err(|e| format!("ERR_KDBX_CREATE: {}", e))?;
-    if let Err(e) = db.save(&mut file, key) {
-        drop(file);
-        let _ = fs::remove_file(&tmp_path);
-        return Err(format!("ERR_KDBX_SAVE: {}", e));
-    }
-    file.flush().map_err(|e| format!("ERR_FLUSH: {}", e))?;
-    file.sync_all().map_err(|e| format!("ERR_SYNC: {}", e))?;
-    drop(file);
-    fs::rename(&tmp_path, dest_path).map_err(|e| format!("ERR_RENAME: {}", e))?;
+    let mut buf = Vec::new();
+    db.save(&mut buf, key)
+        .map_err(|e| format!("ERR_KDBX_SAVE: {}", e))?;
+    atomic_write_bytes(dest_path, &buf)?;
     Ok(())
 }
 
@@ -904,7 +914,7 @@ pub fn normalize_webdav_url(url: &str) -> Result<String, String> {
             let last_seg = &after_scheme[idx + 1..];
             if last_seg.is_empty() {
                 Ok(format!("{}vault.enc", trimmed))
-            } else if last_seg.contains('.') {
+            } else if last_seg.contains('.') && !last_seg.contains('@') {
                 Ok(trimmed.to_string())
             } else {
                 Ok(format!("{}/vault.enc", trimmed))
@@ -913,13 +923,20 @@ pub fn normalize_webdav_url(url: &str) -> Result<String, String> {
     }
 }
 
-fn webdav_client() -> Result<reqwest::blocking::Client, String> {
-    reqwest::blocking::Client::builder()
-        .connect_timeout(std::time::Duration::from_secs(15))
-        .timeout(std::time::Duration::from_secs(45))
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-        .map_err(|e| format!("ERR_WEBDAV_CLIENT: {}", e))
+static WEBDAV_CLIENT: OnceLock<Result<reqwest::blocking::Client, String>> = OnceLock::new();
+
+fn webdav_client() -> Result<&'static reqwest::blocking::Client, String> {
+    WEBDAV_CLIENT
+        .get_or_init(|| {
+            reqwest::blocking::Client::builder()
+                .connect_timeout(std::time::Duration::from_secs(15))
+                .timeout(std::time::Duration::from_secs(45))
+                .redirect(reqwest::redirect::Policy::none())
+                .build()
+                .map_err(|e| format!("ERR_WEBDAV_CLIENT: {}", e))
+        })
+        .as_ref()
+        .map_err(|e| e.clone())
 }
 
 fn etag_of(headers: &reqwest::header::HeaderMap) -> Option<String> {
@@ -1008,7 +1025,7 @@ pub fn webdav_upload(
         .put(&target)
         .basic_auth(username, Some(password))
         .header(reqwest::header::CONTENT_TYPE, "text/plain; charset=utf-8")
-        .body(content.clone())
+        .body(content)
         .send()
         .map_err(|e| format!("ERR_WEBDAV_NET: {}", e))?;
     let mut code = resp.status().as_u16();
@@ -1026,11 +1043,13 @@ pub fn webdav_upload(
                     {
                         let mk_code = mk_resp.status().as_u16();
                         if (200..=299).contains(&mk_code) || mk_code == 405 {
+                            let retry_content = fs::read_to_string(&vault_path)
+                                .map_err(|e| format!("ERR_STORAGE_READ: {}", e))?;
                             resp = client
                                 .put(&target)
                                 .basic_auth(username, Some(password))
                                 .header(reqwest::header::CONTENT_TYPE, "text/plain; charset=utf-8")
-                                .body(content)
+                                .body(retry_content)
                                 .send()
                                 .map_err(|e| format!("ERR_WEBDAV_NET: {}", e))?;
                             code = resp.status().as_u16();
@@ -1044,6 +1063,9 @@ pub fn webdav_upload(
         return Err(map_webdav_status(code, "上传"));
     }
 
+    let put_etag = etag_of(resp.headers());
+    let put_last_mod = last_modified_of(resp.headers());
+
     match client
         .head(&target)
         .basic_auth(username, Some(password))
@@ -1052,14 +1074,14 @@ pub fn webdav_upload(
         Ok(stat_resp) if stat_resp.status().is_success() => Ok(WebDavStat {
             exists: true,
             size: stat_resp.content_length().unwrap_or(uploaded_len),
-            last_modified: last_modified_of(stat_resp.headers()),
-            etag: etag_of(stat_resp.headers()),
+            last_modified: last_modified_of(stat_resp.headers()).or(put_last_mod),
+            etag: etag_of(stat_resp.headers()).or(put_etag),
         }),
         _ => Ok(WebDavStat {
             exists: true,
             size: uploaded_len,
-            last_modified: None,
-            etag: None,
+            last_modified: put_last_mod,
+            etag: put_etag,
         }),
     }
 }
@@ -1527,8 +1549,8 @@ pub unsafe extern "C" fn sv_invoke(
         Err(err) => serde_json::json!({ "ok": false, "error": err }),
     };
 
-    let out_str = response.to_string();
-    CString::new(out_str)
+    let out_str = Zeroizing::new(response.to_string());
+    CString::new(out_str.as_str())
         .unwrap_or_else(|_| CString::new(r#"{"ok":false,"error":"ERR_CSTRING"}"#).unwrap())
         .into_raw()
 }
@@ -1537,7 +1559,8 @@ pub unsafe extern "C" fn sv_invoke(
 #[no_mangle]
 pub unsafe extern "C" fn sv_free_string(ptr: *mut c_char) {
     if !ptr.is_null() {
-        let _ = CString::from_raw(ptr);
+        let mut bytes = CString::from_raw(ptr).into_bytes();
+        bytes.zeroize();
     }
 }
 
@@ -1647,6 +1670,10 @@ mod tests {
             normalize_webdav_url("https://dav.example.com").unwrap(),
             "https://dav.example.com/vault.enc"
         );
+        assert_eq!(
+            normalize_webdav_url("https://cloud.example.com/remote.php/dav/files/alice@example.com").unwrap(),
+            "https://cloud.example.com/remote.php/dav/files/alice@example.com/vault.enc"
+        );
         assert!(normalize_webdav_url("http://192.168.1.2/dav/").is_err());
     }
 
@@ -1716,26 +1743,70 @@ mod tests {
         assert!(parse_iso_dt("2026年01月01日 12:00:00").is_none());
         assert!(parse_iso_dt("2026-01-01T12:34:56Z").is_some());
 
-        // KDBX export + import roundtrip with non-ASCII history timestamp
+        // KDBX export + import roundtrip with non-ASCII history timestamp, 64 MiB Argon2id KDF, and Steam/SHA256 TOTP
         let kdbx_path = std::env::temp_dir().join("sv_test_roundtrip.kdbx");
         let payload = serde_json::json!({
-            "items": [{
-                "title": "GitHub",
-                "username": "alice",
-                "password": "P@ssword123!",
-                "url": "https://github.com",
-                "folder": "工作",
-                "passwordHistory": [{ "password": "old", "changedAt": "2026年01月01日 12:00:00" }]
-            }]
+            "items": [
+                {
+                    "title": "GitHub",
+                    "username": "alice",
+                    "password": "P@ssword123!",
+                    "url": "https://github.com",
+                    "folder": "工作",
+                    "otpSecret": "JBSWY3DPEHPK3PXP",
+                    "expiresAt": "2028-01-01",
+                    "passwordHistory": [{ "password": "old", "changedAt": "2026年01月01日 12:00:00" }]
+                },
+                {
+                    "title": "Steam",
+                    "username": "gamer",
+                    "password": "steam-pass",
+                    "folder": "工作",
+                    "otpSecret": "steam://JBSWY3DPEHPK3PXP"
+                },
+                {
+                    "title": "Corp",
+                    "username": "bob",
+                    "password": "corp-pass",
+                    "folder": "工作",
+                    "otpSecret": "otpauth://totp/?secret=JBSWY3DPEHPK3PXP&algorithm=SHA256&digits=8&period=60"
+                }
+            ]
         })
         .to_string();
         export_kdbx(kdbx_path.to_str().unwrap(), &payload, "kdbx-pass").unwrap();
+
+        // Verify KDBX4 header uses 64 MiB (67,108,864 bytes) for Argon2id
+        {
+            use keepass::config::KdfConfig;
+            use keepass::{Database, DatabaseKey};
+            let mut f = File::open(&kdbx_path).unwrap();
+            let db = Database::open(&mut f, DatabaseKey::new().with_password("kdbx-pass")).unwrap();
+            match db.config.kdf_config {
+                KdfConfig::Argon2id { memory, .. } => assert_eq!(memory, 64 * 1024 * 1024),
+                other => panic!("expected Argon2id KDF, got {:?}", other),
+            }
+        }
+
         let imported: serde_json::Value =
             serde_json::from_str(&import_kdbx(kdbx_path.to_str().unwrap(), "kdbx-pass").unwrap())
                 .unwrap();
         let _ = fs::remove_file(&kdbx_path);
         assert_eq!(imported["items"][0]["title"], "GitHub");
         assert_eq!(imported["items"][0]["password"], "P@ssword123!");
+        let otp0 = imported["items"][0]["custom"]["otp"].as_str().unwrap();
+        let otp1 = imported["items"][1]["custom"]["otp"].as_str().unwrap();
+        let otp2 = imported["items"][2]["custom"]["otp"].as_str().unwrap();
+        assert_eq!(parse_otpauth_uri(otp0).unwrap().secret, "JBSWY3DPEHPK3PXP");
+        assert_eq!(parse_otpauth_uri(otp1).unwrap().secret, "steam://JBSWY3DPEHPK3PXP");
+        assert_eq!(
+            parse_otpauth_uri(otp2).unwrap().secret,
+            "otpauth://totp/?secret=JBSWY3DPEHPK3PXP&algorithm=SHA256&digits=8&period=60"
+        );
+        // Ensure all 3 roundtripped OTP URIs still generate valid codes
+        assert_eq!(generate_totp(otp0).unwrap().code.len(), 6);
+        assert_eq!(generate_totp(otp1).unwrap().code.len(), 5);
+        assert_eq!(generate_totp(otp2).unwrap().code.len(), 8);
 
         // UTF-16LE BOM stripping in read_export_file
         let bom_path = std::env::temp_dir().join("sv_test_bom.txt");
@@ -1798,5 +1869,87 @@ mod tests {
         let _ = fs::remove_file(&kf_path);
         let _ = fs::remove_file(&db1_path);
         let _ = fs::remove_file(&db2_path);
+    }
+
+    #[test]
+    fn test_webdav_local_roundtrip() {
+        use std::io::{BufRead, BufReader};
+        use std::net::TcpListener;
+        use std::sync::{Arc, Mutex};
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let stored: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+        let stored_srv = stored.clone();
+
+        let srv = std::thread::spawn(move || {
+            for _ in 0..4 {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut req_line = String::new();
+                reader.read_line(&mut req_line).unwrap();
+                let method = req_line.split_whitespace().next().unwrap_or("");
+                let mut content_len: usize = 0;
+                loop {
+                    let mut line = String::new();
+                    reader.read_line(&mut line).unwrap();
+                    let t = line.trim();
+                    if t.is_empty() {
+                        break;
+                    }
+                    if let Some((k, v)) = t.split_once(':') {
+                        if k.eq_ignore_ascii_case("content-length") {
+                            content_len = v.trim().parse().unwrap_or(0);
+                        }
+                    }
+                }
+                let mut body = vec![0u8; content_len];
+                if content_len > 0 {
+                    reader.read_exact(&mut body).unwrap();
+                }
+                let resp = match method {
+                    "PUT" => {
+                        *stored_srv.lock().unwrap() = Some(String::from_utf8(body).unwrap());
+                        "HTTP/1.1 201 Created\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_string()
+                    }
+                    "HEAD" => {
+                        let guard = stored_srv.lock().unwrap();
+                        if let Some(ref s) = *guard {
+                            format!("HTTP/1.1 200 OK\r\nETag: \"v1\"\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", s.len())
+                        } else {
+                            "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_string()
+                        }
+                    }
+                    "GET" => {
+                        let guard = stored_srv.lock().unwrap();
+                        if let Some(ref s) = *guard {
+                            format!("HTTP/1.1 200 OK\r\nETag: \"v1\"\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", s.len(), s)
+                        } else {
+                            "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_string()
+                        }
+                    }
+                    _ => "HTTP/1.1 405 Method Not Allowed\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_string(),
+                };
+                stream.write_all(resp.as_bytes()).unwrap();
+            }
+        });
+
+        let tmp_dir = std::env::temp_dir().join("sv_test_webdav_local");
+        let _ = fs::create_dir_all(&tmp_dir);
+        save_vault_file(tmp_dir.to_str().unwrap(), "cipher-payload-v1").unwrap();
+
+        let url = format!("http://{}/dav/", addr);
+        let stat_before = webdav_stat(&url, "u", "p").unwrap();
+        assert!(!stat_before.exists);
+
+        let stat_up = webdav_upload(tmp_dir.to_str().unwrap(), &url, "u", "p").unwrap();
+        assert!(stat_up.exists);
+        assert_eq!(stat_up.etag.as_deref(), Some("v1"));
+
+        let dl = webdav_download(&url, "u", "p").unwrap();
+        assert_eq!(dl.content, "cipher-payload-v1");
+
+        srv.join().unwrap();
+        let _ = fs::remove_dir_all(&tmp_dir);
     }
 }

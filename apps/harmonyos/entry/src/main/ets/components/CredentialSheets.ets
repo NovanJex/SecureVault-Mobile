@@ -136,8 +136,15 @@ export struct DetailView {
     return t('登录');
   }
 
+  private totpCacheSec: number = -1;
+  private totpCacheSecret: string = '';
+  private totpCacheVal: LiveTotpDisplay | null = null;
+
   private liveTotp(secret: string): LiveTotpDisplay {
-    void this.tickNow;
+    const sec = Math.floor(this.tickNow / 1000);
+    if (this.totpCacheVal !== null && this.totpCacheSec === sec && this.totpCacheSecret === secret) {
+      return this.totpCacheVal;
+    }
     try {
       const res = RustCoreBridge.generateTotp(secret);
       const code = res.code;
@@ -148,7 +155,11 @@ export struct DetailView {
             ? `${code.slice(0, 4)} ${code.slice(4)}`
             : code;
       const period = res.period && res.period > 0 ? res.period : 30;
-      return { fmt: fmt, raw: code, rem: res.remaining, period: period };
+      const out: LiveTotpDisplay = { fmt: fmt, raw: code, rem: res.remaining, period: period };
+      this.totpCacheSec = sec;
+      this.totpCacheSecret = secret;
+      this.totpCacheVal = out;
+      return out;
     } catch (_) {
       return { fmt: '--- ---', raw: '', rem: 30, period: 30 };
     }

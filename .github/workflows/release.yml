@@ -17,7 +17,10 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
-      - run: cargo test --manifest-path core/rust/Cargo.toml
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: core/rust
+      - run: cargo test --locked --manifest-path core/rust/Cargo.toml
 
   build-android:
     name: Build Android APK
@@ -35,7 +38,10 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android
-      - run: cargo install cargo-ndk --locked
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: core/rust
+      - uses: taiki-e/install-action@cargo-ndk
       - name: Build Rust Core (.so) for Android
         working-directory: core/rust
         env:
@@ -44,7 +50,7 @@ jobs:
         run: |
           cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 \
             -o ../../apps/android/app/src/main/jniLibs \
-            build --release
+            build --release --locked
       - uses: gradle/actions/setup-gradle@v6
         with:
           gradle-version: '8.9'
@@ -91,9 +97,12 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-apple-ios
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: core/rust
       - name: Build Rust iOS Staticlib
         run: |
-          IPHONEOS_DEPLOYMENT_TARGET=15.0 cargo build --release --manifest-path core/rust/Cargo.toml --target aarch64-apple-ios
+          IPHONEOS_DEPLOYMENT_TARGET=15.0 cargo build --release --locked --manifest-path core/rust/Cargo.toml --target aarch64-apple-ios
           mkdir -p apps/ios/Libs
           cp core/rust/target/aarch64-apple-ios/release/libsecurevault_core.a apps/ios/Libs/libsecurevault_core.a
       - run: brew install xcodegen
@@ -137,6 +146,9 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-unknown-linux-ohos
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: core/rust
       - name: Cross-Compile libsecurevault_core.so for HarmonyOS
         working-directory: core/rust
         run: |
@@ -158,7 +170,7 @@ jobs:
           export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_OHOS_AR="$LLVM_AR"
           export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_OHOS_RUSTFLAGS="-C link-arg=--target=aarch64-linux-ohos -C link-arg=--sysroot=$SYSROOT -C link-arg=-Wl,-soname,libsecurevault_core.so"
 
-          cargo build --release --target aarch64-unknown-linux-ohos
+          cargo build --release --locked --target aarch64-unknown-linux-ohos
           mkdir -p ../../apps/harmonyos/entry/libs/arm64-v8a
           cp target/aarch64-unknown-linux-ohos/release/libsecurevault_core.so ../../apps/harmonyos/entry/libs/arm64-v8a/libsecurevault_core.so
       - name: Build HarmonyOS Unsigned HAP
@@ -192,6 +204,11 @@ jobs:
       - name: Build Bilingual Release Notes
         run: |
           VER="${GITHUB_REF_NAME#v}"
+          CARGO_VER=$(sed -n 's/^version = "\(.*\)"/\1/p' core/rust/Cargo.toml | head -n 1)
+          if [ "$CARGO_VER" != "$VER" ]; then
+            echo "::error::Tag version ($VER) does not match core/rust/Cargo.toml ($CARGO_VER)"
+            exit 1
+          fi
           extract_section() {
             awk -v ver="$VER" '
               $1 == "##" && $2 == "v" ver {found=1; next}
@@ -201,12 +218,12 @@ jobs:
           }
 
           : > notes.md
-          if [ -f CHANGELOG.md ]; then
-            extract_section CHANGELOG.md > notes_zh.md || true
-            if [ -s notes_zh.md ]; then
-              cat notes_zh.md >> notes.md
-            fi
+          extract_section CHANGELOG.md > notes_zh.md
+          if [ ! -s notes_zh.md ]; then
+            echo "::error::Missing '## v${VER}' section in CHANGELOG.md"
+            exit 1
           fi
+          cat notes_zh.md >> notes.md
 
           cat >> notes.md <<'EOF'
 
@@ -219,12 +236,12 @@ jobs:
 
           printf '\n---\n\n' >> notes.md
 
-          if [ -f CHANGELOG_EN.md ]; then
-            extract_section CHANGELOG_EN.md > notes_en.md || true
-            if [ -s notes_en.md ]; then
-              cat notes_en.md >> notes.md
-            fi
+          extract_section CHANGELOG_EN.md > notes_en.md
+          if [ ! -s notes_en.md ]; then
+            echo "::error::Missing '## v${VER}' section in CHANGELOG_EN.md"
+            exit 1
           fi
+          cat notes_en.md >> notes.md
 
           cat >> notes.md <<'EOF'
 

@@ -339,11 +339,13 @@ struct UnlockView: View {
     }
 
     @ObservedObject var store: VaultStore
+    @Environment(\.scenePhase) private var scenePhase
     @State private var pwd = ""
     @State private var pwdError = ""
     @State private var revealed = false
     @State private var unlockMode: UnlockMode = .password
     @State private var didInitMode = false
+    @State private var pendingAutoBio = false
     @State private var pulseOn = false
     @State private var scanOn = false
     @State private var shakeX: CGFloat = 0
@@ -555,15 +557,20 @@ struct UnlockView: View {
                                 .padding(.top, 16)
                             } else if unlockMode == .gesture && hasGesture {
                                 GesturePadView { pattern in
-                                    let patternMatched = store.verifyGesturePattern(pattern)
-                                    if store.unlockWithGesture(pattern) {
-                                        // Unlocked and fail count cleared inside store
-                                    } else if patternMatched {
-                                        store.resetGestureFailCount()
-                                        unlockMode = .password
-                                    } else if store.recordGestureFailure() {
-                                        unlockMode = .password
-                                        store.showToast(t("手势连续错误过多，请使用主密码解锁"), warn: true)
+                                    Task {
+                                        switch await store.unlockWithGestureAsync(pattern) {
+                                        case .unlocked:
+                                            break
+                                        case .keyUnavailable:
+                                            unlockMode = .password
+                                        case .lockedOut:
+                                            unlockMode = .password
+                                        case .wrongPattern:
+                                            if store.recordGestureFailure() {
+                                                unlockMode = .password
+                                                store.showToast(t("手势连续错误过多，请使用主密码解锁"), warn: true)
+                                            }
+                                        }
                                     }
                                 }
 
@@ -756,19 +763,33 @@ struct UnlockView: View {
             if bioButtonLabel != nil {
                 unlockMode = .biometric
                 if shouldAutoBio {
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.22) {
-                        if store.screen == .unlock && unlockMode == .biometric {
-                            store.unlockWithBiometrics(
-                                onFallback: { unlockMode = hasGesture ? .gesture : .password },
-                                onKeyUnavailable: { unlockMode = .password }
-                            )
-                        }
+                    if scenePhase == .active {
+                        triggerAutoBiometricsIfActive()
+                    } else {
+                        pendingAutoBio = true
                     }
                 }
             } else if hasGesture {
                 unlockMode = .gesture
             } else {
                 unlockMode = .password
+            }
+        }
+        .onChange(of: scenePhase) { newPhase in
+            if newPhase == .active && pendingAutoBio {
+                pendingAutoBio = false
+                triggerAutoBiometricsIfActive()
+            }
+        }
+    }
+
+    private func triggerAutoBiometricsIfActive() {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.22) {
+            if scenePhase == .active && store.screen == .unlock && unlockMode == .biometric {
+                store.unlockWithBiometrics(
+                    onFallback: { unlockMode = hasGesture ? .gesture : .password },
+                    onKeyUnavailable: { unlockMode = .password }
+                )
             }
         }
     }
@@ -902,15 +923,17 @@ struct GestureSetupSheet: View {
                                 useMasterPwd = true
                                 return
                             }
-                            if store.verifyGesturePattern(pat) {
-                                store.resetGestureFailCount()
-                                verifiedOld = true
-                            } else {
-                                if store.recordGestureFailure() {
-                                    store.showToast(t("手势错误次数过多，请改用主密码验证"), warn: true)
-                                    useMasterPwd = true
+                            Task {
+                                if await store.verifyGesturePatternAsync(pat) {
+                                    store.resetGestureFailCount()
+                                    verifiedOld = true
                                 } else {
-                                    store.showToast(t("原手势密码不正确，请重试"), warn: true)
+                                    if store.recordGestureFailure() {
+                                        store.showToast(t("手势错误次数过多，请改用主密码验证"), warn: true)
+                                        useMasterPwd = true
+                                    } else {
+                                        store.showToast(t("原手势密码不正确，请重试"), warn: true)
+                                    }
                                 }
                             }
                             return
@@ -920,8 +943,15 @@ struct GestureSetupSheet: View {
                             return
                         }
                         if firstPattern.isEmpty {
-                            if isEdit && store.verifyGesturePattern(pat) {
-                                store.showToast(t("新图案不能与原手势密码相同"), warn: true)
+                            if isEdit {
+                                Task {
+                                    if await store.verifyGesturePatternAsync(pat) {
+                                        store.showToast(t("新图案不能与原手势密码相同"), warn: true)
+                                    } else {
+                                        mismatchHint = false
+                                        firstPattern = pat
+                                    }
+                                }
                                 return
                             }
                             mismatchHint = false
@@ -994,16 +1024,18 @@ struct VerifyMasterPasswordSheet: View {
 
             if useGesture {
                 GesturePadView { pattern in
-                    if store.verifyGesturePattern(pattern) {
-                        store.resetGestureFailCount()
-                        onVerified()
-                        dismiss()
-                    } else {
-                        if store.recordGestureFailure() {
-                            useGesture = false
-                            store.showToast(t("手势错误次数过多，请改用主密码验证"), warn: true)
+                    Task {
+                        if await store.verifyGesturePatternAsync(pattern) {
+                            store.resetGestureFailCount()
+                            onVerified()
+                            dismiss()
                         } else {
-                            store.showToast(t("手势图案错误，请重试"), warn: true)
+                            if store.recordGestureFailure() {
+                                useGesture = false
+                                store.showToast(t("手势错误次数过多，请改用主密码验证"), warn: true)
+                            } else {
+                                store.showToast(t("手势图案错误，请重试"), warn: true)
+                            }
                         }
                     }
                 }

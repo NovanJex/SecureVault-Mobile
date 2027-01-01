@@ -271,10 +271,10 @@ fn merge_equal_items(local: &Value, remote: &Value) -> Value {
     merged
 }
 
-fn item_id(v: &Value) -> Option<String> {
+fn item_id(v: &Value) -> Option<&str> {
     v.get("id")
         .and_then(|x| x.as_str())
-        .map(|s| s.trim().to_string())
+        .map(str::trim)
         .filter(|s| !s.is_empty())
 }
 
@@ -284,10 +284,11 @@ fn extract_items_map(root: &Value) -> (Vec<String>, HashMap<String, Value>) {
     if let Some(arr) = root.get("items").and_then(|v| v.as_array()) {
         for item in arr {
             if let Some(id) = item_id(item) {
-                if !map.contains_key(&id) {
-                    order.push(id.clone());
+                let id_owned = id.to_string();
+                if !map.contains_key(&id_owned) {
+                    order.push(id_owned.clone());
                 }
-                map.insert(id, item.clone());
+                map.insert(id_owned, item.clone());
             }
         }
     }
@@ -738,9 +739,9 @@ pub fn merge_vaults(
     }
 
     // Remove tombstones for items present in merged_items and GC entries > 90 days old
-    let merged_id_set: HashSet<String> = merged_items.iter().filter_map(item_id).collect();
+    let merged_id_set: HashSet<&str> = merged_items.iter().filter_map(item_id).collect();
     merged_tombstones.retain(|id, ts| {
-        if merged_id_set.contains(id) {
+        if merged_id_set.contains(id.as_str()) {
             return false;
         }
         if let Some(ts_ms) = parse_ts_ms(ts) {
@@ -823,6 +824,13 @@ pub fn apply_merge_resolutions(
         })
         .unwrap_or_default();
 
+    let mut id_index: HashMap<String, usize> = items
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, it)| item_id(it).map(|id| (id.to_string(), idx)))
+        .collect();
+    let mut deleted_ids: HashSet<String> = HashSet::new();
+
     for conflict in conflicts {
         let choice = choices
             .get(&conflict.id)
@@ -864,18 +872,51 @@ pub fn apply_merge_resolutions(
                 set_history_on_item(&mut winner, merged_hist);
             }
 
-            if let Some(pos) = items.iter().position(|it| item_id(it).as_deref() == Some(&conflict.id))
-            {
+            deleted_ids.remove(&conflict.id);
+            if let Some(&pos) = id_index.get(&conflict.id) {
                 items[pos] = winner;
             } else {
+                let pos = items.len();
                 items.push(winner);
+                id_index.insert(conflict.id.clone(), pos);
             }
             tombstones.remove(&conflict.id);
         } else {
-            items.retain(|it| item_id(it).as_deref() != Some(&conflict.id));
+            deleted_ids.insert(conflict.id.clone());
             record_tombstone(&mut tombstones, &conflict.id, &now_str);
         }
     }
+
+    if !deleted_ids.is_empty() {
+        items.retain(|it| item_id(it).map(|id| !deleted_ids.contains(id)).unwrap_or(true));
+    }
+
+    // Ensure any non-default folder referenced by resolved items exists in root_obj["folders"]
+    let mut folders_arr: Vec<Value> = root_obj
+        .get("folders")
+        .and_then(|v| v.as_array())
+        .cloned()
+        .unwrap_or_default();
+    let uses_object_folders = folders_arr.iter().any(|f| f.is_object());
+    let mut existing_folders: HashSet<String> = folders_arr
+        .iter()
+        .filter_map(folder_name_of)
+        .collect();
+    for item in &items {
+        let norm = normalize_folder_name(item.get("folder").and_then(|v| v.as_str()));
+        if norm != "默认" && existing_folders.insert(norm.clone()) {
+            if uses_object_folders {
+                folders_arr.push(serde_json::json!({
+                    "id": format!("folder_{}", folders_arr.len() + 1),
+                    "name": norm,
+                    "icon": "folder"
+                }));
+            } else {
+                folders_arr.push(Value::String(norm));
+            }
+        }
+    }
+    root_obj.insert("folders".to_string(), Value::Array(folders_arr));
 
     root_obj.insert("items".to_string(), Value::Array(items));
     let tomb_map: Map<String, Value> = tombstones
@@ -1202,5 +1243,51 @@ mod tests {
         assert_eq!(crate::load_vault_base_file(dir_str).unwrap(), "salt123:cipher456");
         crate::clear_vault_base_file(dir_str).unwrap();
         assert_eq!(crate::load_vault_base_file(dir_str).unwrap(), "");
+    }
+
+    #[test]
+    fn test_apply_merge_resolutions_restores_pruned_folder() {
+        let base = json!({
+            "items": [
+                { "id": "1", "title": "VPN", "password": "old", "folder": "秘密目录", "updatedAt": "2026-12-20T00:00:00.000Z" }
+            ],
+            "folders": [{ "id": "f_secret", "name": "秘密目录", "icon": "folder" }]
+        });
+        let local = json!({
+            "items": [],
+            "folders": [],
+            "tombstones": { "1": "2026-12-24T00:00:00.000Z" }
+        });
+        let remote = json!({
+            "items": [
+                { "id": "1", "title": "VPN", "password": "new_remote", "folder": "秘密目录", "updatedAt": "2026-12-25T00:00:00.000Z" }
+            ],
+            "folders": [{ "id": "f_secret", "name": "秘密目录", "icon": "folder" }]
+        });
+        let res = merge_vaults(
+            &local.to_string(),
+            &remote.to_string(),
+            Some(&base.to_string()),
+            Some("2026-12-25T04:00:00.000Z"),
+        )
+        .unwrap();
+        assert_eq!(res.conflicts.len(), 1);
+        let mut choices = HashMap::new();
+        choices.insert("1".to_string(), "remote".to_string());
+        let applied = apply_merge_resolutions(
+            &res.merged_json,
+            &res.conflicts,
+            &choices,
+            Some("2026-12-25T04:01:00.000Z"),
+        )
+        .unwrap();
+        let final_root: Value = serde_json::from_str(&applied.final_json).unwrap();
+        assert_eq!(final_root["items"].as_array().unwrap().len(), 1);
+        let has_folder = final_root["folders"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| folder_name_of(f).as_deref() == Some("秘密目录"));
+        assert!(has_folder, "restored remote item's folder must be restored in folders");
     }
 }

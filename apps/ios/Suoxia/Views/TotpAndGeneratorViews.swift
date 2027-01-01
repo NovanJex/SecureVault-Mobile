@@ -245,14 +245,42 @@ private struct TotpTokenRowCard: View {
     let isDark: Bool
     let onCopyCode: (String) -> Void
 
+    @State private var cachedStep: Int = -1
+    @State private var cachedCode: String = "------"
+    @State private var cachedPeriod: Int = 30
+
+    private func refreshTotpIfNeeded(nowSec: Int) {
+        let step = nowSec / max(1, cachedPeriod)
+        if step != cachedStep {
+            if let res = try? SecureVaultCore.generateTotp(secret: token.secret) {
+                cachedPeriod = max(1, res.period)
+                cachedCode = res.code
+                cachedStep = nowSec / cachedPeriod
+            } else {
+                cachedCode = "------"
+                cachedStep = step
+            }
+        }
+    }
+
     var body: some View {
         let isSteam = token.secret.trimmingCharacters(in: .whitespacesAndNewlines).lowercased().hasPrefix("steam://")
         let trimmedAccount = token.account.trimmingCharacters(in: .whitespacesAndNewlines)
         let showAccount = !trimmedAccount.isEmpty && trimmedAccount.lowercased() != token.issuer.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let initial = String((token.issuer.trimmingCharacters(in: .whitespaces).first ?? "T")).uppercased()
 
-        TimelineView(.periodic(from: .now, by: 1)) { _ in
-            let res = (try? SecureVaultCore.generateTotp(secret: token.secret)) ?? (code: "------", remaining: 30, period: 30)
+        TimelineView(.periodic(from: .now, by: 1)) { ctx in
+            let nowSec = Int(ctx.date.timeIntervalSince1970)
+            let period = max(1, cachedPeriod)
+            let step = nowSec / period
+            let remaining = period - (nowSec % period)
+            let code: String = {
+                if step == cachedStep {
+                    return cachedCode
+                }
+                return (try? SecureVaultCore.generateTotp(secret: token.secret).code) ?? cachedCode
+            }()
+            let res = (code: code, remaining: remaining, period: period)
             let urgent = res.remaining <= 5
             HStack(spacing: 12) {
                 RoundedRectangle(cornerRadius: 11, style: .continuous)
@@ -317,6 +345,12 @@ private struct TotpTokenRowCard: View {
             .contentShape(Rectangle())
             .onTapGesture {
                 onCopyCode(res.code)
+            }
+            .onAppear {
+                refreshTotpIfNeeded(nowSec: nowSec)
+            }
+            .onChange(of: step) { _ in
+                refreshTotpIfNeeded(nowSec: nowSec)
             }
         }
     }

@@ -230,6 +230,7 @@ export class VaultStore {
   private wrappedKeyB64: string = '';
   private bioWrappedKeyB64: string = '';
   private keyWrapInFlight: boolean = false;
+  private bioHuksUnsupported: boolean = false;
   private saltB64: string = '';
   private kdfType: KdfType = 'argon2id';
   private folderRecords: VaultFolder[] = [];
@@ -243,6 +244,7 @@ export class VaultStore {
   // Pending remote download when salt differs or onboarding restore
   private pendingRemoteContent: string = '';
   private pendingRemoteStat: WebDavStat | null = null;
+  private pendingRemoteMergeNeeded: boolean = false;
   private pendingOnboardingWebDav: PendingWebDavOnboarding | null = null;
 
   private sanitizeReleaseUrl(raw: string): string {
@@ -520,7 +522,7 @@ export class VaultStore {
     fileIo.renameSync(tmpPath, this.metaPath());
     const useBioBoundOnly = this.requireUnlock && !this.gestureOn && (this.bioFaceOn || this.bioFingerOn);
     if (needsQuickUnlockKey && this.masterKeyB64.length > 0 && !this.keyWrapInFlight) {
-      if ((useBioBoundOnly && this.bioWrappedKeyB64.length === 0) || (!useBioBoundOnly && this.wrappedKeyB64.length === 0)) {
+      if ((useBioBoundOnly && !this.bioHuksUnsupported && this.bioWrappedKeyB64.length === 0) || ((!useBioBoundOnly || this.bioHuksUnsupported) && this.wrappedKeyB64.length === 0)) {
         void this.persistWrappedMasterKey();
       }
     }
@@ -544,7 +546,7 @@ export class VaultStore {
         return;
       }
       const useBioBoundOnly = this.requireUnlock && !this.gestureOn && (this.bioFaceOn || this.bioFingerOn);
-      if (useBioBoundOnly) {
+      if (useBioBoundOnly && !this.bioHuksUnsupported) {
         const bioWrapped = await SecurityService.wrapKeyWithBioHuks(this.masterKeyB64);
         if (bioWrapped.length > 0) {
           this.bioWrappedKeyB64 = bioWrapped;
@@ -552,6 +554,7 @@ export class VaultStore {
           this.saveMeta();
           return;
         }
+        this.bioHuksUnsupported = true;
       }
       const wrapped = await SecurityService.wrapKeyWithHuks(this.masterKeyB64);
       if (wrapped.length > 0) {
@@ -878,23 +881,89 @@ export class VaultStore {
     this.saveMeta();
   }
 
-  async unlockWithGesture(pattern: string): Promise<boolean> {
-    if (this.isGestureLockedOut()) {
-      this.showToast(t('手势连续错误过多，请使用主密码解锁'), true);
+  async verifyGesturePatternAsync(input: string): Promise<boolean> {
+    if (this.gesturePattern.length < 4) {
       return false;
     }
-    if (!this.verifyGesturePattern(pattern)) {
+    if (this.gesturePattern.startsWith('gh3:')) {
+      const rest = this.gesturePattern.slice(4);
+      const sep = rest.indexOf(':');
+      if (sep <= 0) {
+        return false;
+      }
+      const salt = rest.slice(0, sep);
+      const expected = rest.slice(sep + 1);
+      try {
+        const actual = await RustCoreBridge.deriveMasterKeyAsync(`sv_gesture:${input}`, salt, 'pbkdf2');
+        return SecurityService.constantTimeEqual(actual, expected);
+      } catch (_) {
+        return false;
+      }
+    }
+    if (this.gesturePattern.startsWith('gh2:')) {
+      if (this.saltB64.length === 0) {
+        return false;
+      }
+      try {
+        const actual = await RustCoreBridge.deriveMasterKeyAsync(`sv_gesture:${input}`, this.saltB64, 'pbkdf2');
+        const matched = SecurityService.constantTimeEqual(`gh2:${actual}`, this.gesturePattern);
+        if (matched) {
+          const newSalt = RustCoreBridge.generateSalt();
+          if (newSalt.length > 0) {
+            const derived = await RustCoreBridge.deriveMasterKeyAsync(`sv_gesture:${input}`, newSalt, 'pbkdf2');
+            if (derived.length > 0) {
+              this.gesturePattern = `gh3:${newSalt}:${derived}`;
+              this.saveMeta();
+            }
+          }
+        }
+        return matched;
+      } catch (_) {
+        return false;
+      }
+    }
+    const matched = SecurityService.verifyGesturePattern(input, this.gesturePattern);
+    if (matched) {
+      try {
+        const newSalt = RustCoreBridge.generateSalt();
+        if (newSalt.length > 0) {
+          const derived = await RustCoreBridge.deriveMasterKeyAsync(`sv_gesture:${input}`, newSalt, 'pbkdf2');
+          if (derived.length > 0) {
+            this.gesturePattern = `gh3:${newSalt}:${derived}`;
+            this.saveMeta();
+          }
+        }
+      } catch (_) {
+        // Non-fatal migration failure
+      }
+    }
+    return matched;
+  }
+
+  async unlockWithGestureDetailed(pattern: string): Promise<'unlocked' | 'key_unavailable' | 'wrong_pattern' | 'locked_out'> {
+    if (this.isGestureLockedOut()) {
+      this.showToast(t('手势连续错误过多，请使用主密码解锁'), true);
+      return 'locked_out';
+    }
+    const matched = await this.verifyGesturePatternAsync(pattern);
+    if (!matched) {
       this.showToast(t('手势图案错误'), true);
-      return false;
+      return 'wrong_pattern';
     }
     const ready = await this.unwrapAndLoadForQuickUnlock();
     if (!ready) {
-      return false;
+      this.resetGestureFailCount();
+      return 'key_unavailable';
     }
     this.resetGestureFailCount();
     this.screen = 'home';
     this.onVaultUnlocked();
-    return true;
+    return 'unlocked';
+  }
+
+  async unlockWithGesture(pattern: string): Promise<boolean> {
+    const res = await this.unlockWithGestureDetailed(pattern);
+    return res === 'unlocked';
   }
 
   async changeMasterPassword(oldPwd: string, newPwd: string): Promise<boolean> {
@@ -938,6 +1007,13 @@ export class VaultStore {
       } catch (_) {
         // Ignore re-encryption error
       }
+    }
+
+    // Master key rotated: invalidate old 3-way merge baseline encrypted under old key
+    try {
+      RustCoreBridge.clearVaultBaseFile(this.dataDir);
+    } catch (_) {
+      // Ignore clear error
     }
 
     this.persistVault(true);
@@ -1273,11 +1349,13 @@ export class VaultStore {
     if (norm === DEFAULT_FOLDER) {
       return;
     }
+    const nowStr = formatUpdatedAt();
     const updatedItems: VaultItem[] = [];
     for (let i = 0; i < this.items.length; i++) {
       const it = this.items[i];
       if (normalizeFolderName(it.folder) === norm) {
         it.folder = DEFAULT_FOLDER;
+        it.updatedAt = nowStr;
       }
       updatedItems.push(it);
     }
@@ -1668,6 +1746,7 @@ export class VaultStore {
           : it.deletedAt.replace(' ', 'T');
         const ts = Date.parse(normalized);
         if (!Number.isNaN(ts) && nowMs - ts >= THIRTY_DAYS_MS) {
+          this.tombstones[it.id] = formatUpdatedAt();
           purgedCount += 1;
           continue;
         }
@@ -1676,7 +1755,7 @@ export class VaultStore {
     }
     if (purgedCount > 0) {
       this.items = kept;
-      this.persistVault(false);
+      this.persistVault(true);
     }
   }
 
@@ -1997,6 +2076,11 @@ export class VaultStore {
       if (urlChanged) {
         this.webdavSnapshot = { etag: '', lastModified: '', size: 0 };
         this.webdavLastSync = '';
+        try {
+          RustCoreBridge.clearVaultBaseFile(this.dataDir);
+        } catch (_) {
+          // Ignore baseline clear error
+        }
       }
       this.saveMeta();
       this.showToast(t('WebDAV 配置已加密保存'));
@@ -2156,6 +2240,7 @@ export class VaultStore {
     if (remoteJson.length === 0) {
       this.pendingRemoteContent = dl.content;
       this.pendingRemoteStat = dl.stat;
+      this.pendingRemoteMergeNeeded = true;
       this.showRemotePwdPrompt = true;
       return;
     }
@@ -2247,50 +2332,6 @@ export class VaultStore {
     this.pendingMergedJson = '';
   }
 
-  async resolveConflictUseLocal(): Promise<void> {
-    this.showWebDavConflict = false;
-    const creds = this.getDecryptedWebDavCredentials();
-    if (!creds) {
-      return;
-    }
-    this.webdavSyncing = true;
-    try {
-      const upStat = await RustCoreBridge.webdavUploadAsync(
-        this.dataDir,
-        creds.url,
-        creds.username,
-        creds.password
-      );
-      this.saveCurrentVaultAsBase();
-      this.updateSnapshotFromStat(upStat);
-      this.webdavLocalDirty = false;
-      this.webdavLastSync = this.formatSyncClock();
-      this.saveMeta();
-      this.showToast(t('已用本机数据覆盖云端'));
-    } catch (e) {
-      this.showToast(this.formatWebDavError(e as Object, false), true);
-    } finally {
-      this.webdavSyncing = false;
-    }
-  }
-
-  async resolveConflictUseRemote(): Promise<void> {
-    this.showWebDavConflict = false;
-    const creds = this.getDecryptedWebDavCredentials();
-    if (!creds) {
-      return;
-    }
-    this.webdavSyncing = true;
-    try {
-      const dl = await RustCoreBridge.webdavDownloadAsync(creds.url, creds.username, creds.password);
-      this.applyRemoteDownload(dl.content, dl.stat, true);
-    } catch (e) {
-      this.showToast(this.formatWebDavError(e as Object, true), true);
-    } finally {
-      this.webdavSyncing = false;
-    }
-  }
-
   private applyRemoteDownload(content: string, stat: WebDavStat, notify: boolean): void {
     const parsed = this.parseVaultFileContent(content);
     if (parsed.salt.length > 0 && parsed.salt === this.saltB64 && this.masterKeyB64.length > 0) {
@@ -2317,6 +2358,7 @@ export class VaultStore {
     }
     this.pendingRemoteContent = content;
     this.pendingRemoteStat = stat;
+    this.pendingRemoteMergeNeeded = false;
     this.showRemotePwdPrompt = true;
   }
 
@@ -2361,23 +2403,20 @@ export class VaultStore {
       const prevWebDavCreds = !this.pendingOnboardingWebDav && this.webdavConfigured
         ? this.getDecryptedWebDavCredentials()
         : null;
+      const needsMerge = this.pendingRemoteMergeNeeded && !this.pendingOnboardingWebDav;
+      const localJson = needsMerge ? this.buildVaultPayloadJson() : '';
+      const oldKey = this.masterKeyB64;
+      const oldSalt = this.saltB64;
+
       const parsed = this.parseVaultFileContent(this.pendingRemoteContent);
       const saltToUse = parsed.salt.length > 0 ? parsed.salt : this.saltB64;
       const attempt = await this.tryDeriveAndDecryptAsync(password, saltToUse, parsed.cipher, 'argon2id');
+
       this.saltB64 = saltToUse;
       this.masterKeyB64 = attempt.keyB64;
       this.kdfType = attempt.kdf;
       this.hasVault = true;
-      this.applyDecryptedPayloadJson(attempt.plain);
-      RustCoreBridge.saveVaultFile(this.dataDir, `${saltToUse}:${parsed.cipher}`);
-      try {
-        RustCoreBridge.saveVaultBaseFile(this.dataDir, `${saltToUse}:${parsed.cipher}`);
-      } catch (_) {
-        // Ignore baseline save error
-      }
-      if (this.pendingRemoteStat) {
-        this.updateSnapshotFromStat(this.pendingRemoteStat);
-      }
+
       if (this.pendingOnboardingWebDav) {
         const ob = this.pendingOnboardingWebDav;
         const encPass = RustCoreBridge.encryptVault(ob.password, this.masterKeyB64);
@@ -2399,11 +2438,81 @@ export class VaultStore {
           // Ignore re-encryption error
         }
       }
-      this.webdavLocalDirty = false;
-      this.webdavLastSync = this.formatSyncClock();
+
+      const savedStat = this.pendingRemoteStat;
       this.pendingRemoteContent = '';
       this.pendingRemoteStat = null;
+      this.pendingRemoteMergeNeeded = false;
       this.showRemotePwdPrompt = false;
+
+      if (needsMerge && localJson.length > 0) {
+        let baseJson: string | undefined = undefined;
+        try {
+          const baseRaw = RustCoreBridge.loadVaultBaseFile(this.dataDir);
+          if (baseRaw && baseRaw.trim().length > 0) {
+            const bp = this.parseVaultFileContent(baseRaw);
+            if ((bp.salt.length === 0 || bp.salt === oldSalt) && oldKey.length > 0) {
+              baseJson = RustCoreBridge.decryptVault(bp.cipher, oldKey);
+            }
+          }
+        } catch (_) {
+          baseJson = undefined;
+        }
+        const merged = await RustCoreBridge.mergeVaultsAsync(localJson, attempt.plain, baseJson);
+        await this.persistWrappedMasterKey();
+        if (merged.conflicts.length === 0) {
+          this.applyDecryptedPayloadJson(merged.mergedJson);
+          this.persistVault(false);
+          if (prevWebDavCreds) {
+            try {
+              const upStat = await RustCoreBridge.webdavUploadAsync(
+                this.dataDir,
+                prevWebDavCreds.url,
+                prevWebDavCreds.username,
+                prevWebDavCreds.password
+              );
+              this.saveCurrentVaultAsBase();
+              this.updateSnapshotFromStat(upStat);
+              this.webdavLocalDirty = false;
+              this.webdavLastSync = this.formatSyncClock();
+              this.saveMeta();
+              this.showToast(this.formatAutoMergeToast(merged.stats));
+            } catch (e) {
+              this.webdavLocalDirty = true;
+              this.saveMeta();
+              this.showToast(this.formatWebDavError(e as Object, false), true);
+            }
+          } else {
+            this.saveCurrentVaultAsBase();
+            if (savedStat) {
+              this.updateSnapshotFromStat(savedStat);
+            }
+            this.webdavLocalDirty = false;
+            this.webdavLastSync = this.formatSyncClock();
+            this.saveMeta();
+            this.showToast(this.formatAutoMergeToast(merged.stats));
+          }
+        } else {
+          this.pendingMergedJson = merged.mergedJson;
+          this.pendingMergeConflicts = merged.conflicts;
+          this.showWebDavConflict = true;
+          this.saveMeta();
+        }
+        return true;
+      }
+
+      this.applyDecryptedPayloadJson(attempt.plain);
+      RustCoreBridge.saveVaultFile(this.dataDir, `${saltToUse}:${parsed.cipher}`);
+      try {
+        RustCoreBridge.saveVaultBaseFile(this.dataDir, `${saltToUse}:${parsed.cipher}`);
+      } catch (_) {
+        // Ignore baseline save error
+      }
+      if (savedStat) {
+        this.updateSnapshotFromStat(savedStat);
+      }
+      this.webdavLocalDirty = false;
+      this.webdavLastSync = this.formatSyncClock();
       await this.persistWrappedMasterKey();
       if (this.screen !== 'home') {
         this.screen = 'home';
@@ -2420,6 +2529,7 @@ export class VaultStore {
   cancelRemoteMasterPassword(): void {
     this.pendingRemoteContent = '';
     this.pendingRemoteStat = null;
+    this.pendingRemoteMergeNeeded = false;
     this.pendingOnboardingWebDav = null;
     this.showRemotePwdPrompt = false;
   }
@@ -2995,7 +3105,9 @@ export class VaultStore {
     const msg =
       strategy === 'overwrite'
         ? tf('已覆盖导入 {n} 条凭证', 'Overwritten with {n} credentials', { 'n': addedCount })
-        : tf('已成功导入 {n} 条凭证', 'Imported {n} credentials', { 'n': addedCount });
+        : (addedCount === 0 && totpsToImport.length > 0)
+          ? tf('已批量导入 {n} 个 2FA 令牌', 'Imported {n} 2FA tokens', { 'n': totpsToImport.length })
+          : tf('已成功导入 {n} 条凭证', 'Imported {n} credentials', { 'n': addedCount });
     this.showToast(msg);
     return addedCount;
   }

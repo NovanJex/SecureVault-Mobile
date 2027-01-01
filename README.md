@@ -5,7 +5,7 @@
 <h1 align="center">锁匣 · SecureVault Mobile</h1>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-1.1.0-4F46E5.svg" alt="version" />
+  <img src="https://img.shields.io/badge/version-1.1.1-4F46E5.svg" alt="version" />
   <img src="https://img.shields.io/badge/HarmonyOS%20NEXT-ArkUI-0A59F7" alt="HarmonyOS NEXT" />
   <img src="https://img.shields.io/badge/Android-Jetpack%20Compose-3DDC84?logo=android&logoColor=white" alt="Android" />
   <img src="https://img.shields.io/badge/iOS-SwiftUI-000000?logo=apple" alt="iOS" />
@@ -164,6 +164,7 @@ SecureVault-Mobile/
 
 | 版本 | 日期 | 说明 |
 | --- | --- | --- |
+| `v1.1.1` | 2027-01-01 | KDBX4 64 MiB 强度与 Steam/非默认 TOTP 导出修复、iOS 非中文启动崩溃修复、三端独立盐 `gh3:` 手势与硬件生物绑定加固、WebDAV 异盐合并与基线一致性对齐、Android 10+ 后台剪贴板清理、鸿蒙生物 HUKS 回退与即时锁屏防护、异步手势解锁与 Rust CI |
 | `v1.1.0` | 2026-12-25 | WebDAV 条目级智能合并、2FA 验证码批量导入（Google Authenticator / Aegis / 2FAS / Ente Auth）、KeePass Keyfile 导入、1Password/LastPass CSV 对齐、三端硬件级生物识别门控与 FFI/文件安全加固、双语官网与关于页统一 |
 | `v1.0.3` | 2026-12-18 | 鸿蒙桌面与多任务图标升级为标准 `layered-image` 分层图标并校准比例、三端统一淡紫轻盈启动图标、优化 Release Notes 与 `SECURITY.md` 中英对称排版 |
 | `v1.0.2` | 2026-12-17 | 三端版本号动态读取修复、启动静默检查更新与分级 `NEW` 提醒、精装版本对比更新卡片、鸿蒙锁屏弹窗自动清场、三端统一柔紫品牌启动图标、iOS 悬浮导航栏对齐 |
