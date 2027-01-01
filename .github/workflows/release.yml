@@ -41,7 +41,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: core/rust
-      - uses: taiki-e/install-action@cargo-ndk
+      - run: cargo install cargo-ndk --locked
       - name: Build Rust Core (.so) for Android
         working-directory: core/rust
         env:
