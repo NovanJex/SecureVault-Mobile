@@ -538,7 +538,6 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
         pendingMergeConflicts = emptyList()
         pendingMergedJson = ""
         dismissRemoteSaltDialog()
-        pendingConflictMode = false
         genRandomHistory = emptyList()
         genBip39History = emptyList()
         BiometricAndKeystoreManager.clearSensitiveClipboardIfPending(appCtx)
@@ -1733,7 +1732,6 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
         showWebdavConflictSheet = false
         pendingMergeConflicts = emptyList()
         pendingMergedJson = ""
-        pendingConflictMode = false
         dismissRemoteSaltDialog()
         saveMeta()
         showToast(t("已断开 WebDAV 同步"))
@@ -2522,6 +2520,7 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
                             sourcePassword = password
                         )
                     }
+                }
                 }
             } finally {
                 isBusy = false
